@@ -188,7 +188,7 @@ public sealed partial class MainWindow
         parent.Expanded = on; // the tree follows on its next pass (TreeItem.ExpandedChanged)
     }
 
-    /// <summary>The Other sessions heading sits at the bottom of the library, before the Application section.</summary>
+    /// <summary>The Other sessions heading sits last, under the Library section (as on the Mac).</summary>
     private void ShowOtherSessions(bool show)
     {
         var at = _shownSource.IndexOf(_otherSessions);
@@ -201,9 +201,8 @@ public sealed partial class MainWindow
         }
         // Expanded first: the template binds IsExpanded once, when the container is made on insert.
         _otherSessions.Expanded = true;
-        var index = _shownSource.Count > 0 && _shownSource[^1].Id == TreeItem.ApplicationGroupId ? _shownSource.Count - 1 : _shownSource.Count;
-        _shownSource.Insert(index, _otherSessions);
-        _shown.Insert(Math.Min(index, _shown.Count), _otherSessions);
+        _shownSource.Add(_otherSessions);
+        _shown.Add(_otherSessions);
     }
 
     /// <summary>The tab a session row stands for.</summary>

@@ -82,7 +82,7 @@ struct AddConnectionView: View {
             LabeledContent("Saves to", value: model.activeName)
                 .help("New items go to the library open in the sidebar: Personal or the selected document.")
         }
-        .formStyle(.grouped)
+        .dsForm()
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .safeAreaInset(edge: .top, spacing: 0) {
             Text("New Connection").font(DS.Font.bodyStrong)

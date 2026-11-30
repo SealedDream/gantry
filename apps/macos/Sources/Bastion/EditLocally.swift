@@ -2,7 +2,8 @@ import AppKit
 import BastionCore
 
 /// "Edit Locally" and "Follow Terminal Folder" for one files view (core `filepanel`, #149).
-/// Edit: the file downloads into an owner-only folder, opens in its default app, and every save
+/// Edit: the file downloads into an owner-only folder, opens in TextEdit (never its default handler,
+/// ER-C02), and every save
 /// (size + SHA-256 change, polled once a second) queues an upload that replaces the remote file.
 @MainActor
 final class EditLocallyRunner: ObservableObject {
@@ -25,9 +26,17 @@ final class EditLocallyRunner: ObservableObject {
 
     deinit { timer?.cancel() }
 
-    /// Download `remote` with `browser`, watch it, and open it. `open: false` skips the app (driver).
-    func edit(remote: String, with browser: FilesBrowser, open: Bool = true) {
+    /// Download `remote` with `browser`, watch it, and open it in TextEdit. `open: false` skips the app
+    /// (driver); `opened` gets the editor's bundle id or the error (driver).
+    func edit(remote: String, with browser: FilesBrowser, open: Bool = true, activate: Bool = true,
+              opened: (@MainActor (Result<String, Error>) -> Void)? = nil) {
         guard let model else { return }
+        // Reopening an active edit opens the same copy: no download over its changes (ER-C03).
+        if let active = model.watched().first(where: { $0.remote == remote }),
+           FileManager.default.fileExists(atPath: active.local) {
+            if open { openInEditor(active.local, remote: remote, activate: activate, opened: opened) }
+            return
+        }
         Task {
             let result = await Task.detached { () -> Result<String, Error> in
                 Result {
@@ -41,11 +50,21 @@ final class EditLocallyRunner: ObservableObject {
             case .success(let local):
                 error = nil
                 watched = model.watched()
-                if open { NSWorkspace.shared.open(URL(fileURLWithPath: local)) }
+                if open { openInEditor(local, remote: remote, activate: activate, opened: opened) }
                 startPolling()
             case .failure(let e):
                 error = "Could not edit \((remote as NSString).lastPathComponent): \(e)"
             }
+        }
+    }
+
+    /// Open a copy as text in the trusted editor (ER-C02), never its default handler.
+    private func openInEditor(_ local: String, remote: String, activate: Bool,
+                              opened: (@MainActor (Result<String, Error>) -> Void)?) {
+        let name = (remote as NSString).lastPathComponent
+        TrustedEditor.open(URL(fileURLWithPath: local), activate: activate) { [weak self] result in
+            if case .failure(let e) = result { self?.error = "Could not open \(name): \(e.localizedDescription)" }
+            opened?(result)
         }
     }
 

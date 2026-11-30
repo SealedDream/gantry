@@ -1,4 +1,4 @@
-using System.Runtime.InteropServices;
+﻿using System.Runtime.InteropServices;
 using System.Text.Json;
 
 namespace Bastion.Shell.Interop;
@@ -31,6 +31,16 @@ internal static class PersonalNative
 
     [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
     internal static extern int bastion_personal_rename(IntPtr p, [MarshalAs(UnmanagedType.LPUTF8Str)] string name, out IntPtr err);
+
+    /// <summary>ABI 152: master password (set or change, remove) and unlock at launch.</summary>
+    [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int bastion_personal_set_master_password(IntPtr p, [MarshalAs(UnmanagedType.LPUTF8Str)] string password, out IntPtr err);
+
+    [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int bastion_personal_remove_master_password(IntPtr p, out IntPtr err);
+
+    [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int bastion_personal_unlock(IntPtr p, [MarshalAs(UnmanagedType.LPUTF8Str)] string password, out IntPtr err);
 
     /// <summary>LIB-01: Personal shown by hand heads Recents, so the next launch opens it.</summary>
     [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
@@ -65,13 +75,14 @@ public sealed partial class PersonalDocument : IDisposable
     /// <summary>Real launches use the document; a UI test library keeps the old files unless it opts in (test builds only).</summary>
     public static bool Enabled => TestHooks.LibraryOverride is null || TestHooks.PersonalDocumentOptIn;
 
-    /// <summary>Open (or create, or migrate into) Personal.bastion. <paramref name="libraryPath"/> is the old
+    /// <summary>Open (or create, or migrate into) Personal.bastion, or <c>documentPath</c> when given. <paramref name="libraryPath"/> is the old
     /// library.json path: its folder is the data folder the old files move from.</summary>
-    public static PersonalDocument Open(string libraryPath)
+    public static PersonalDocument Open(string libraryPath, string? documentPath = null)
     {
         LibraryClient.CheckAbi();
         var dataDir = System.IO.Path.GetDirectoryName(System.IO.Path.GetFullPath(libraryPath))!;
-        var path = DefaultPath;
+        // documentPath: another file picked on the recovery screen, for this launch only (LibraryRecovery).
+        var path = documentPath is null ? ChosenPath : System.IO.Path.GetFullPath(documentPath);
         Directory.CreateDirectory(System.IO.Path.GetDirectoryName(path)!);
         var h = PersonalNative.bastion_personal_open(dataDir, path, out var err);
         if (h == IntPtr.Zero) throw new BastionException(Take(err) ?? "could not open Personal");
@@ -106,6 +117,27 @@ public sealed partial class PersonalDocument : IDisposable
     {
         if (PersonalNative.bastion_personal_rename(H, name, out var err) != 0) throw new BastionException(Take(err) ?? "could not rename Personal");
     }
+
+    public void SetMasterPassword(string password)
+    {
+        if (PersonalNative.bastion_personal_set_master_password(H, password, out var err) != 0) throw new BastionException(Take(err) ?? "could not set the password");
+    }
+
+    public void RemoveMasterPassword()
+    {
+        if (PersonalNative.bastion_personal_remove_master_password(H, out var err) != 0) throw new BastionException(Take(err) ?? "could not remove the password");
+    }
+
+    /// <summary>False when the password is wrong.</summary>
+    public bool Unlock(string password)
+    {
+        if (PersonalNative.bastion_personal_unlock(H, password, out var err) == 0) return true;
+        Take(err);
+        return false;
+    }
+
+    /// <summary>The path the user chose (first launch or Open Existing), else the default Documents\Gantry\Personal.gantry.</summary>
+    public static string ChosenPath => LibraryFile.Stored ?? DefaultPath;
 
     /// <summary>LIB-01: the user showed Personal by hand (never a lock); the next launch opens it.</summary>
     public void NoteShown()

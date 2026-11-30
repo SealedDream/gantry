@@ -114,12 +114,7 @@ public sealed partial class MainWindow
 
     /// <summary>The item's menu as the plugin gave it (right-click on a row of a plugin's tree).</summary>
     private List<MenuFlyoutItemBase> PluginRowMenu(TreeItem row) =>
-        row.PluginMenu.Select(m =>
-        {
-            var mi = new MenuFlyoutItem { Text = m.Title };
-            mi.Click += (_, _) => SendPluginMenu(row, m.Id);
-            return (MenuFlyoutItemBase)mi;
-        }).ToList();
+        PluginMenuIcons.Build(row.PluginMenu.Select(m => (m.Id, m.Title)), id => SendPluginMenu(row, id)); // icons and groups (U92)
 
     private void SidebarChanged(string entryId, PluginTabView view)
     {

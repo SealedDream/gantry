@@ -53,6 +53,10 @@ final class DocumentGate {
     private(set) var touchIDRunning = false
     /// The last document (or one picked from Recents/Open) whose file is gone: Welcome says so.
     private(set) var missing: Recent?
+    /// UI driver (test builds): the first-launch form's protection choice and a Create press.
+    var firstLaunchUsePasswordRequest: Bool?
+    private(set) var firstLaunchCreateRequest = 0
+    func requestFirstLaunchCreate() { firstLaunchCreateRequest += 1 }
     /// Bumped by File › New Document…: the Welcome form focuses and selects its Name field.
     private(set) var createFocusRequest = 0
     /// New Document… came from an open document: the form offers Cancel back to it.
@@ -116,6 +120,8 @@ final class DocumentGate {
 
     /// File › New Document…: the Welcome create form, its Name field focused and selected.
     func showCreate() {
+        // First launch: the first-launch form is the create form; nothing opens beside a library with no file.
+        if model?.firstLaunchPending == true { select(nil); return }
         let wasOpen = phase == .open
         showWelcome()
         canCancelCreate = wasOpen
@@ -287,11 +293,7 @@ final class DocumentGate {
 
     private func startCountdown() {
         guard countdown == nil else { return }
-        let t = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.refreshBackoff() }
-        }
-        RunLoop.main.add(t, forMode: .common)
-        countdown = t
+        countdown = MainRunLoopTimer.schedule(after: 1, repeats: true) { [weak self] in self?.refreshBackoff() }
     }
 
     private func stopCountdown() {
@@ -317,6 +319,7 @@ final class DocumentGate {
     // MARK: Welcome actions
 
     func openAnother() {
+        if model?.firstLaunchPending == true { openFirstLaunchFile(); return }
         launchSignIn = false
         guard let url = DocumentDialogs.chooseOpen(title: "Open Document") else { return }
         showUnlock(path: url.path)
@@ -449,15 +452,10 @@ final class DocumentAutoLock {
 
     func start() {
         guard DocumentGate.enabled, timer == nil else { return }
-        let t = Timer(timeInterval: Self.sampleSeconds, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated {
-                let idle = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: ~0)!)
-                self?.check(idleSecs: UInt64(max(0, idle)))
-            }
+        timer = MainRunLoopTimer.schedule(after: Self.sampleSeconds, repeats: true, tolerance: 5) { [weak self] in
+            let idle = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: ~0)!)
+            self?.check(idleSecs: UInt64(max(0, idle)))
         }
-        t.tolerance = 5
-        RunLoop.main.add(t, forMode: .common)
-        timer = t
         let screen: @Sendable (Notification) -> Void = { [weak self] _ in MainActor.assumeIsolated { _ = self?.check(idleSecs: 0, screenLocked: true) } }
         let sleep: @Sendable (Notification) -> Void = { [weak self] _ in MainActor.assumeIsolated { _ = self?.check(idleSecs: 0, asleep: true) } }
         if ScreenLockGate.observesRealScreenLock(testHooksBuild: testHooksBuild(), environment: ProcessInfo.processInfo.environment) {

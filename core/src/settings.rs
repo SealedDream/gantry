@@ -348,6 +348,8 @@ pub fn definitions() -> Vec<SettingDef> {
             .requiring("terminal-bell"),
         d("terminal.program-notifications", Terminal, "Program notifications", "Programs may show a desktop notification (OSC 9 and 777). Text is cleaned and limited to one every 2 seconds.", Kind::Toggle, "true", &["osc", "notify", "alert", "toast"])
             .requiring("terminal-program-notifications"),
+        d("terminal.program-title", Terminal, "Tab title from program", "An unsaved terminal tab takes the title the program sets (OSC 0 and 2). A name you give a tab always wins.", Kind::Toggle, "true", &["osc", "title", "tab", "name"])
+            .requiring("terminal-program-title"),
         d("terminal.scrollback", Terminal, "Scrollback", "Lines kept above the screen for scrolling and search.", Kind::Integer { min: 1000, max: crate::terminal::MAX_SCROLLBACK_LINES as i64, unit: "lines" }, "10000", &["history", "buffer", "lines"])
             .requiring("terminal-scrollback"),
         d("terminal.copy-on-select", Terminal, "Copy on select", "Selected text goes to the clipboard at once.", Kind::Toggle, "false", &["clipboard", "selection", "mouse"])
@@ -521,6 +523,9 @@ fn checked(def: &SettingDef, value: &str) -> Result<String> {
     }
 }
 
+/// The UTF-8 byte order mark some Windows editors put before the text.
+const UTF8_BOM: &[u8] = b"\xEF\xBB\xBF";
+
 pub struct SettingsStore {
     path: PathBuf,
 }
@@ -538,7 +543,10 @@ impl SettingsStore {
     /// a damaged file is never silently replaced by defaults on the next save.
     pub fn load(&self) -> Result<Settings> {
         match std::fs::read(&self.path) {
-            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| CoreError::Invalid(format!("settings.json: {e}"))),
+            // A leading UTF-8 BOM (Notepad, PowerShell 5 -Encoding UTF8) is not JSON; skip it so a hand-edited file loads
+            // in every app. The next save writes the file without one.
+            Ok(bytes) => serde_json::from_slice(bytes.strip_prefix(UTF8_BOM).unwrap_or(&bytes))
+                .map_err(|e| CoreError::Invalid(format!("settings.json: {e}"))),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Settings::default()),
             Err(e) => Err(e.into()),
         }

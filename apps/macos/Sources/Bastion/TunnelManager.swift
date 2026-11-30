@@ -42,8 +42,19 @@ struct TunnelManagerView: View {
                     TableColumn("Name", value: \.name) { t in Text(t.name).lineLimit(1) }
                     TableColumn("Forward", value: \.summary) { t in Text(verbatim: t.summary).font(DS.Font.caption.monospaced()).foregroundStyle(.secondary).lineLimit(1) }
                     TableColumn("Via", value: \.viaName) { t in Text(t.viaName).lineLimit(1) }
-                    TableColumn("Status") { t in status(t).id(tick) }
+                    TableColumn("Status") { t in status(t).id(tick) }.width(min: 200, ideal: 240)
+                    // U99: Start/Stop on the row itself, as an icon button (also in the menu and the footer).
+                    TableColumn("") { t in
+                        let on = running(t)
+                        Button(on ? "Stop" : "Start", systemImage: on ? "stop.circle" : "play.circle") { toggle(t) }
+                            .labelStyle(.iconHitTarget).buttonStyle(.borderless)
+                            .help(on ? "Stop tunnel" : "Start tunnel")
+                            .accessibilityLabel("\(on ? "Stop" : "Start") tunnel \(t.name)")
+                            .id(tick)
+                    }
+                    .width(DS.Size.minHitTarget + DS.Space.s)
                 }
+                .dsTable()
                 .contextMenu(forSelectionType: String.self) { ids in
                     if let t = tunnels.first(where: { $0.id == ids.first }) {
                         Button(running(t) ? "Stop" : "Start…") { toggle(t) }
@@ -70,15 +81,16 @@ struct TunnelManagerView: View {
                 }
                 .labelStyle(.iconHitTarget).buttonStyle(.borderless)
                 Spacer()
-                Button("Done") { dismiss() }.keyboardShortcut(.cancelAction).dsSecondaryButton()
-                if !tunnels.isEmpty {
-                    Button(selected.map(running) == true ? "Stop" : "Start…") { selected.map(toggle) }
-                        .keyboardShortcut(.defaultAction).dsPrimaryButton().disabled(selected == nil)
+                // U103: Start/Stop acts on the selection and only shows with one; Done is the default button.
+                if !tunnels.isEmpty, let sel = selected {
+                    Button(running(sel) ? "Stop Tunnel" : "Start Tunnel") { toggle(sel) }.dsSecondaryButton()
                 }
+                Button("Done") { dismiss() }.keyboardShortcut(.defaultAction).dsPrimaryButton()
             }
             .padding(DS.Space.s)
         }
         .frame(minWidth: 0, idealWidth: DS.Size.managerWidth + 220, maxWidth: DS.Size.managerWidth + 220, minHeight: 0, idealHeight: DS.Size.managerHeight, maxHeight: DS.Size.managerHeight)
+        .onExitCommand { dismiss() }
         .onAppear(perform: reload)
         .onReceive(timer) { _ in if !sessions.runningTunnels.isEmpty || !sessions.tabs.isEmpty { tick += 1 } }
         .sheet(item: $editing, onDismiss: reload) { TunnelEditSheet(tunnel: $0, connections: sshConnections) }
@@ -96,19 +108,31 @@ struct TunnelManagerView: View {
 
     private func tabForward(_ t: TunnelDefView) -> (status: ForwardStatusView, terminal: Terminal)? { sessions.tabForward(t.id, via: t.viaId) }
 
+    /// U99: a status chip (Running, Error, Stopped) and the detail beside it; the reason of an error in its help.
     @ViewBuilder private func status(_ t: TunnelDefView) -> some View {
         if let r = sessions.runningTunnels[t.id], r.isRunning() {
-            Label("Running · \(r.connections()) connections", systemImage: "circle.fill").labelStyle(.titleAndIcon)
-                .font(DS.Font.caption).foregroundStyle(.green)
+            statusRow("Running", .green, detail: connections(Int(r.connections())))
         } else if let f = tabForward(t)?.status, f.running {
-            Label("Running · \(f.connections) connections · with the connection", systemImage: "circle.fill").labelStyle(.titleAndIcon)
-                .font(DS.Font.caption).foregroundStyle(.green).lineLimit(1)
+            statusRow("Running", .green, detail: connections(Int(f.connections)) + " · with the connection")
                 .help(f.port.map { "Port \($0)" + (f.movedFrom.map { " (saved \($0) was taken)" } ?? "") } ?? "")
         } else if let e = sessions.runningTunnels[t.id]?.lastError() ?? tabForward(t)?.status.lastError {
-            Text("Stopped: \(e)").font(DS.Font.caption).foregroundStyle(.red).lineLimit(1)
+            statusRow("Error", .red, detail: e).help("Stopped: \(e)")
         } else {
-            Text("Stopped").font(DS.Font.caption).foregroundStyle(.secondary)
+            statusRow("Stopped", .secondary, detail: nil)
         }
+    }
+
+    private func connections(_ n: Int) -> String { "\(n) connection\(n == 1 ? "" : "s")" }
+
+    private func statusRow(_ word: String, _ color: Color, detail: String?) -> some View {
+        HStack(spacing: DS.Space.xs) {
+            Text(word).font(DS.Font.caption).foregroundStyle(color)
+                .padding(.horizontal, DS.Space.xs + 2).padding(.vertical, 1)
+                .overlay(Capsule().strokeBorder(color.opacity(0.7), lineWidth: 1))
+                .fixedSize()
+            if let detail { Text(detail).font(DS.Font.caption).foregroundStyle(.secondary).lineLimit(1) }
+        }
+        .accessibilityElement(children: .combine)
     }
 
     private func toggle(_ t: TunnelDefView) {

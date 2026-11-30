@@ -71,7 +71,12 @@ extension PluginCellView {
 /// One table cell: text, a number (integers without ".0"), a status dot, or a meter.
 struct PluginCellView: View {
     let value: Any?
+    // Design audit U75: a cell cut to one line shows its whole text on hover.
     var body: some View {
+        content.help(value == nil ? "" : Self.text(value))
+    }
+
+    @ViewBuilder private var content: some View {
         if let rec = value as? [String: Any], let tone = rec["tone"] as? String {
             HStack(spacing: 6) {
                 Circle().fill(PluginTone.dot(tone)).frame(width: 7, height: 7)
@@ -85,6 +90,27 @@ struct PluginCellView: View {
         } else {
             Text(Self.text(value)).foregroundStyle(value == nil ? .secondary : .primary).lineLimit(1)
         }
+    }
+
+    /// Which columns hold numbers: every non-null value among the first 200 rows is a number or reads as one
+    /// ("42", "-3.5", "1e6"; not "1,000" or "NaN"). A column with no values is not numeric. As Windows' PluginTableFit.
+    static func numericColumns(_ count: Int, _ rows: [[Any?]]) -> [Bool] {
+        (0..<count).map { c in
+            var seen = false
+            for r in rows.prefix(200) {
+                guard c < r.count, let v = r[c], !(v is NSNull) else { continue }
+                seen = true
+                if !isNumber(v) { return false }
+            }
+            return seen
+        }
+    }
+
+    static func isNumber(_ v: Any) -> Bool {
+        if let n = v as? NSNumber { return CFGetTypeID(n) != CFBooleanGetTypeID() }
+        guard let s = v as? String, !s.isEmpty, s.count < 64, s.trimmingCharacters(in: .whitespaces) == s,
+              !s.contains(","), !s.lowercased().contains("nan"), !s.lowercased().contains("inf") else { return false }
+        return Double(s) != nil
     }
 
     /// A cell as text: "NULL" for none, whole numbers without a fraction.

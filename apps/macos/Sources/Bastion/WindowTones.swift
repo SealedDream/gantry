@@ -166,3 +166,24 @@ private struct TitlebarAppearance: NSViewRepresentable {
         if view.window == nil { DispatchQueue.main.async(execute: apply) } else { apply() }
     }
 }
+
+
+/// A popover opened from the title bar inherits the title bar container's toolbar tone (TitlebarAppearance), so in
+/// light mode it drew dark while its SwiftUI text stayed light-mode dark grey: unreadable (parity row 14). This puts
+/// the popover's own window back on the app's appearance.
+private struct AppAppearanceWindow: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSView { NSView(frame: .zero) }
+    func updateNSView(_ view: NSView, context: Context) {
+        let apply = { [weak view] in
+            guard let window = view?.window else { return }
+            let appearance = NSApp.appearance ?? NSApp.effectiveAppearance
+            if window.appearance != appearance { window.appearance = appearance }
+        }
+        if view.window == nil { DispatchQueue.main.async(execute: apply) } else { apply() }
+    }
+}
+
+extension View {
+    /// For popovers anchored in the toolbar: draw in the app's appearance, not the toolbar tone.
+    func appAppearancePopover() -> some View { background(AppAppearanceWindow()) }
+}

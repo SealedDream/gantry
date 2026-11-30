@@ -113,16 +113,7 @@ struct ContentView: View {
         .alert("Wake-on-LAN", isPresented: Binding(get: { commands.wakeNotice != nil }, set: { if !$0 { commands.wakeNotice = nil } })) {
             Button("OK") { commands.wakeNotice = nil }
         } message: { Text(commands.wakeNotice ?? "") }
-        .sheet(isPresented: Binding(get: { commands.connectRequest != nil }, set: { if !$0 { commands.connectSheetClosed() } })) {
-            if let c = commands.connectRequest {
-                // Services/Processes/Event Log of an RDP connection sign in over SSH (point 11).
-                if c.connection.protocol == "rdp" && c.mode != .system { RdpConnectSheet(connection: c.connection, autoConnect: c.autoConnect, failure: c.failure) }
-                else if c.connection.protocol == "vnc" { VncConnectSheet(connection: c.connection, quickLibrary: c.library) }
-                else if c.connection.protocol == "web" { WebGatewaySheet(connection: c.connection, quickLibrary: c.library) }
-                else if c.connection.protocol == "ftps" { FtpsConnectSheet(connection: c.connection) }
-                else { ConnectSheet(connection: c.connection, mode: c.mode, quickLibrary: c.library, layout: c.layout, tunnelId: c.tunnelId, systemView: c.systemView, connectAs: c.connectAs, replacing: c.replacing, filePanelFor: c.filePanelFor, autoConnectAllowed: c.autoConnect) }
-            }
-        }
+        // The connect forms are the `.connect` window panel (WindowPanelHost), not a sheet.
         .modifier(WindowPanelHost())
         .sheet(isPresented: $showingPalette) { CommandPaletteView(entries: PaletteCatalog.entries(paletteContext)).closesOnOutsideClick() }
         .modifier(TranscriptSheet(target: $transcript))
@@ -243,6 +234,7 @@ struct ContentView: View {
                          secondaryButton: .cancel(Text("Later")))
         }
         .modifier(MigrationNoticeAlert())
+        .modifier(LibraryRecoveryAlert())
         .overlay(alignment: .bottom) { if !commands.hookGates.isEmpty { HookGateBar(gates: commands.hookGates) } }
         .alert("Error", isPresented: Binding(get: { model.error != nil }, set: { if !$0 { model.error = nil } })) {
             Button("OK") { model.error = nil }
@@ -323,9 +315,7 @@ struct ContentView: View {
         case "toggle-session-log": sessions.toggleLog()
         case "save-workspace": if !sessions.tabs.isEmpty { savingWorkspace = true }
         case let t where t.hasPrefix("workspace:"): workspaces.open(String(t.dropFirst("workspace:".count)), commands: commands)
-        // File › New Connection… In Compact (the default header) there is no + popover to show:
-        // the item did nothing (of-b-perf "no popover", census 2026-11-17), so it opens the form.
-        case "add" where !HeaderStyle.isCompact(settings): addMenu.showing = true
+        // File › New Connection… opens the form (there is no + popover in the Compact header).
         case "add", "new-connection":
             // Without animation: an animated column open re-measured the window and every split item on
             // each step, ~100 ms on the main thread against the 50 ms budget (MAC-NEWCONN-STALL).
@@ -368,6 +358,9 @@ struct ContentView: View {
                 toggle()
             }
         case "toggle-files-panel": toggleFilePanel()
+        case "toggle-application-section":
+            let defaults = UserDefaults.standard
+            defaults.set(!(defaults.object(forKey: ApplicationSection.shownKey) as? Bool ?? true), forKey: ApplicationSection.shownKey)
         case "expand-all", "collapse-all": commands.run(target, on: nil)
         case "split-right": Task { await sessions.split(.right) }
         case "split-down": Task { await sessions.split(.down) }

@@ -37,6 +37,14 @@ pub struct Vm {
     pub cpu_count: Option<u64>,
     #[serde(rename = "memory_size_MiB", default)]
     pub memory_mib: Option<u64>,
+    /// ESXi only (one inventory call carries them; vCenter's REST list does not): the guest OS's full name,
+    /// VMware Tools' IP address and the uptime in seconds (design audit U89).
+    #[serde(skip)]
+    pub guest_os: Option<String>,
+    #[serde(skip)]
+    pub ip: Option<std::net::IpAddr>,
+    #[serde(skip)]
+    pub uptime_secs: Option<u64>,
 }
 
 impl Vm {
@@ -116,6 +124,9 @@ pub struct Snapshot {
     pub name: String,
     #[serde(default)]
     pub description: String,
+    /// When it was taken (SOAP `createTime`, RFC 3339); empty when the server does not say.
+    #[serde(default)]
+    pub created: String,
 }
 
 /// `GET /api/vcenter/vm/{vm}`: only the name is used.

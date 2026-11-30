@@ -101,6 +101,6 @@ public sealed partial class MainWindow
         var f = _lastNormalFrame ?? new PixelRect(0, 0, AppWindow.Size.Width, AppWindow.Size.Height);
         SetSetting(WindowLaunch.WidthId, ((int)Math.Round(f.Width / scale)).ToString(System.Globalization.CultureInfo.InvariantCulture));
         SetSetting(WindowLaunch.HeightId, ((int)Math.Round(f.Height / scale)).ToString(System.Globalization.CultureInfo.InvariantCulture));
-        if (_pageKind == "settings") ShowSettingsPage(); // the two fields show the new numbers
+        if (SettingsOpen) ShowSettingsPage(); // the two fields show the new numbers (Settings is its own window)
     }
 }

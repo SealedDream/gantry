@@ -57,7 +57,10 @@ public sealed partial class MainWindow
         _recentList.PreviewKeyDown += OnRecentKey;
         _recentList.ContextRequested += OnRecentContext;
 
-        var panel = new Grid { MaxWidth = 640, Margin = new Thickness(24, 0, 24, 24) };
+        // WIN-MAIN-POLISH, as on the Mac: a full-width hairline over the section, the list left-aligned under it.
+        RecentHost.BorderBrush = Ui.Brush(RootGrid, "DividerBrush");
+        RecentHost.BorderThickness = Ui.Thickness("TopDividerThickness");
+        var panel = new Grid { Margin = Ui.Thickness("RecentsPadding") };
         panel.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         panel.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         panel.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });

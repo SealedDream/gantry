@@ -197,6 +197,21 @@ fn a_server_error_is_shown_and_marked_in_the_editor() {
 }
 
 #[test]
+fn an_outcome_shows_once_and_messages_hold_the_notices() {
+    // Owner report 2026-11-28: the error showed as plain text in Messages and again as the banner.
+    let mut script = trusted_login();
+    let mut e = msg(b'N', b"SNOTICE\0C00000\0Mtable \"x\" does not exist, skipping\0\0");
+    e.extend(msg(b'E', b"SERROR\0C25006\0Mcannot execute CREATE TABLE in a read-only transaction\0Hturn on Allow changes\0\0"));
+    e.extend(ready());
+    script.push(e);
+    let c = run_plugin::<Postgres>(core(script).with(ui(1, RUN, Input::Pressed)));
+    assert!(matches!(status_of(&c), Some(Component::Banner(_))));
+    let Some(Component::Label(m)) = patched(&c, MESSAGES) else { panic!("no messages patch") };
+    assert!(!m.contains("read-only transaction"), "the error shows on the status line only: {m}");
+    assert!(m.contains("does not exist, skipping") && m.contains("HINT: turn on Allow changes"), "{m}");
+}
+
+#[test]
 fn allow_changes_turns_read_only_off_before_the_run() {
     let mut script = trusted_login();
     let mut set = complete("SET");
@@ -212,6 +227,22 @@ fn allow_changes_turns_read_only_off_before_the_run() {
     let off = writes.iter().position(|w| w.contains("read_only = off")).expect("read only off");
     let run = writes.iter().position(|w| w.contains("SELECT version()")).expect("the run");
     assert!(off < run);
+}
+
+#[test]
+fn allow_changes_echoes_its_value_so_a_redraw_shows_the_session_state() {
+    // Windows rebuilds the switch from the view record on a redraw. Without the echo it came
+    // back Off while the session allowed changes, and the next flip sent the opposite of what
+    // the user saw (owner report 2026-11-28: On refused CREATE, Off ran DROP).
+    let c = core(trusted_login()).with(ui(1, CHANGES, Input::Toggled(true)));
+    let c = run_plugin::<Postgres>(c);
+    match patched(&c, CHANGES) {
+        Some(Component::Toggle(t)) => assert!(t.value, "the record must say On"),
+        other => panic!("no toggle patch: {other:?}"),
+    }
+    let c = core(trusted_login()).with(ui(1, CHANGES, Input::Toggled(true))).with(ui(1, CHANGES, Input::Toggled(false)));
+    let c = run_plugin::<Postgres>(c);
+    assert!(matches!(patched(&c, CHANGES), Some(Component::Toggle(t)) if !t.value));
 }
 
 #[test]
@@ -478,7 +509,7 @@ fn the_data_tab_pages_filters_and_sorts_on_the_server() {
     // Each step goes in once the server has answered the one before.
     let steps = vec![
         (9, vec![ui(1, NEXT, Input::Pressed)]),
-        (6, vec![ui(1, FILTER, Input::Text("id > 3 AND note = 'a;b'".into())), ui(1, APPLY, Input::Pressed)]),
+        (6, vec![ui(1, FILTER, Input::Text("id > 3 AND note = 'a;b'".into()))]),
         (3, vec![ui(1, DATA, Input::Sorted((0, false)))]),
     ];
     let c = run_plugin::<Postgres>(core_steps(script, steps).with(ui(1, TREE, Input::Selected(vec![key]))));
@@ -490,6 +521,17 @@ fn the_data_tab_pages_filters_and_sorts_on_the_server() {
     assert!(data[2].contains("WHERE (id > 3 AND note = 'a;b') LIMIT 201") && !data[2].contains("OFFSET"), "{}", data[2]);
     assert!(data[3].contains("WHERE (id > 3 AND note = 'a;b') ORDER BY \"id\" DESC LIMIT 201"), "{}", data[3]);
     assert!(matches!(patched(&c, DATA_STATUS), Some(Component::Label(ref t)) if t == "Rows 1 to 1."), "{:?}", patched(&c, DATA_STATUS));
+    // The last page: Previous is off (back on page one after the filter), Next is off (no more rows).
+    assert!(matches!(patched(&c, PREV), Some(Component::Button(ref b)) if !b.enabled && b.icon.as_deref() == Some("previous")), "{:?}", patched(&c, PREV));
+    assert!(matches!(patched(&c, NEXT), Some(Component::Button(ref b)) if !b.enabled), "{:?}", patched(&c, NEXT));
+}
+
+#[test]
+fn the_page_line_reads_count_then_previous_then_next() {
+    let nodes = view_nodes("");
+    let line: Vec<NodeId> = nodes.iter().filter(|n| n.parent == Some(PAGE_BAR)).map(|n| n.id).collect();
+    assert_eq!(line, vec![DATA_STATUS, PREV, NEXT]);
+    assert!(!nodes.iter().any(|n| matches!(&n.component, Component::Button(b) if b.label == "Apply")));
 }
 
 #[test]
@@ -498,7 +540,7 @@ fn a_filter_that_could_end_the_where_is_refused_and_never_sent() {
     script.extend([empty_reply(), empty_reply()]);
     script.extend(read_only(page_reply(1)));
     let key = Obj::Table("s".into(), "t".into()).key().unwrap();
-    let after = vec![ui(1, FILTER, Input::Text("1=1); DROP TABLE t; --".into())), ui(1, APPLY, Input::Pressed)];
+    let after = vec![ui(1, FILTER, Input::Text("1=1); DROP TABLE t; --".into()))];
     let c = run_plugin::<Postgres>(core_then(script, after).with(ui(1, TREE, Input::Selected(vec![key]))));
     assert!(!writes(&c).iter().any(|q| q.contains("DROP")));
     assert!(matches!(patched(&c, DATA_STATUS), Some(Component::Banner(..))), "{:?}", patched(&c, DATA_STATUS));
@@ -513,7 +555,7 @@ fn the_review_payload_is_refused_and_never_sent() {
     script.extend([empty_reply(), empty_reply()]);
     script.extend(read_only(page_reply(1)));
     let key = Obj::Table("s".into(), "t".into()).key().unwrap();
-    let after = vec![ui(1, FILTER, Input::Text(payload.into())), ui(1, APPLY, Input::Pressed)];
+    let after = vec![ui(1, FILTER, Input::Text(payload.into()))];
     let c = run_plugin::<Postgres>(core_then(script, after).with(ui(1, TREE, Input::Selected(vec![key]))));
     assert!(!writes(&c).iter().any(|q| q.contains("DELETE") || q.contains("read_only = off")));
     assert!(matches!(patched(&c, DATA_STATUS), Some(Component::Banner(..))));
@@ -593,7 +635,24 @@ fn view_has_the_header_and_result_tabs() {
         _ => None,
     }).collect();
     assert_eq!(tabs, ["Results", "Messages", "Plan"]);
-    assert!(matches!(nodes[REFRESH as usize].component, Component::Button(ref b) if b.label == "Refresh"));
+    let refresh = nodes.iter().find(|n| n.id == REFRESH).expect("refresh");
+    assert!(matches!(refresh.component, Component::Button(ref b) if b.label == "Refresh"));
+}
+
+#[test]
+fn one_tab_row_holds_the_editor_and_the_object_pages() {
+    // Audit U83: no Object tab with its own tab row; the object's name sits in the header.
+    let nodes = view_nodes("");
+    let tabs: Vec<&str> = nodes.iter().filter(|n| n.parent == Some(TABS)).filter_map(|n| match &n.component {
+        Component::Tab(t) => Some(t.as_str()),
+        _ => None,
+    }).collect();
+    assert_eq!(tabs, ["SQL Editor", "Properties", "DDL", "Data"]);
+    let header: Vec<NodeId> = nodes.iter().filter(|n| n.parent == Some(HEADER)).map(|n| n.id).collect();
+    assert_eq!(header, vec![SERVER, TARGET, OBJ_TITLE, REFRESH]);
+    assert!(!nodes.iter().any(|n| n.id == OBJECT_TAB || n.id == OBJ_TABS));
+    let ids: std::collections::HashSet<NodeId> = nodes.iter().map(|n| n.id).collect();
+    assert!(nodes.iter().all(|n| n.parent.is_none_or(|p| ids.contains(&p))), "every parent exists");
 }
 
 #[test]

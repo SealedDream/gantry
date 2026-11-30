@@ -41,7 +41,7 @@ public sealed partial class MainWindow
     private void BringForwardForDialog()
     {
         if (_demo) return; // snapshot and demo runs never take the shared desktop's foreground
-        if (_modalOverSettings && _settingsWindow is { } settings) { settings.Activate(); return; } // the dialog is on Settings
+        if (_modalWindow is { } other) { other.Activate(); return; } // the dialog is on Settings or a manager window
         var hwnd = Hwnd;
         // The window's own state, not the presenter's: OverlappedPresenter.State is stale for a window minimised from
         // outside (taskbar, ShowWindow), and Restore() is ignored while AppWindow.Closing is being raised.

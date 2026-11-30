@@ -97,6 +97,7 @@ struct RecentlyDeletedView: View {
                     TableColumn("From") { d in Text(d.parentName ?? "Library").lineLimit(1).foregroundStyle(.secondary) }
                     TableColumn("Deleted", value: \.deletedAt) { d in Text(RecentlyDeleted.age(d.deletedAt)).lineLimit(1).foregroundStyle(.secondary) }
                 }
+                .dsTable()
                 .contextMenu(forSelectionType: String.self) { ids in
                     Button("Restore") { restore(ids) }
                     Divider()

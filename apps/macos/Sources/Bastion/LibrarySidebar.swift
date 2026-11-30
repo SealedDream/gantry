@@ -21,8 +21,13 @@ struct LibrarySidebar: View {
     let commands: Commands
     /// ⌥⌘F focus for the Compact search field (Classic's system search takes `searchFocused`).
     var searchFocus: FocusState<Bool>.Binding? = nil
+    /// Short windows: the outline keeps `DS.Size.libraryTreeMin` and the Credentials list gives way by this much
+    /// (measured, never a fixed offset): the outline's height inside the bottom inset, minus the top inset, is what shows.
+    @State private var sidebarHeight: CGFloat = 0
+    @State private var topInset: CGFloat = 0
+    @State private var credentialsSqueeze: CGFloat = 0
 
-    private var compact: Bool { HeaderStyle.isCompact(settings) }
+    private let compact = true
 
     private var isFilterEmpty: Bool {
         guard !search.isEmpty, let tree = model.tree else { return false }
@@ -75,6 +80,15 @@ struct LibrarySidebar: View {
             .background { if let tones { tones.sidebar } }
     }
 
+    /// One step to the fixed point: the visible outline moves one for one with the squeeze, down to the list's floor.
+    private func fitTree() {
+        guard sidebarHeight > 0 else { return }
+        // The reporter sits inside the bottom inset (it is applied after it), so its height already leaves it out.
+        let visible = sidebarHeight - topInset
+        let next = SidebarFit.squeeze(current: credentialsSqueeze, visible: visible, minimum: DS.Size.libraryTreeMin, limit: DS.Size.credentialsSectionMax)
+        if abs(next - credentialsSqueeze) >= 1 { credentialsSqueeze = next }
+    }
+
     var body: some View {
         let _ = RenderCount.hit("LibrarySidebar")
         SidebarOutline(sel: sel, search: search, commands: commands)
@@ -83,14 +97,19 @@ struct LibrarySidebar: View {
                     if compact { compactSearch }
                     DocumentStrip()
                 }
+                .background(SizeReporter { topInset = $0.height; fitTree() })
             }
-            .modifier(ClassicSearch(compact: compact, search: $search))
-            .background(SizeReporter { sessions.sidebarResized($0.width) })
+            .background(SizeReporter { sessions.sidebarResized($0.width); sidebarHeight = $0.height; fitTree() })
+            // The content area starts at the sidebar's trailing edge: the connect panel centres there (PanelLayout).
+            .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).maxX } action: { PanelLayout.shared.contentLeading = $0 }
+            .onDisappear { PanelLayout.shared.contentLeading = 0 }
             .modifier(CompactSidebarHeader(compact: compact))
             .overlay {
                 if isFilterEmpty { ContentUnavailableView.search(text: search) }
             }
-            .safeAreaInset(edge: .bottom, spacing: 0) { VStack(spacing: 0) { CredentialsSection(); bottomBar } }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                VStack(spacing: 0) { ApplicationSection(commands: commands, sel: sel); CredentialsSection(squeeze: credentialsSqueeze); bottomBar }
+            }
             .modifier(ChromeSurface(tone: \.sidebar))
             .background { if TestHooks.isScripted { DriverFrame(name: "library-sidebar") } }
             // A plugin tree's menu choice may ask to open a connection: the core's sheet, as in the tab.
@@ -128,15 +147,6 @@ private struct SidebarOutline: View {
                                                  types: Set(PluginEntries.types.filter(\.sidebarTree).map(\.id))),
                        expansionVersion: commands.tree.version, rowHeight: (CGFloat(metrics.treeRow) * DS.Font.zoom).rounded(), iconSize: (CGFloat(metrics.treeIcon) - 2) * DS.Font.zoom,
                        indent: metrics.treeIndent, accent: tones.map { $0.accentUsable ? NSColor(appearance.accent.color) : $0.nsText } ?? NSColor(appearance.accent.color), sel: sel, commands: commands)
-    }
-}
-
-/// Classic keeps the system sidebar search ("Filter"); Compact draws its own field instead.
-private struct ClassicSearch: ViewModifier {
-    let compact: Bool
-    @Binding var search: String
-    func body(content: Content) -> some View {
-        if compact { content } else { content.searchable(text: $search, placement: .sidebar, prompt: "Filter") }
     }
 }
 

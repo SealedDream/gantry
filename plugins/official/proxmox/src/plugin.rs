@@ -17,7 +17,7 @@ use bastion_plugin_sdk::http::{self as http, Method};
 use bastion_plugin_sdk::library;
 use bastion_plugin_sdk::open::{self, Protocol};
 use bastion_plugin_sdk::bindings::bastion::plugin::ui::TreeItem;
-use bastion_plugin_sdk::ui::{self, BannerLevel, Component, ConfirmKind, Tone, ViewBuilder};
+use bastion_plugin_sdk::ui::{self, Axis, BannerLevel, Component, ConfirmKind, EmptyState, Tone, ViewBuilder};
 use bastion_plugin_sdk::{host, log, task, Failure, Input, NodeId, Plugin, Task, View};
 
 use crate::api::{calls, Access, Call, Error};
@@ -38,11 +38,24 @@ pub const MESSAGE: NodeId = 7;
 /// A banner, a busy mark, or the row of node cards.
 pub const STATUS: NodeId = 8;
 pub const TABLE: NodeId = 9;
-/// The node → guest → snapshot tree (PVE-SNAP).
-pub const TREE: NodeId = 10;
+/// Design audit U88: the heading of the selected guest's snapshots ("Snapshots of lab-web"). Was the node → guest →
+/// snapshot tree, which listed every guest a second time under the table.
+pub const SNAP_TITLE: NodeId = 10;
 /// Save the selected guests as library connections (`library.propose`, API 1.6). Added after
 /// the table and the tree so the ids above stay as they were; it sits at the toolbar's end.
 pub const SAVE: NodeId = 11;
+/// The selected guest's snapshots (PVE-SNAP), with Rollback and Delete in their menu.
+pub const TREE: NodeId = 12;
+/// Take Snapshot of the selected guest (toolbar, as the VMware view; design audit U88).
+pub const TAKE: NodeId = 13;
+/// The guest table and the snapshot pane share a resizable split (as VMware's).
+pub const SPLIT: NodeId = 30;
+/// The snapshot pane: its header bar (title, Rollback, Delete) over the snapshot list or "No snapshots".
+pub const SNAP_PANE: NodeId = 31;
+pub const SNAP_BAR: NodeId = 32;
+pub const ROLLBACK: NodeId = 33;
+pub const DELETE_SNAP: NodeId = 34;
+pub const SNAP_EMPTY: NodeId = 35;
 /// Guests one Save as Connection proposes at most (the core's cap).
 pub const MAX_SAVE: usize = 100;
 
@@ -76,6 +89,72 @@ pub fn proposal(g: &Guest, host: Option<std::net::IpAddr>, os: Option<&str>) -> 
 
 /// [`dashboard`] with the guests for the tiles and the connect buttons enabled when `connectable`.
 pub fn dashboard_with(summary: &str, status: Component, nodes: &[Node], guests: &[Guest], rows: usize, connectable: bool) -> Vec<ui::Node> {
+    dashboard_for(summary, status, nodes, guests, rows, connectable, None, false)
+}
+
+/// Take Snapshot; enabled while a guest is selected and changes are allowed.
+pub fn take_button(enabled: bool) -> Component {
+    ui::icon_button("Take Snapshot", "snapshot", enabled)
+}
+
+/// "Snapshots of <guest>", or a hint when none is selected (design audit U88).
+pub fn snapshot_title(selected: Option<&Guest>) -> Component {
+    ui::label(&selected.map_or_else(|| "Snapshots: select a guest".to_string(), |g| format!("Snapshots of {}", snaps::guest_name(g))))
+}
+
+/// What changes when the selection does: connect, save and take buttons, the snapshot heading and the tree (sent
+/// again, so the app asks for the new guest's snapshots).
+pub fn selection_nodes(selected: Option<&Guest>, changes: bool) -> Vec<ui::Node> {
+    let on = selected.is_some();
+    let mut out: Vec<ui::Node> = connect_buttons(on).into_iter().map(|(id, component)| ui::Node { id, parent: Some(TOOLBAR), component }).collect();
+    out.push(ui::Node { id: SAVE, parent: Some(TOOLBAR), component: save_button(on) });
+    out.push(ui::Node { id: TAKE, parent: Some(TOOLBAR), component: take_button(on && changes) });
+    out.push(ui::Node { id: SNAP_TITLE, parent: Some(SNAP_BAR), component: snapshot_title(selected) });
+    out.extend(snapshot_buttons(false));
+    out.push(ui::Node { id: TREE, parent: Some(SNAP_PANE), component: snaps::tree() });
+    out
+}
+
+/// Rollback and Delete for the snapshot pane: on only with a selected snapshot and changes allowed.
+pub fn snapshot_buttons(on: bool) -> [ui::Node; 2] {
+    [
+        ui::Node { id: ROLLBACK, parent: Some(SNAP_BAR), component: ui::icon_button("Roll Back to Snapshot", "snapshot-revert", on) },
+        ui::Node { id: DELETE_SNAP, parent: Some(SNAP_BAR), component: ui::icon_button("Delete Snapshot", "trash", on) },
+    ]
+}
+
+/// What a selection patch removes: the previous guest's empty state (the list replaces it).
+pub const SELECTION_REMOVES: [NodeId; 1] = [SNAP_EMPTY];
+
+/// "No snapshots" in place of the list when the selected guest has none.
+pub fn no_snapshots() -> ui::Node {
+    ui::Node { id: SNAP_EMPTY, parent: Some(SNAP_PANE), component: Component::EmptyState(EmptyState { title: "No snapshots".into(), text: String::new() }) }
+}
+
+/// Moves the table into a vertical split with the snapshot pane under it. Node order is parent before child.
+fn snapshot_pane(nodes: Vec<ui::Node>, selected: Option<&Guest>) -> Vec<ui::Node> {
+    let mut out = Vec::with_capacity(nodes.len() + 6);
+    for mut n in nodes {
+        match n.id {
+            SNAP_TITLE | TREE => continue,
+            TABLE => {
+                out.push(ui::Node { id: SPLIT, parent: Some(0), component: Component::Split(Axis::Vertical) });
+                n.parent = Some(SPLIT);
+                out.push(n);
+                out.push(ui::Node { id: SNAP_PANE, parent: Some(SPLIT), component: ui::stack() });
+                out.push(ui::Node { id: SNAP_BAR, parent: Some(SNAP_PANE), component: Component::Toolbar });
+                out.push(ui::Node { id: SNAP_TITLE, parent: Some(SNAP_BAR), component: snapshot_title(selected) });
+                out.extend(snapshot_buttons(false));
+                out.push(ui::Node { id: TREE, parent: Some(SNAP_PANE), component: snaps::tree() });
+            }
+            _ => out.push(n),
+        }
+    }
+    out
+}
+
+/// [`dashboard_with`] with the selected guest for the snapshot heading and Take Snapshot.
+pub fn dashboard_for(summary: &str, status: Component, nodes: &[Node], guests: &[Guest], rows: usize, connectable: bool, selected: Option<&Guest>, changes: bool) -> Vec<ui::Node> {
     let mut b = ViewBuilder::new(ui::stack());
     let root = b.root();
     assert_eq!(b.add(root, Component::Toolbar), TOOLBAR);
@@ -92,14 +171,16 @@ pub fn dashboard_with(summary: &str, status: Component, nodes: &[Node], guests: 
         t.total_rows = Some(rows as u64);
     }
     assert_eq!(b.add(root, table), TABLE);
-    assert_eq!(b.add(root, snaps::tree()), TREE);
+    assert_eq!(b.add(root, snapshot_title(selected)), SNAP_TITLE);
     assert_eq!(b.add(TOOLBAR, save_button(connectable)), SAVE);
+    assert_eq!(b.add(root, snaps::tree()), TREE);
+    assert_eq!(b.add(TOOLBAR, take_button(selected.is_some() && changes)), TAKE);
     if !nodes.is_empty() {
         for tile in tiles(nodes, guests) {
             b.add(STATUS, tile);
         }
     }
-    b.finish()
+    snapshot_pane(b.finish(), selected)
 }
 
 /// The four tiles: guests running, cluster CPU, cluster memory, nodes online. Only usage tiles
@@ -293,6 +374,8 @@ pub struct Proxmox {
     rows: RefCell<Vec<Row>>,
     guests: RefCell<Vec<Guest>>,
     selected: RefCell<Vec<String>>,
+    /// The snapshot selected in the snapshot pane (its tree key): Rollback and Delete act on it.
+    selected_snapshot: RefCell<Option<String>>,
 }
 
 impl Proxmox {
@@ -391,12 +474,14 @@ impl Proxmox {
         found.ok_or_else(|| Error::Refused(format!("Guest {vmid} is not on {node}.")))
     }
 
-    /// The tree's children: nodes at the root, then guests, then their snapshots.
+    /// The tree's children: the selected guest's snapshots at the root (design audit U88), none without a selection.
     async fn children_of(self: Rc<Self>, parent: Option<String>) -> Result<Vec<TreeItem>, Error> {
-        let Some(parent) = parent else {
-            let guests = listed(run(calls::guests()).await?);
-            *self.guests.borrow_mut() = guests.clone();
-            return Ok(snaps::node_items(&guests));
+        let parent = match parent {
+            Some(p) => p,
+            None => match self.selected_guest() {
+                Some(g) => key(&g),
+                None => return Ok(vec![]),
+            },
         };
         match snaps::parse(&parent) {
             Some(Key::Node(node)) => Ok(snaps::guest_items(&self.guests.borrow(), &node, may_change())),
@@ -493,8 +578,9 @@ impl Proxmox {
         };
         let count = rows.len();
         *self.rows.borrow_mut() = rows;
-        let connectable = self.selected_guest().is_some();
-        if let Err(e) = view.set(dashboard_with(&summary, status, &nodes_view, &self.guests.borrow(), count, connectable)) {
+        let selected = self.selected_guest();
+        let connectable = selected.is_some();
+        if let Err(e) = view.set(dashboard_for(&summary, status, &nodes_view, &self.guests.borrow(), count, connectable, selected.as_ref(), may_change())) {
             log::error(&format!("view refused: {e:?}"));
         }
     }
@@ -527,12 +613,29 @@ impl Plugin for Proxmox {
             (VNC, Input::Pressed) => task(self.connect(view, Protocol::Vnc)),
             (SAVE, Input::Pressed) => task(self.save_connections(view)),
             (TREE, Input::Menu((key, id))) => task(self.menu(view, key, id)),
+            (TREE, Input::Selected(keys)) => {
+                let key = keys.into_iter().next();
+                let on = key.is_some() && may_change();
+                *self.selected_snapshot.borrow_mut() = key;
+                if let Err(e) = view.patch(snapshot_buttons(on).to_vec(), vec![]) {
+                    log::error(&format!("view refused: {e:?}"));
+                }
+                bastion_plugin_sdk::done()
+            }
+            (ROLLBACK | DELETE_SNAP, Input::Pressed) => {
+                let Some(key) = self.selected_snapshot.borrow().clone() else { return bastion_plugin_sdk::done() };
+                let id = if node == ROLLBACK { snaps::ROLLBACK } else { snaps::DELETE };
+                task(self.menu(view, key, id.to_string()))
+            }
+            (TAKE, Input::Pressed) => match self.selected_guest() {
+                Some(g) => task(self.menu(view, key(&g), snaps::TAKE.to_string())),
+                None => bastion_plugin_sdk::done(),
+            },
             (TABLE, Input::Selected(keys)) => {
                 *self.selected.borrow_mut() = keys;
-                let enabled = self.selected_guest().is_some();
-                let mut upsert: Vec<ui::Node> = connect_buttons(enabled).into_iter().map(|(id, component)| ui::Node { id, parent: Some(TOOLBAR), component }).collect();
-                upsert.push(ui::Node { id: SAVE, parent: Some(TOOLBAR), component: save_button(enabled) });
-                if let Err(e) = view.patch(upsert, vec![]) {
+                *self.selected_snapshot.borrow_mut() = None;
+                let upsert = selection_nodes(self.selected_guest().as_ref(), may_change());
+                if let Err(e) = view.patch(upsert, SELECTION_REMOVES.to_vec()) {
                     log::error(&format!("view refused: {e:?}"));
                 }
                 bastion_plugin_sdk::done()
@@ -543,9 +646,14 @@ impl Plugin for Proxmox {
 
     fn children(self: Rc<Self>, ask: ChildrenAsk) -> Task {
         task(async move {
+            let pane_root = ask.node == TREE && ask.parent.is_none() && self.selected_guest().is_some();
             match self.children_of(ask.parent).await {
                 Ok(items) => {
                     let _ = ui::provide_children(ask.ask, &items);
+                    // "No snapshots" in place of an empty list (the next selection sends the list again).
+                    if pane_root && items.is_empty() {
+                        let _ = View(ask.view).patch(vec![no_snapshots()], vec![TREE]);
+                    }
                 }
                 Err(e) => ui::refuse(ask.ask, &message(&e)),
             }
@@ -618,7 +726,7 @@ mod tests {
         let many: Vec<Node> = (0..40).map(|i| node(&format!("{}{i}", "n".repeat(40)), i % 3 != 0)).collect();
         let view = dashboard("Proxmox VE 8.3 · 0 of 0 running", ui::label(""), &many, 0);
         assert_eq!(ui::check(&view), Ok(()));
-        assert!(matches!(view[STATUS as usize].component, Component::Stack(_)));
+        assert!(matches!(view.iter().find(|n| n.id == STATUS).unwrap().component, Component::Stack(_)));
         let tiles = view.iter().filter(|n| n.parent == Some(STATUS)).count();
         assert_eq!(tiles, 4, "guests, CPU, memory, nodes");
     }
@@ -633,7 +741,7 @@ mod tests {
         };
         let core = run_plugin::<Proxmox>(FakeCore::new().respond(empty).with(Event::OpenView(OpenView { view: 1, name: "pve".into() })));
         let view = last_view(&core);
-        assert!(matches!(&view[STATUS as usize].component, Component::Banner(b) if b.level == BannerLevel::Warning && b.text == NO_NODES), "{:?}", view[STATUS as usize]);
+        assert!(matches!(&view.iter().find(|n| n.id == STATUS).unwrap().component, Component::Banner(b) if b.level == BannerLevel::Warning && b.text == NO_NODES), "{:?}", view.iter().find(|n| n.id == STATUS).unwrap());
     }
 
     #[test]
@@ -651,14 +759,14 @@ mod tests {
             assert!(r.headers.iter().all(|(n, _)| !n.eq_ignore_ascii_case("authorization")), "the plugin never sets the token");
         }
         let view = last_view(&core);
-        assert!(matches!(&view[SUMMARY as usize].component, Component::Label(t) if t == "Proxmox VE 8.3 · 1 of 2 running"), "{:?}", view[SUMMARY as usize]);
-        assert!(matches!(view[STATUS as usize].component, Component::Stack(_)));
+        assert!(matches!(&view.iter().find(|n| n.id == SUMMARY).unwrap().component, Component::Label(t) if t == "Proxmox VE 8.3 · 1 of 2 running"), "{:?}", view.iter().find(|n| n.id == SUMMARY).unwrap());
+        assert!(matches!(view.iter().find(|n| n.id == STATUS).unwrap().component, Component::Stack(_)));
         let tile: Vec<_> = view.iter().filter(|n| n.parent == Some(STATUS)).map(|n| &n.component).collect();
         assert!(matches!(tile[0], Component::Stat(t) if t.title == "Guests" && t.value == "1 / 2" && t.detail == "1 stopped"), "{:?}", tile[0]);
         assert!(matches!(tile[1], Component::Stat(t) if t.value == "12%" && t.detail == "8 cores" && (t.fraction.unwrap() - 0.12).abs() < 1e-6));
         assert!(matches!(tile[2], Component::Stat(t) if t.value == "4.0 / 16.0 GiB" && (t.fraction.unwrap() - 0.25).abs() < 1e-6));
         assert!(matches!(tile[3], Component::Stat(t) if t.value == "1 / 1 online" && t.detail == "pve1"));
-        assert!(matches!(&view[TABLE as usize].component, Component::Table(t) if t.total_rows == Some(2)));
+        assert!(matches!(&view.iter().find(|n| n.id == TABLE).unwrap().component, Component::Table(t) if t.total_rows == Some(2)));
     }
 
     #[test]
@@ -694,7 +802,7 @@ mod tests {
                 .with(Event::OpenView(OpenView { view: 1, name: "pve".into() })),
         );
         let view = last_view(&core);
-        assert!(matches!(&view[STATUS as usize].component, Component::Banner(b) if b.text.starts_with("Login refused.")));
+        assert!(matches!(&view.iter().find(|n| n.id == STATUS).unwrap().component, Component::Banner(b) if b.text.starts_with("Login refused.")));
         // A login the core cannot give is passed on as the core's words.
         let core = run_plugin::<Proxmox>(
             FakeCore::new()
@@ -706,7 +814,7 @@ mod tests {
                 .with(Event::Ui(UiEvent { view: 1, node: REFRESH, input: Input::Pressed })),
         );
         let view = last_view(&core);
-        assert!(matches!(&view[STATUS as usize].component, Component::Banner(b) if b.text.contains("not available")));
+        assert!(matches!(&view.iter().find(|n| n.id == STATUS).unwrap().component, Component::Banner(b) if b.text.contains("not available")));
     }
 
     const AGENT: &str = r#"{"data":{"result":[

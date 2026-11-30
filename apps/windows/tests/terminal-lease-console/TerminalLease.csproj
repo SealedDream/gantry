@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- ER-C01: a tab close during a Files open must not free the native terminal under the worker. Compiles
+       TerminalOwner.cs and NativeLifetime.cs as the app ships them, with fake close/free. No window, no core, no network.
+       Run: terminal-lease-console-test.ps1. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <RootNamespace>Bastion.Tests</RootNamespace>
+    <AssemblyName>terminal-lease-console</AssemblyName>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>12</LangVersion>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="Program.cs" />
+    <Compile Include="..\..\Interop\NativeLifetime.cs" Link="NativeLifetime.cs" />
+    <Compile Include="..\..\Interop\TerminalOwner.cs" Link="TerminalOwner.cs" />
+  </ItemGroup>
+</Project>

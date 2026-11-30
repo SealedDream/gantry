@@ -193,6 +193,7 @@ struct PropertyEditor: View {
                             }
                             .padding(.vertical, density.rowPadding)
                             .tag(p.id)
+                            .accentSelection(search.isEmpty && p.id == (page ?? pages.first?.id))
                         }
                     }
                     // The sidebar's collapse button is a 15 pt hit target and hiding a group is never wanted here.

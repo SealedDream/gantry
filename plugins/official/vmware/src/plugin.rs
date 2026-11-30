@@ -16,7 +16,7 @@ use bastion_plugin_sdk::bindings::bastion::plugin::ui::{Cell, Column, MenuItem, 
 use bastion_plugin_sdk::http::{self as http, Method};
 use bastion_plugin_sdk::library;
 use bastion_plugin_sdk::open::{self, Protocol};
-use bastion_plugin_sdk::ui::{self, BannerLevel, Component, ConfirmKind, Tone, ViewBuilder};
+use bastion_plugin_sdk::ui::{self, Axis, BannerLevel, Component, ConfirmKind, EmptyState, Tone, ViewBuilder};
 use bastion_plugin_sdk::{host, log, task, Failure, Input, NodeId, Plugin, Task, View};
 
 use crate::api::{backend, backend_for, calls, check_id, set_backend, Access, Backend, Call, Error, Power};
@@ -32,9 +32,41 @@ pub const STATUS: NodeId = 4;
 /// The row of tiles (API 1.6 `stat`): VMs, vCPU, memory, hosts.
 pub const HOSTS: NodeId = 5;
 pub const TABLE: NodeId = 6;
-pub const TREE: NodeId = 7;
+/// Design audit U88: the heading of the selected VM's snapshots ("Snapshots of web").
+pub const SNAP_TITLE: NodeId = 7;
+/// The selected VM's snapshots, with Revert and Delete in their menu. Was the host → VM → snapshot tree, which
+/// listed every VM a second time under the table.
+pub const TREE: NodeId = 8;
+/// The toolbar's actions on the selected VM (design audit U88, as the Proxmox view's connect buttons).
+pub const SSH: NodeId = 9;
+pub const RDP: NodeId = 10;
+pub const VNC: NodeId = 11;
+pub const START: NodeId = 12;
+pub const SHUTDOWN: NodeId = 13;
+pub const REBOOT: NodeId = 14;
+pub const SUSPEND: NodeId = 15;
+pub const STOP: NodeId = 16;
+pub const RESET: NodeId = 17;
+pub const SAVE: NodeId = 18;
+pub const SNAPSHOT: NodeId = 19;
+/// Design audit U88 follow-up: the VM table and the snapshot pane share a resizable split.
+pub const SPLIT: NodeId = 30;
+/// The snapshot pane: its header bar (title, Revert, Delete) over the snapshot list or "No snapshots".
+pub const SNAP_PANE: NodeId = 31;
+pub const SNAP_BAR: NodeId = 32;
+pub const REVERT: NodeId = 33;
+pub const DELETE_SNAP: NodeId = 34;
+pub const SNAP_EMPTY: NodeId = 35;
 
-pub const COLUMNS: [&str; 4] = ["Name", "vCPU", "Memory", "ID"];
+/// vCenter's VM list (REST) has no guest OS, IP or uptime; ESXi's inventory has them (design audit U89). The
+/// managed-object id is the row key, not a column.
+pub const COLUMNS: [&str; 4] = ["Name", "State", "vCPU", "Memory"];
+pub const ESXI_COLUMNS: [&str; 7] = ["Name", "State", "Guest OS", "IP", "Uptime", "vCPU", "Memory"];
+
+/// The VM table's columns for the entry's backend.
+pub fn columns() -> &'static [&'static str] {
+    if backend() == Backend::Soap { &ESXI_COLUMNS } else { &COLUMNS }
+}
 pub const TREE_COLUMNS: [&str; 4] = ["Name", "State", "vCPU", "Memory"];
 
 /// The entry field that allows power and snapshot actions (manifest `connection_types.fields`).
@@ -55,6 +87,79 @@ pub const SIDEBAR: &str = "sidebar";
 /// four tiles (VMs, vCPU, memory, hosts), the VM table and the host → VM tree.
 /// vSphere's REST lists give no live usage, so the tiles show what running VMs are given.
 pub fn dashboard(summary: &str, status: Component, hosts: &[Host], vms: &[Vm], rows: usize) -> Vec<ui::Node> {
+    dashboard_with(summary, status, hosts, vms, rows, None, false)
+}
+
+/// The toolbar's VM actions: (node, menu id, label, icon). The menu id is what the row menu sends.
+pub const ACTIONS: [(NodeId, &str, &str, &str); 11] = [
+    (SSH, "connect-ssh", "SSH", "ssh"),
+    (RDP, "connect-rdp", "RDP", "rdp"),
+    (VNC, "connect-vnc", "VNC", "vnc"),
+    (START, "start", "Start", "power-start"),
+    (SHUTDOWN, "shutdown", "Shut Down Guest", "power-shutdown"),
+    (REBOOT, "reboot", "Restart Guest", "power-reboot"),
+    (SUSPEND, "suspend", "Suspend", "power-suspend"),
+    (STOP, "stop", "Power Off (Forced)", "power-stop"),
+    (RESET, "reset", "Reset (Forced)", "power-reset"),
+    (SAVE, "save-connection", "Save as Connection…", "folder-add"),
+    (SNAPSHOT, "snapshot-take", "Take Snapshot", "snapshot"),
+];
+
+/// Whether a toolbar action applies to the selected VM: connect and save when one is selected; power by its state and
+/// snapshots only while changes are allowed.
+pub fn action_enabled(id: &str, vm: Option<&Vm>, may_change: bool) -> bool {
+    let Some(v) = vm else { return false };
+    match id {
+        "connect-ssh" | "connect-rdp" | "connect-vnc" | "save-connection" => true,
+        "snapshot-take" => may_change,
+        _ => may_change && power_of(id).is_some_and(|p| power_actions(v.power()).contains(&p)),
+    }
+}
+
+/// The toolbar's action buttons, the snapshot heading and the snapshot list for this selection (sent again when it
+/// changes; the list is sent again so both apps reload it). Revert and Delete are off until a snapshot is selected.
+pub fn selection_nodes(vm: Option<&Vm>, may_change: bool) -> Vec<ui::Node> {
+    let mut out: Vec<ui::Node> = ACTIONS
+        .iter()
+        .map(|(id, menu, label, icon)| ui::Node { id: *id, parent: Some(TOOLBAR), component: ui::icon_button(label, icon, action_enabled(menu, vm, may_change)) })
+        .collect();
+    let title = vm.map_or_else(|| "Snapshots: select a VM".to_string(), |v| format!("Snapshots of {}", if v.name.is_empty() { &v.vm } else { &v.name }));
+    out.push(ui::Node { id: SNAP_TITLE, parent: Some(SNAP_BAR), component: ui::label(&title) });
+    out.extend(snapshot_buttons(false));
+    out.push(ui::Node { id: TREE, parent: Some(SNAP_PANE), component: snapshot_tree() });
+    out
+}
+
+/// Revert and Delete for the snapshot pane: on only with a selected snapshot and changes allowed.
+pub fn snapshot_buttons(on: bool) -> [ui::Node; 2] {
+    [
+        ui::Node { id: REVERT, parent: Some(SNAP_BAR), component: ui::icon_button("Revert to Snapshot", "snapshot-revert", on) },
+        ui::Node { id: DELETE_SNAP, parent: Some(SNAP_BAR), component: ui::icon_button("Delete Snapshot", "trash", on) },
+    ]
+}
+
+/// What a selection patch removes: the empty state of the previous VM (the list replaces it).
+pub const SELECTION_REMOVES: [NodeId; 1] = [SNAP_EMPTY];
+
+/// "No snapshots" in place of the list when the selected VM has none.
+pub fn no_snapshots() -> ui::Node {
+    ui::Node { id: SNAP_EMPTY, parent: Some(SNAP_PANE), component: Component::EmptyState(EmptyState { title: "No snapshots".into(), text: String::new() }) }
+}
+
+fn snapshot_tree() -> Component {
+    Component::Tree(Tree { columns: SNAPSHOT_COLUMNS.iter().map(|t| Column { title: (*t).into(), sortable: false, editable: false }).collect() })
+}
+
+pub const SNAPSHOT_COLUMNS: [&str; 3] = ["Name", "Created", "Description"];
+
+/// `2026-11-01T10:00:00.123Z` as `2026-11-01 10:00`; "—" when absent or not a time.
+pub fn created_text(ts: &str) -> String {
+    let ok = ts.len() >= 16 && ts.as_bytes().get(10) == Some(&b'T') && ts[..16].chars().all(|c| c.is_ascii_digit() || "-:T".contains(c));
+    if ok { format!("{} {}", &ts[..10], &ts[11..16]) } else { "—".into() }
+}
+
+/// [`dashboard`] with the selected VM: its actions enabled in the toolbar and its snapshots below the table.
+pub fn dashboard_with(summary: &str, status: Component, hosts: &[Host], vms: &[Vm], rows: usize, selected: Option<&Vm>, may_change: bool) -> Vec<ui::Node> {
     let mut b = ViewBuilder::new(ui::stack());
     let root = b.root();
     assert_eq!(b.add(root, Component::Toolbar), TOOLBAR);
@@ -62,21 +167,45 @@ pub fn dashboard(summary: &str, status: Component, hosts: &[Host], vms: &[Vm], r
     assert_eq!(b.add(TOOLBAR, ui::label(summary)), SUMMARY);
     assert_eq!(b.add(root, status), STATUS);
     assert_eq!(b.add(root, ui::row()), HOSTS);
-    let mut table = ui::table(&COLUMNS);
+    let mut table = ui::table(columns());
     if let Component::Table(t) = &mut table {
         t.total_rows = Some(rows as u64);
     }
     assert_eq!(b.add(root, table), TABLE);
-    let tree = Component::Tree(Tree {
-        columns: TREE_COLUMNS.iter().map(|t| Column { title: (*t).into(), sortable: false, editable: false }).collect(),
-    });
-    assert_eq!(b.add(root, tree), TREE);
+    let sel = selection_nodes(selected, may_change);
+    // Placeholders keep the ids in order; the real split and pane are put in place below (ids 7 and 8 stay as before).
+    assert_eq!(b.add(root, ui::label("")), SNAP_TITLE);
+    assert_eq!(b.add(root, snapshot_tree()), TREE);
+    for n in sel.iter().filter(|n| n.parent == Some(TOOLBAR)) {
+        assert_eq!(b.add(TOOLBAR, n.component.clone()), n.id);
+    }
     if !hosts.is_empty() || !vms.is_empty() {
         for tile in tiles(hosts, vms) {
             b.add(HOSTS, tile);
         }
     }
-    b.finish()
+    snapshot_pane(b.finish(), &sel)
+}
+
+/// Moves the table into a vertical split with the snapshot pane under it: header bar (title, Revert, Delete) and the
+/// snapshot list. Node order is parent before child, as the core checks.
+fn snapshot_pane(nodes: Vec<ui::Node>, sel: &[ui::Node]) -> Vec<ui::Node> {
+    let mut out = Vec::with_capacity(nodes.len() + 6);
+    for mut n in nodes {
+        match n.id {
+            SNAP_TITLE | TREE => continue,
+            TABLE => {
+                out.push(ui::Node { id: SPLIT, parent: Some(0), component: Component::Split(Axis::Vertical) });
+                n.parent = Some(SPLIT);
+                out.push(n);
+                out.push(ui::Node { id: SNAP_PANE, parent: Some(SPLIT), component: ui::stack() });
+                out.push(ui::Node { id: SNAP_BAR, parent: Some(SNAP_PANE), component: Component::Toolbar });
+                out.extend(sel.iter().filter(|s| s.parent == Some(SNAP_BAR) || s.parent == Some(SNAP_PANE)).cloned());
+            }
+            _ => out.push(n),
+        }
+    }
+    out
 }
 
 /// The four tiles. Values stay under 32 characters.
@@ -114,6 +243,26 @@ pub fn host_state(h: &Host) -> &'static str {
     }
 }
 
+/// The message line when the server lists no VMs (design audit U78).
+pub fn empty_vms() -> Component {
+    Component::EmptyState(EmptyState { title: "No virtual machines".into(), text: format!("This {} lists no VMs.", server_name()) })
+}
+
+/// Uptime as the Proxmox view writes it: days and hours, or hours and minutes; "—" for none.
+pub fn uptime(secs: u64) -> String {
+    let (d, h, m) = (secs / 86_400, secs / 3_600 % 24, secs / 60 % 60);
+    match (secs, d) {
+        (0, _) => "—".into(),
+        (_, 0) => format!("{h} h {m} m"),
+        _ => format!("{d} d {h} h"),
+    }
+}
+
+/// An unknown value in the table.
+fn none() -> Cell {
+    Cell::Text("—".into())
+}
+
 fn memory(mib: Option<u64>) -> String {
     mib.map_or(String::new(), |m| format!("{:.1} GiB", m as f64 / 1024.0))
 }
@@ -148,12 +297,19 @@ pub fn rows(vms: &[Vm]) -> Vec<Row> {
     list.into_iter()
         .map(|v| Row {
             key: v.vm.clone(),
-            cells: vec![
-                ui::status_cell(tone(v), &v.name),
-                cpus(v),
-                Cell::Text(memory(v.memory_mib)),
-                Cell::Text(v.vm.clone()),
-            ],
+            cells: if backend() == Backend::Soap {
+                vec![
+                    ui::status_cell(tone(v), &v.name),
+                    Cell::Text(state_text(v).into()),
+                    v.guest_os.clone().map_or_else(none, Cell::Text),
+                    v.ip.map_or_else(none, |ip| Cell::Text(ip.to_string())),
+                    v.uptime_secs.filter(|_| v.power() == PowerState::Running).map_or_else(none, |s| Cell::Text(uptime(s))),
+                    cpus(v),
+                    Cell::Text(memory(v.memory_mib)),
+                ]
+            } else {
+                vec![ui::status_cell(tone(v), &v.name), Cell::Text(state_text(v).into()), cpus(v), Cell::Text(memory(v.memory_mib))]
+            },
         })
         .collect()
 }
@@ -370,6 +526,10 @@ pub struct Vmware {
     /// This helper serves the library-sidebar tree: no prompts there, so no changes are offered.
     sidebar: std::cell::Cell<bool>,
     rows: RefCell<Vec<Row>>,
+    /// The VM selected in the dashboard table (design audit U88): the toolbar acts on it, the snapshot tree lists it.
+    selected: RefCell<Option<String>>,
+    /// The snapshot selected in the snapshot pane (its tree key): Revert and Delete act on it.
+    selected_snapshot: RefCell<Option<String>>,
     /// The VMs the tree last listed, by id: their name and state for menus and prompts.
     vms: RefCell<HashMap<String, Vm>>,
 }
@@ -393,7 +553,9 @@ impl Vmware {
                 self.remember(&vms);
                 let on = vms.iter().filter(|v| v.power() == PowerState::Running).count();
                 hosts.sort_by(|a, b| a.name.cmp(&b.name));
-                (format!("{} · {on} of {} VMs on", server_name(), rows.len()), ui::label(""), hosts, vms, rows)
+                // Design audit U78: say so when the server has no VMs, instead of an empty table.
+                let status = if vms.is_empty() { empty_vms() } else { ui::label("") };
+                (format!("{} · {on} of {} VMs on", server_name(), rows.len()), status, hosts, vms, rows)
             }
             Err(e) => {
                 log::warn("refresh failed");
@@ -402,9 +564,16 @@ impl Vmware {
         };
         let count = rows.len();
         *self.rows.borrow_mut() = rows;
+        // The table is sent again, so the app drops its selection: the plugin's goes too.
+        *self.selected.borrow_mut() = None;
         if let Err(e) = view.set(dashboard(&summary, status, &hosts, &vms, count)) {
             log::error(&format!("view refused: {e:?}"));
         }
+    }
+
+    fn selected_vm(&self) -> Option<Vm> {
+        let key = self.selected.borrow().clone()?;
+        self.vms.borrow().get(&key).cloned()
     }
 
     fn remember(&self, vms: &[Vm]) {
@@ -458,7 +627,7 @@ impl Vmware {
                 label: if s.name.is_empty() { s.snapshot.clone() } else { s.name },
                 icon: None,
                 has_children: false,
-                cells: vec![Cell::Text("snapshot".into()), Cell::Null, Cell::Null],
+                cells: vec![Cell::Text(created_text(&s.created)), Cell::Text(if s.description.is_empty() { "—".into() } else { s.description })],
                 menu: menu.clone(),
             })
             .collect())
@@ -474,7 +643,8 @@ impl Vmware {
     }
 
     /// Connects to a VM: the address from VMware Tools, then the app's own confirm sheet.
-    async fn connect(self: Rc<Self>, view: View, vm: String, protocol: Protocol) -> Result<String, Error> {
+    /// `None` when the user cancelled the app's sheet: nothing happened, so no status line (design audit U91).
+    async fn connect(self: Rc<Self>, view: View, vm: String, protocol: Protocol) -> Result<Option<String>, Error> {
         let name = self.name_of(&vm).await;
         let Some(ip) = run(calls::address(&vm)?, Access::ReadOnly).await? else {
             return Err(Error::Refused(format!("VMware Tools reports no address for {name}.")));
@@ -485,7 +655,7 @@ impl Vmware {
             run(calls::take_snapshot(&vm, CONNECT_SNAPSHOT_NAME)?, Access::MayChange).await?;
         }
         let opened = open::connection(&open::request(protocol, &ip.to_string(), &name)).await.map_err(|f| Error::Transport(describe(&f)))?;
-        Ok(if opened { format!("Opened {name} at {ip}.") } else { "Not opened.".into() })
+        Ok(opened.then(|| format!("Opened {name} at {ip}.")))
     }
 
     /// Save as Connection (`library.propose`, API 1.6): the VM's name, its VMware Tools address
@@ -532,7 +702,7 @@ impl Vmware {
                 (p, _) => p,
             };
             if let Some(p) = protocol {
-                return self.clone().connect(view, key, p).await.map(Some);
+                return self.clone().connect(view, key, p).await;
             }
             if let Some(p) = power_of(&id) {
                 let name = self.name_of(&key).await;
@@ -602,6 +772,33 @@ impl Plugin for Vmware {
             (REFRESH, Input::Pressed) => task(self.refresh(view)),
             (SIDEBAR_TREE, Input::Menu((key, id))) if self.sidebar.get() => task(self.menu(view, key, id)),
             (TREE, Input::Menu((key, id))) => task(self.menu(view, key, id)),
+            (TREE, Input::Selected(keys)) => {
+                let key = keys.into_iter().next();
+                let on = key.is_some() && may_change() && !self.sidebar.get();
+                *self.selected_snapshot.borrow_mut() = key;
+                if let Err(e) = view.patch(snapshot_buttons(on).to_vec(), vec![]) {
+                    log::error(&format!("view refused: {e:?}"));
+                }
+                bastion_plugin_sdk::done()
+            }
+            (REVERT | DELETE_SNAP, Input::Pressed) => {
+                let Some(key) = self.selected_snapshot.borrow().clone() else { return bastion_plugin_sdk::done() };
+                let id = if node == REVERT { "snapshot-revert" } else { "snapshot-delete" };
+                task(self.menu(view, key, id.into()))
+            }
+            (TABLE, Input::Selected(keys)) => {
+                *self.selected.borrow_mut() = keys.into_iter().next();
+                *self.selected_snapshot.borrow_mut() = None;
+                if let Err(e) = view.patch(selection_nodes(self.selected_vm().as_ref(), may_change()), SELECTION_REMOVES.to_vec()) {
+                    log::error(&format!("view refused: {e:?}"));
+                }
+                bastion_plugin_sdk::done()
+            }
+            (n, Input::Pressed) if ACTIONS.iter().any(|(id, ..)| *id == n) => {
+                let Some(vm) = self.selected.borrow().clone() else { return bastion_plugin_sdk::done() };
+                let id = ACTIONS.iter().find(|(i, ..)| *i == n).map(|(_, m, ..)| (*m).to_string()).unwrap_or_default();
+                task(self.menu(view, vm, id))
+            }
             _ => bastion_plugin_sdk::done(),
         }
     }
@@ -616,9 +813,26 @@ impl Plugin for Vmware {
 
     fn children(self: Rc<Self>, ask: ChildrenAsk) -> Task {
         task(async move {
-            match self.children_of(ask.parent).await {
+            // Design audit U88: the dashboard's tree lists the selected VM's snapshots, nothing when none is selected.
+            let pane_root = !self.sidebar.get() && ask.node == TREE && ask.parent.is_none();
+            let parent = if !self.sidebar.get() && ask.node == TREE && ask.parent.is_none() {
+                match self.selected.borrow().clone() {
+                    Some(vm) => Some(vm),
+                    None => {
+                        let _ = ui::provide_children(ask.ask, &[]);
+                        return;
+                    }
+                }
+            } else {
+                ask.parent
+            };
+            match self.children_of(parent).await {
                 Ok(items) => {
                     let _ = ui::provide_children(ask.ask, &items);
+                    // "No snapshots" in place of an empty list (the next selection sends the list again).
+                    if pane_root && items.is_empty() {
+                        let _ = View(ask.view).patch(vec![no_snapshots()], vec![TREE]);
+                    }
                 }
                 Err(e) => ui::refuse(ask.ask, &message(&e)),
             }
@@ -696,11 +910,18 @@ mod tests {
             assert!(r.headers.iter().all(|(n, _)| !n.eq_ignore_ascii_case("authorization") && !n.eq_ignore_ascii_case("vmware-api-session-id")), "the plugin never sets a credential");
         }
         let view = last_view(&core);
-        assert!(matches!(&view[SUMMARY as usize].component, Component::Label(t) if t == "vCenter · 1 of 2 VMs on"), "{:?}", view[SUMMARY as usize]);
+        assert!(matches!(&view.iter().find(|n| n.id == SUMMARY).unwrap().component, Component::Label(t) if t == "vCenter · 1 of 2 VMs on"), "{:?}", view.iter().find(|n| n.id == SUMMARY).unwrap());
         let tile: Vec<_> = view.iter().filter(|n| n.parent == Some(HOSTS)).map(|n| &n.component).collect();
         assert!(matches!(tile[0], Component::Stat(t) if t.title == "VMs" && t.value == "1 / 2"), "{:?}", tile[0]);
         assert!(matches!(tile[3], Component::Stat(t) if t.value == "1 / 1 connected" && t.detail == "esx1"), "{:?}", tile[3]);
-        assert!(matches!(&view[TABLE as usize].component, Component::Table(t) if t.total_rows == Some(2)));
+        assert!(matches!(&view.iter().find(|n| n.id == TABLE).unwrap().component, Component::Table(t) if t.total_rows == Some(2)));
+    }
+
+    #[test]
+    fn uptime_reads_like_the_proxmox_view() {
+        assert_eq!(uptime(0), "—");
+        assert_eq!(uptime(93_720), "1 d 2 h");
+        assert_eq!(uptime(4_500), "1 h 15 m");
     }
 
     #[test]
@@ -713,8 +934,11 @@ mod tests {
         assert_eq!(r[1].key, "vm-42");
         assert!(matches!(&r[1].cells[0], Cell::Status(s) if s.tone == Tone::Good), "name first, with a state dot");
         assert!(matches!(&r[0].cells[0], Cell::Status(s) if s.tone == Tone::Off), "powered off dims the row");
-        assert!(matches!(&r[1].cells[1], Cell::Number(n) if *n == 2.0));
-        assert!(matches!(&r[1].cells[2], Cell::Text(t) if t == "2.0 GiB"));
+        assert!(matches!(&r[1].cells[1], Cell::Text(t) if t == "Powered on"), "power state in words");
+        assert!(matches!(&r[0].cells[1], Cell::Text(t) if t == "Powered off"));
+        assert!(matches!(&r[1].cells[2], Cell::Number(n) if *n == 2.0));
+        assert!(matches!(&r[1].cells[3], Cell::Text(t) if t == "2.0 GiB"));
+        assert_eq!(r[1].cells.len(), COLUMNS.len());
     }
 
     #[test]
@@ -728,14 +952,14 @@ mod tests {
                 .with(open()),
         );
         let view = last_view(&core);
-        assert!(matches!(&view[STATUS as usize].component, Component::Banner(b) if b.text.contains("refused the login")));
+        assert!(matches!(&view.iter().find(|n| n.id == STATUS).unwrap().component, Component::Banner(b) if b.text.contains("refused the login")));
         // An ESXi host without the REST API answers 404.
         let core = run_plugin::<Vmware>(FakeCore::new().respond(|id, c| match c {
             CoreCall::HttpSend(_) => status(id, 404, b""),
             _ => vec![],
         }).with(open()));
         let view = last_view(&core);
-        assert!(matches!(&view[STATUS as usize].component, Component::Banner(b) if b.text.contains("ESXi")));
+        assert!(matches!(&view.iter().find(|n| n.id == STATUS).unwrap().component, Component::Banner(b) if b.text.contains("ESXi")));
         // A login the core cannot give is passed on as the core's words.
         let core = run_plugin::<Vmware>(
             FakeCore::new()
@@ -747,7 +971,7 @@ mod tests {
                 .with(Event::Ui(UiEvent { view: 1, node: REFRESH, input: Input::Pressed })),
         );
         let view = last_view(&core);
-        assert!(matches!(&view[STATUS as usize].component, Component::Banner(b) if b.text.contains("not available")));
+        assert!(matches!(&view.iter().find(|n| n.id == STATUS).unwrap().component, Component::Banner(b) if b.text.contains("not available")));
     }
 
     #[test]
@@ -770,6 +994,7 @@ mod tests {
     fn tree_server(id: u32, call: &CoreCall) -> Vec<Event> {
         match call {
             CoreCall::HttpSend(r) if r.target == "/api/vcenter/vm?hosts=host-21" => vec![reply(id, ok(VMS))],
+            CoreCall::HttpSend(r) if r.target == "/api/vcenter/vm/vm-43/snapshots" => vec![reply(id, ok("[]"))],
             CoreCall::HttpSend(r) if r.target == "/api/vcenter/vm/vm-42/snapshots" => vec![reply(id, ok(r#"[{"snapshot":"snapshot-7","name":"before patch"}]"#))],
             CoreCall::HttpSend(r) if r.target == "/api/vcenter/vm/vm-42/guest/networking/interfaces" => {
                 vec![reply(id, ok(r#"[{"ip":{"ip_addresses":[{"ip_address":"fe80::1"},{"ip_address":"10.0.0.5","state":"PREFERRED"}]}}]"#))]
@@ -805,8 +1030,9 @@ mod tests {
         let mut core = FakeCore::new().respond(tree_server);
         core.entry = Some(entry(false));
         let core = run_plugin::<Vmware>(core
-            .with(Event::Children(ChildrenAsk { ask: 1, view: 1, node: TREE, parent: None }))
-            .with(Event::Children(ChildrenAsk { ask: 2, view: 1, node: TREE, parent: Some("host-21".into()) }))
+            // Hosts and VMs are browsed in the library sidebar's tree; the dashboard's tree lists snapshots only.
+            .with(Event::Children(ChildrenAsk { ask: 1, view: 1, node: SIDEBAR_TREE, parent: None }))
+            .with(Event::Children(ChildrenAsk { ask: 2, view: 1, node: SIDEBAR_TREE, parent: Some("host-21".into()) }))
             .with(Event::Children(ChildrenAsk { ask: 3, view: 1, node: TREE, parent: Some("vm-42".into()) })));
         let c = children(&core);
         assert_eq!(c[0].1.iter().map(|i| i.key.as_str()).collect::<Vec<_>>(), vec!["host-21"]);
@@ -828,6 +1054,108 @@ mod tests {
         assert!(power_prompt(Power::Stop, "web").contains("forced"));
         assert!(power_prompt(Power::Reset, "web").contains("forced"));
         assert!(!power_prompt(Power::Shutdown, "web").contains("forced"));
+    }
+
+    fn select(key: &str) -> Event {
+        Event::Ui(UiEvent { view: 1, node: TABLE, input: Input::Selected(vec![key.into()]) })
+    }
+
+    fn press(node: NodeId) -> Event {
+        Event::Ui(UiEvent { view: 1, node, input: Input::Pressed })
+    }
+
+    #[test]
+    fn the_toolbar_and_snapshots_follow_the_selected_vm() {
+        let vms: Vec<Vm> = serde_json::from_str(VMS).unwrap();
+        // Nothing selected: every action is off and the heading asks for a VM.
+        let none = selection_nodes(None, true);
+        assert!(none.iter().filter(|n| n.parent == Some(TOOLBAR)).all(|n| matches!(&n.component, Component::Button(b) if !b.enabled)));
+        assert!(matches!(&none.iter().find(|n| n.id == SNAP_TITLE).unwrap().component, Component::Label(t) if t == "Snapshots: select a VM"));
+        // A running VM with changes allowed: connect, its power actions and snapshot on; Start off.
+        let on = selection_nodes(Some(&vms[0]), true);
+        let enabled = |id: NodeId| matches!(&on.iter().find(|n| n.id == id).unwrap().component, Component::Button(b) if b.enabled);
+        assert!(enabled(SSH) && enabled(STOP) && enabled(SNAPSHOT) && enabled(SAVE) && !enabled(START));
+        assert!(matches!(&on.iter().find(|n| n.id == SNAP_TITLE).unwrap().component, Component::Label(t) if t == "Snapshots of web"));
+        // Read-only: connect and save only.
+        let ro = selection_nodes(Some(&vms[0]), false);
+        assert!(ro.iter().all(|n| match (&n.component, n.id) { (Component::Button(b), SSH | RDP | VNC | SAVE) => b.enabled, (Component::Button(b), _) => !b.enabled, _ => true }));
+        assert_eq!(ui::check(&dashboard_with("x", ui::label(""), &[], &vms, 2, Some(&vms[0]), true)), Ok(()));
+    }
+
+    #[test]
+    fn the_dashboard_tree_lists_the_selected_vms_snapshots() {
+        let mut core = FakeCore::new().respond(tree_server);
+        core.entry = Some(entry(true));
+        let core = run_plugin::<Vmware>(core
+            .with(Event::Children(ChildrenAsk { ask: 1, view: 1, node: TREE, parent: None }))
+            .with(select("vm-42"))
+            .with(Event::Children(ChildrenAsk { ask: 2, view: 1, node: TREE, parent: None })));
+        let c = children(&core);
+        assert!(c[0].1.is_empty(), "no VM selected, no snapshots");
+        assert_eq!(c[1].1.iter().map(|i| i.key.as_str()).collect::<Vec<_>>(), vec!["vm-42/snapshot-7"]);
+        assert_eq!(c[1].1[0].menu.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), vec!["snapshot-revert", "snapshot-delete"]);
+    }
+
+    #[test]
+    fn the_snapshot_pane_sits_under_the_table_in_a_split() {
+        let vms: Vec<Vm> = serde_json::from_str(VMS).unwrap();
+        let view = dashboard_with("x", ui::label(""), &[], &vms, 2, Some(&vms[0]), true);
+        assert_eq!(ui::check(&view), Ok(()));
+        let parent = |id: NodeId| view.iter().find(|n| n.id == id).unwrap().parent;
+        assert!(matches!(view.iter().find(|n| n.id == SPLIT).unwrap().component, Component::Split(Axis::Vertical)));
+        assert_eq!((parent(TABLE), parent(SNAP_PANE)), (Some(SPLIT), Some(SPLIT)));
+        assert_eq!((parent(SNAP_BAR), parent(TREE)), (Some(SNAP_PANE), Some(SNAP_PANE)));
+        assert_eq!((parent(SNAP_TITLE), parent(REVERT), parent(DELETE_SNAP)), (Some(SNAP_BAR), Some(SNAP_BAR), Some(SNAP_BAR)));
+        assert!(matches!(&view.iter().find(|n| n.id == TREE).unwrap().component, Component::Tree(t) if t.columns.iter().map(|c| c.title.as_str()).eq(["Name", "Created", "Description"])));
+        assert_eq!((created_text("2026-11-01T10:00:00.5Z"), created_text("")), ("2026-11-01 10:00".to_string(), "—".to_string()));
+    }
+
+    #[test]
+    fn a_selected_snapshot_turns_on_revert_and_an_empty_vm_shows_no_snapshots() {
+        let mut core = FakeCore::new().respond(tree_server);
+        core.entry = Some(entry(true));
+        let core = run_plugin::<Vmware>(core
+            .with(Event::Children(ChildrenAsk { ask: 1, view: 1, node: SIDEBAR_TREE, parent: Some("host-21".into()) }))
+            .with(select("vm-42"))
+            .with(Event::Ui(UiEvent { view: 1, node: TREE, input: Input::Selected(vec!["vm-42/snapshot-7".into()]) }))
+            .with(press(REVERT))
+            .with(select("vm-43"))
+            .with(Event::Children(ChildrenAsk { ask: 2, view: 1, node: TREE, parent: None })));
+        let patches: Vec<(Vec<ui::Node>, Vec<u32>)> = core.plain_calls().into_iter().filter_map(|c| match c {
+            CoreCall::PatchView(_, up, rm) => Some((up.clone(), rm.clone())),
+            _ => None,
+        }).collect();
+        let on = |id: NodeId| patches.iter().flat_map(|(u, _)| u.iter()).filter(|n| n.id == id).map(|n| matches!(&n.component, Component::Button(b) if b.enabled)).collect::<Vec<_>>();
+        assert_eq!(on(REVERT), vec![false, true, false], "off on a VM selection, on with a snapshot, off on the next VM");
+        assert!(patches.iter().any(|(u, rm)| u.iter().any(|n| n.id == SNAP_EMPTY) && rm.contains(&TREE)), "vm-43 has none");
+        assert!(patches.iter().any(|(_, rm)| rm.contains(&SNAP_EMPTY)), "a selection removes the empty state");
+        let confirms = core.plain_calls().into_iter().filter(|c| matches!(c, CoreCall::Confirm(..))).count();
+        assert_eq!(confirms, 1, "Revert asks first");
+        assert!(sent(&core).iter().any(|(m, t)| *m == Method::Post && t.contains("snapshot-7")), "{:?}", sent(&core));
+    }
+
+    #[test]
+    fn a_toolbar_power_button_acts_on_the_selection_after_its_confirmation() {
+        let mut core = FakeCore::new().respond(tree_server);
+        core.entry = Some(entry(true));
+        let core = run_plugin::<Vmware>(core
+            .with(Event::Children(ChildrenAsk { ask: 1, view: 1, node: SIDEBAR_TREE, parent: Some("host-21".into()) }))
+            .with(select("vm-42"))
+            .with(press(SUSPEND)));
+        let confirms: Vec<_> = core.plain_calls().into_iter().filter_map(|c| match c {
+            CoreCall::Confirm(_, t) => Some(t.clone()),
+            _ => None,
+        }).collect();
+        assert_eq!(confirms, vec!["Suspend web?".to_string()]);
+        assert!(sent(&core).contains(&(Method::Post, "/api/vcenter/vm/vm-42/power?action=suspend".into())));
+    }
+
+    #[test]
+    fn a_toolbar_button_with_nothing_selected_does_nothing() {
+        let mut core = FakeCore::new().respond(tree_server);
+        core.entry = Some(entry(true));
+        let core = run_plugin::<Vmware>(core.with(press(STOP)));
+        assert!(sent(&core).iter().all(|(m, _)| *m != Method::Post));
     }
 
     #[test]
@@ -1048,8 +1376,8 @@ mod tests {
         let host = Rc::new(Shared::new(esxi::Esxi::default()));
         let core = run_plugin::<Vmware>(esxi_core(host.clone(), esxi_entry(false)).with(Event::OpenView(OpenView { view: 1, name: "esxi".into() })));
         let view = last_view(&core);
-        assert!(matches!(&view[SUMMARY as usize].component, Component::Label(t) if t == "ESXi · 2 of 3 VMs on"), "{:?}", view[SUMMARY as usize]);
-        assert!(matches!(&view[TABLE as usize].component, Component::Table(t) if t.total_rows == Some(3)));
+        assert!(matches!(&view.iter().find(|n| n.id == SUMMARY).unwrap().component, Component::Label(t) if t == "ESXi · 2 of 3 VMs on"), "{:?}", view.iter().find(|n| n.id == SUMMARY).unwrap());
+        assert!(matches!(&view.iter().find(|n| n.id == TABLE).unwrap().component, Component::Table(t) if t.total_rows == Some(3)));
         assert_eq!(host.borrow().logins, 1);
     }
 

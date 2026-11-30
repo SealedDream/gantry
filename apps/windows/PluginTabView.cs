@@ -35,7 +35,10 @@ internal sealed partial class PluginTabView : UserControl, IDisposable
         _model.Changed += Redraw;
         AutomationProperties.SetAutomationId(this, "plugin-tab");
         AutomationProperties.SetName(this, pluginId);
-        _overlay.Background = Ui.Brush(this, "SmokeFillColorDefaultBrush");
+        // The app's modal scrim (MainWindow's ModalHost), resolved once the tab knows its theme, and again when it changes:
+        // the smoke brush resolved here in the constructor barely dimmed a dark page (docker logs).
+        Loaded += (_, _) => _overlay.Background = Ui.Brush(this, "ScrimBrush");
+        ActualThemeChanged += (_, _) => _overlay.Background = Ui.Brush(this, "ScrimBrush");
         _root.Children.Add(_page);
         _root.Children.Add(_overlay);
         Content = _root;
@@ -66,6 +69,32 @@ internal sealed partial class PluginTabView : UserControl, IDisposable
 
     /// <summary>The core's refusal when the server's certificate fails the entry's TLS mode (core broker/stream.rs).</summary>
     internal static bool IsCertificateRefusal(string text) => text.Contains("certificate did not pass the TLS mode", StringComparison.Ordinal);
+
+    /// <summary>The banner's Unlock… (U77): opens saved logins, then opens the entry again so the view gets its login.</summary>
+    public Action<PluginTabView>? UnlockLogins { get; init; }
+
+    /// <summary>The core's refusal when an entry's view has no login to use (core/src/plugin/host/view.rs).</summary>
+    internal const string NoLoginRefusal = "the entry has no saved login, or saved logins are locked";
+
+    /// <summary>A core or plugin message as the view shows it (U77, as Mac PluginsText.refusal): sentence case, one closing
+    /// full stop, and the no-login refusal in words. The raw text stays in the model for matching.</summary>
+    internal static string Refusal(string text)
+    {
+        var t = text.Trim();
+        if (t.Contains(NoLoginRefusal, StringComparison.Ordinal)) return "No saved login for this connection, or saved logins are locked.";
+        if (t.Length == 0) return t;
+        var cased = char.ToUpperInvariant(t[0]) + t[1..];
+        return cased.EndsWith('.') || cased.EndsWith('?') || cased.EndsWith('!') || cased.EndsWith('…') ? cased : cased + ".";
+    }
+
+    /// <summary>True when a banner in the view already carries <paramref name="text"/> (the plugin repeats a refusal).</summary>
+    private bool ShowsBanner(string text)
+    {
+        var wanted = text.Trim();
+        if (wanted.Length == 0) return false;
+        return _model.Nodes.Any(n => n.Kind == "banner" && n.Value is JsonObject b && PluginViewModel.Str(b, "text") is { } s
+            && (s.Contains(wanted, StringComparison.OrdinalIgnoreCase) || wanted.Contains(s, StringComparison.OrdinalIgnoreCase)));
+    }
 
     /// <summary>The gateway route the entry's streams use; the tab owns it and closes it with the view.</summary>
     public IDisposable? Route { get; set; }
@@ -213,9 +242,10 @@ internal sealed partial class PluginTabView : UserControl, IDisposable
         foreach (var h in new[] { GridLength.Auto, GridLength.Auto, new GridLength(1, GridUnitType.Star) })
             _page.RowDefinitions.Add(new RowDefinition { Height = h });
 
-        if (_model.Message is { } m)
+        // U77: one place per error. A refusal the view's own banner already shows is not repeated above it.
+        if (_model.Message is { } m && !ShowsBanner(m))
         {
-            var bar = new InfoBar { Message = m, Severity = InfoBarSeverity.Warning, IsOpen = true, IsClosable = true };
+            var bar = new InfoBar { Message = Refusal(m), Severity = InfoBarSeverity.Warning, IsOpen = true, IsClosable = true };
             AutomationProperties.SetAutomationId(bar, "plugin-message");
             bar.Closed += (_, _) => { _model.Message = null; Redraw(); };
             _page.Children.Add(bar);
@@ -276,28 +306,58 @@ internal sealed partial class PluginTabView : UserControl, IDisposable
         card.Loaded += (_, _) => { if (FocusManager.FindFirstFocusableElement(card) is Control first) first.Focus(FocusState.Programmatic); };
     }
 
-    private Border Card(string title, string automationId, FrameworkElement content, StackPanel buttons)
+    /// <summary>Share of the tab a document dialog (a log) takes, and its smallest size.</summary>
+    private const double DocumentShare = 0.85, DocumentMinWidth = 480, DocumentMinHeight = 320;
+
+    private Border Card(string title, string automationId, FrameworkElement content, StackPanel buttons, string? subtitle = null, bool document = false)
     {
         buttons.Orientation = Orientation.Horizontal;
         buttons.Spacing = Ui.Double("Space8");
         buttons.HorizontalAlignment = HorizontalAlignment.Right;
-        var stack = new StackPanel { Spacing = 12 };
-        stack.Children.Add(Ui.Text(title, "SubtitleTextStyle"));
-        stack.Children.Add(content);
-        stack.Children.Add(buttons);
+        // Title, an optional subtitle, the content (which takes the room in a document dialog), the command row.
+        var layout = new Grid { RowSpacing = 12 };
+        layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        layout.RowDefinitions.Add(new RowDefinition { Height = document ? new GridLength(1, GridUnitType.Star) : GridLength.Auto });
+        layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        var header = new StackPanel { Spacing = 2 };
+        header.Children.Add(Ui.Text(title, "SubtitleTextStyle"));
+        if (subtitle is { Length: > 0 })
+        {
+            var sub = Ui.Text(subtitle, "CaptionTextStyle");
+            sub.Foreground = Ui.Brush(this, "TextFillColorSecondaryBrush");
+            AutomationProperties.SetAutomationId(sub, $"{automationId}-subtitle");
+            header.Children.Add(sub);
+        }
+        layout.Children.Add(header);
+        Grid.SetRow(content, 1);
+        layout.Children.Add(content);
+        Grid.SetRow(buttons, 2);
+        layout.Children.Add(buttons);
         var card = new Border
         {
-            Child = stack,
+            Child = layout,
             Padding = new Thickness(16),
             MinWidth = 360,
-            MaxWidth = 640,
+            MaxWidth = document ? double.PositiveInfinity : 640,
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center,
-            CornerRadius = new CornerRadius(8),
+            CornerRadius = (CornerRadius)Application.Current.Resources["RadiusLarge"],
             BorderThickness = new Thickness(1),
-            Background = Ui.Brush(this, "SolidBackgroundFillColorBaseBrush"),
-            BorderBrush = Ui.Brush(this, "SurfaceStrokeColorDefaultBrush"),
+            // The app's dialog surface and stroke, as MainWindow's ModalHost card.
+            Background = Ui.Brush(this, "DialogCommandBackgroundBrush"),
+            BorderBrush = Ui.Brush(this, "DialogStrokeBrush"),
         };
+        if (document)
+        {
+            // A log viewer: most of the tab, and it follows the window's size.
+            void Fit(double w, double h)
+            {
+                card.Width = Math.Max(DocumentMinWidth, w * DocumentShare);
+                card.Height = Math.Max(DocumentMinHeight, h * DocumentShare);
+            }
+            Fit(_overlay.ActualWidth, _overlay.ActualHeight);
+            _overlay.SizeChanged += (_, e) => Fit(e.NewSize.Width, e.NewSize.Height);
+        }
         AutomationProperties.SetAutomationId(card, automationId);
         AutomationProperties.SetName(card, title);
         return card;
@@ -305,8 +365,10 @@ internal sealed partial class PluginTabView : UserControl, IDisposable
 
     private Border ConfirmCard(PluginViewModel.Confirm c)
     {
-        var text = new TextBlock { Text = string.Join("\n", new[] { c.Entry, c.Text }.OfType<string>()), TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true };
-        var ok = new Button { Content = "Confirm" };
+        // Design audit U90: the title is the plugin's question and the button its verb; the body is what follows, then the entry.
+        var text = new TextBlock { Text = string.Join("\n", new[] { c.Detail, c.Entry }.Where(s => !string.IsNullOrEmpty(s))), TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true };
+        var ok = new Button { Content = c.Action };
+        AutomationProperties.SetAutomationId(ok, "plugin-confirm-ok");
         ok.Click += (_, _) => _model.Answer(c, true);
         var cancel = new Button { Content = "Cancel", Style = Ui.Style("AccentButtonStyle") }; // the safe choice is the default
         cancel.Click += (_, _) => _model.Answer(c, false);
@@ -326,9 +388,16 @@ internal sealed partial class PluginTabView : UserControl, IDisposable
         label.MaxLines = 1;
         ToolTipService.SetToolTip(label, r.Label);
         stack.Children.Add(label);
-        var dest = new TextBox { Text = $"{r.Protocol}://{(r.Host.Contains(':') ? "[" + r.Host + "]" : r.Host)}:{r.Port}", IsReadOnly = true, FontFamily = new FontFamily("Consolas") };
+        // Plain selectable text, as the Mac's PluginOpenSheet (audit U21): a read-only box looked editable. Its UIA name
+        // is the address itself.
+        var dest = new TextBlock
+        {
+            Text = $"{r.Protocol}://{(r.Host.Contains(':') ? "[" + r.Host + "]" : r.Host)}:{r.Port}",
+            IsTextSelectionEnabled = true,
+            FontFamily = new FontFamily("Cascadia Mono, Consolas"),
+            TextWrapping = TextWrapping.Wrap,
+        };
         AutomationProperties.SetAutomationId(dest, "plugin-open-destination");
-        AutomationProperties.SetName(dest, "Destination");
         stack.Children.Add(dest);
         ComboBox? routePick = null;
         if (r.EntryRoute == "direct")
@@ -365,7 +434,17 @@ internal sealed partial class PluginTabView : UserControl, IDisposable
         var close = new Button { Content = "Close" };
         ToolTipService.SetToolTip(close, "Close (Esc)");
         close.Click += (_, _) => _model.DismissTopDialog();
-        return Card(d.Title, "plugin-dialog", Children(null, d.Nodes, vertical: true), new StackPanel { Children = { close } });
+        // A document dialog (a read-only code editor: Docker's Logs) is a large viewer; a label before the editor is its
+        // subtitle in the header ("Last 500 lines"), not a line in the content.
+        // The dialog's nodes sit under its root stack.
+        var roots = PluginViewModel.Kids(null, d.Nodes).ToList();
+        var top = roots is [{ Kind: "stack" } root] ? PluginViewModel.Kids(root.Id, d.Nodes).ToList() : roots;
+        var editor = top.FirstOrDefault(n => n.Kind == "code-editor" && n.Value is JsonObject r && (PluginViewModel.Bool(r, "read-only") ?? false));
+        if (editor is null) return Card(d.Title, "plugin-dialog", Children(null, d.Nodes, vertical: true), new StackPanel { Children = { close } });
+        var subtitle = top.Count == 2 && top[0].Kind == "label" ? (top[0].Value as JsonValue)?.GetValue<string>() : null;
+        var body = Element(editor, d.Nodes);
+        body.VerticalAlignment = VerticalAlignment.Stretch;
+        return Card(d.Title, "plugin-dialog", body, new StackPanel { Children = { close } }, subtitle, document: true);
     }
 
     private Panel Children(int? parent, IReadOnlyList<Node> list, bool vertical)
@@ -385,7 +464,26 @@ internal sealed partial class PluginTabView : UserControl, IDisposable
             return row;
         }
         var p = new StackPanel { Orientation = vertical ? Orientation.Vertical : Orientation.Horizontal, Spacing = Ui.Double("Space8") };
-        foreach (var n in PluginViewModel.Kids(parent, list)) p.Children.Add(Element(n, list));
+        if (!vertical)
+        {
+            foreach (var n in kids) p.Children.Add(Element(n, list));
+            return p;
+        }
+        // Audit U4: buttons next to each other in a column become one command row (the first is the accent action, the
+        // rest the default bordered button), not a stack of default buttons.
+        for (var i = 0; i < kids.Count;)
+        {
+            if (kids[i].Kind != "button") { p.Children.Add(Element(kids[i++], list)); continue; }
+            var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = Ui.Double("Space8") };
+            AutomationProperties.SetAutomationId(row, $"plugin-commands-{kids[i].Id}");
+            for (var first = true; i < kids.Count && kids[i].Kind == "button"; i++, first = false)
+            {
+                var el = Element(kids[i], list);
+                if (el is Button b && first) b.Style = Ui.Style("AccentButtonStyle");
+                row.Children.Add(el);
+            }
+            p.Children.Add(row);
+        }
         return p;
     }
 
@@ -415,7 +513,11 @@ internal sealed partial class PluginTabView : UserControl, IDisposable
                 var text = new TextBlock { Text = str ?? "", TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true };
                 if (list.FirstOrDefault(p => p.Id == n.Parent)?.Kind == "toolbar")
                 {
-                    text.Foreground = Ui.Brush(this, "TextFillColorSecondaryBrush");
+                    // A toolbar's leading label is its pane's header (a snapshot pane's "Snapshots of web"); other
+                    // labels in a toolbar are secondary notes (a summary after Refresh).
+                    var leads = list.FirstOrDefault(k => k.Parent == n.Parent)?.Id == n.Id;
+                    if (leads) text.Style = Ui.Style("BodyStrongTextBlockStyle");
+                    else text.Foreground = Ui.Brush(this, "TextFillColorSecondaryBrush");
                     text.TextWrapping = TextWrapping.NoWrap;
                     text.TextTrimming = TextTrimming.CharacterEllipsis;
                     text.VerticalAlignment = VerticalAlignment.Center;
@@ -425,7 +527,7 @@ internal sealed partial class PluginTabView : UserControl, IDisposable
                 var bannerText = PluginViewModel.Str(rec, "text") ?? "";
                 var banner = new InfoBar
                 {
-                    Message = bannerText,
+                    Message = Refusal(bannerText),
                     IsOpen = true,
                     IsClosable = false,
                     Severity = PluginViewModel.Str(rec, "level") switch { "error" => InfoBarSeverity.Error, "warning" => InfoBarSeverity.Warning, _ => InfoBarSeverity.Informational },
@@ -437,6 +539,15 @@ internal sealed partial class PluginTabView : UserControl, IDisposable
                     AutomationProperties.SetAutomationId(button, "plugin-banner-trust");
                     ToolTipService.SetToolTip(button, "Read the server's certificate, compare its SHA-256 fingerprint, then pin it");
                     button.Click += (_, _) => trust(this);
+                    banner.ActionButton = button;
+                }
+                else if (EntryId is not null && UnlockLogins is { } unlock && bannerText.Contains(NoLoginRefusal, StringComparison.Ordinal))
+                {
+                    var button = new Button { Content = "Unlock…" };
+                    AutomationProperties.SetName(button, "Unlock");
+                    AutomationProperties.SetAutomationId(button, "plugin-banner-unlock");
+                    ToolTipService.SetToolTip(button, "Open saved logins, then load this connection again");
+                    button.Click += (_, _) => unlock(this);
                     banner.ActionButton = button;
                 }
                 return banner;
@@ -453,16 +564,39 @@ internal sealed partial class PluginTabView : UserControl, IDisposable
                 return es;
             case "button":
                 var b = new Button { Content = PluginViewModel.Str(rec, "label") ?? "", IsEnabled = PluginViewModel.Bool(rec, "enabled") ?? true };
+                // Design audit U87: a button with an icon is a quiet icon button; its label is the tooltip and the
+                // automation name, so tests and screen readers still find "Delete Pod".
+                if (PluginViewModel.Str(rec, "icon") is { Length: > 0 } glyphId)
+                {
+                    var tip = PluginViewModel.Str(rec, "label") ?? glyphId;
+                    // Secondary when on, the disabled fill when off, so an off action reads as off.
+                    b.Content = new FontIcon
+                    {
+                        Glyph = FluentIcons.Action(glyphId), FontFamily = (Microsoft.UI.Xaml.Media.FontFamily)Application.Current.Resources["SymbolFontFamily"], FontSize = Ui.Double("SmallIconSize"),
+                        Foreground = Ui.Brush(this, b.IsEnabled ? "TextFillColorSecondaryBrush" : "TextFillColorDisabledBrush"),
+                    };
+                    b.Style = Ui.Style("SubtleButtonStyle");
+                    b.MinWidth = 32; b.MinHeight = 32;
+                    AutomationProperties.SetName(b, tip);
+                    var bidIcon = n.Id;
+                    b.Click += (_, _) => _model.Pressed(bidIcon);
+                    // A disabled control gets no pointer events, so the tooltip sits on a transparent wrapper.
+                    var wrap = new Grid { Background = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Transparent) };
+                    wrap.Children.Add(b);
+                    ToolTipService.SetToolTip(wrap, tip);
+                    return wrap;
+                }
                 var bid = n.Id;
                 b.Click += (_, _) => _model.Pressed(bid);
                 return b;
-            case "text-field": return Keep(n, () => TextField(n.Id, rec));
-            case "number-field": return Keep(n, () => NumberField(n.Id, rec));
-            case "choice": return Keep(n, () => Choice(n.Id, rec));
-            case "toggle": return Keep(n, () => Toggle(n.Id, rec));
+            case "text-field": return Keep(n, () => Field(n.Id, rec, TextField(n.Id, rec, InBar(n, list))));
+            case "number-field": return Keep(n, () => Field(n.Id, rec, NumberField(n.Id, rec, InBar(n, list))));
+            case "choice": return Keep(n, () => Field(n.Id, rec, Choice(n.Id, rec, InBar(n, list))));
+            case "toggle": return Keep(n, () => Field(n.Id, rec, Toggle(n.Id, rec, InBar(n, list))));
             case "code-editor": return Keep(n, () => CodeEditor(n.Id, rec));
             case "table": return Keep(n, () => Table(n.Id, rec), rowsOf: n.Id);
-            case "tree": return Keep(n, () => Tree(n.Id, null));
+            case "tree" when IsTreeTable(rec): return Keep(n, () => TreeTable(n.Id, rec));
+            case "tree": return Keep(n, () => Tree(n.Id, null, (rec["columns"] as JsonArray ?? []).OfType<JsonObject>().Select(c => PluginViewModel.Str(c, "title") ?? "").ToList()));
             default:
                 var u = Ui.Text("Unsupported element: " + n.Kind, "BodyTextStyle");
                 u.Foreground = Ui.Brush(this, "TextFillColorSecondaryBrush");
@@ -510,8 +644,15 @@ internal sealed partial class PluginTabView : UserControl, IDisposable
         if (el.Parent is Panel pp) pp.Children.Remove(el);
     }
 
+    /// <summary>A navigator pane (a tree first in a side-by-side split, PostgreSQL's) starts at this width; the
+    /// splitter keeps the user's width for the life of the tab, as the Mac's HSplitView does.</summary>
+    private const double NavigatorWidth = 300, NavigatorMinWidth = 200, NavigatorMaxWidth = 520;
+
     private Grid Split(Node n, IReadOnlyList<Node> list, bool vertical)
     {
+        var kids = PluginViewModel.Kids(n.Id, list).ToList();
+        if (!vertical && kids.Count == 2 && kids[0].Kind == "tree") return NavigatorSplit(n.Id, kids, list);
+        if (vertical && kids.Count == 2) return RowSplit(n.Id, kids, list);
         var g = new Grid { ColumnSpacing = 8, RowSpacing = 8 };
         var i = 0;
         foreach (var k in PluginViewModel.Kids(n.Id, list))
@@ -521,6 +662,88 @@ internal sealed partial class PluginTabView : UserControl, IDisposable
             else { g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) }); Grid.SetColumn(el, i++); }
             g.Children.Add(el);
         }
+        return g;
+    }
+
+    /// <summary>The navigator's width and whether it is hidden, per node, kept for the app's run (as the main
+    /// window's sidebar width is), so a new tab opens as the last one was left.</summary>
+    private static readonly Dictionary<int, double> s_splitWidths = [];
+    private static readonly HashSet<int> s_splitHidden = [];
+    private const double NavigatorBarWidth = 40;
+
+    /// <summary>Two panes one above the other with a draggable bar between them (audit U83); the top pane's height is
+    /// kept for the app's run, as the navigator's width is.</summary>
+    private Grid RowSplit(int id, List<Node> kids, IReadOnlyList<Node> list)
+    {
+        var top = new RowDefinition { Height = s_splitWidths.TryGetValue(id, out var h) ? new GridLength(h) : new GridLength(1, GridUnitType.Star), MinHeight = RowSplitMin };
+        var g = new Grid { RowDefinitions = { top, new RowDefinition { Height = GridLength.Auto }, new RowDefinition { Height = new GridLength(1, GridUnitType.Star), MinHeight = RowSplitMin } } };
+        var upper = Element(kids[0], list);
+        var lower = Element(kids[1], list);
+        var bar = new PaneSplitter { Row = top, Height = Ui.Double("SplitterWidth"), MinValue = RowSplitMin, MaxValue = RowSplitMax, DefaultValue = RowSplitDefault };
+        AutomationProperties.SetName(bar, "Pane height");
+        AutomationProperties.SetAutomationId(bar, $"plugin-split-{id}");
+        bar.WidthCommitted += (_, _) => s_splitWidths[id] = top.ActualHeight;
+        Grid.SetRow(bar, 1);
+        Grid.SetRow(lower, 2);
+        g.Children.Add(upper);
+        g.Children.Add(bar);
+        g.Children.Add(lower);
+        return g;
+    }
+
+    private const double RowSplitMin = 120, RowSplitMax = 2000, RowSplitDefault = 320;
+
+    private Grid NavigatorSplit(int id, List<Node> kids, IReadOnlyList<Node> list)
+    {
+        var g = new Grid();
+        var nav = new ColumnDefinition { Width = new GridLength(s_splitWidths.GetValueOrDefault(id, NavigatorWidth)) };
+        g.ColumnDefinitions.Add(nav);
+        g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        var tree = new ScrollViewer
+        {
+            Content = Element(kids[0], list),
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+        };
+        var toggle = new Button { Style = Ui.Style("SubtleButtonStyle"), MinWidth = 32, MinHeight = 32, Padding = new Thickness(0), HorizontalAlignment = HorizontalAlignment.Right };
+        AutomationProperties.SetAutomationId(toggle, $"plugin-split-toggle-{id}");
+        Grid.SetRow(tree, 1);
+        var pane = new Grid { RowDefinitions = { new RowDefinition { Height = GridLength.Auto }, new RowDefinition { Height = new GridLength(1, GridUnitType.Star) } }, Children = { toggle, tree } };
+        var divider = new Border { BorderBrush = Ui.Brush(this, "DividerBrush"), BorderThickness = new Thickness(0, 0, 1, 0), Child = pane };
+        var splitter = new PaneSplitter
+        {
+            Column = nav, Width = Ui.Double("SplitterWidth"),
+            MinValue = NavigatorMinWidth, MaxValue = NavigatorMaxWidth, DefaultValue = NavigatorWidth,
+        };
+        AutomationProperties.SetName(splitter, "Navigator width");
+        AutomationProperties.SetAutomationId(splitter, $"plugin-split-{id}");
+        splitter.WidthCommitted += (_, _) => s_splitWidths[id] = nav.ActualWidth;
+        void Show()
+        {
+            var hidden = s_splitHidden.Contains(id);
+            tree.Visibility = hidden ? Visibility.Collapsed : Visibility.Visible;
+            splitter.Visibility = hidden ? Visibility.Collapsed : Visibility.Visible;
+            nav.Width = new GridLength(hidden ? NavigatorBarWidth : s_splitWidths.GetValueOrDefault(id, NavigatorWidth));
+            toggle.Content = Ui.Icon(hidden ? "GlyphPaneRight" : "GlyphPaneLeft", "SmallIconSize");
+            toggle.HorizontalAlignment = hidden ? HorizontalAlignment.Center : HorizontalAlignment.Right;
+            var name = hidden ? "Show navigator" : "Hide navigator";
+            AutomationProperties.SetName(toggle, name);
+            ToolTipService.SetToolTip(toggle, name);
+        }
+        toggle.Click += (_, _) =>
+        {
+            if (!s_splitHidden.Remove(id)) { s_splitWidths[id] = nav.ActualWidth; s_splitHidden.Add(id); }
+            Show();
+        };
+        Show();
+        var main = Element(kids[1], list);
+        main.Margin = new Thickness(Ui.Double("Space8"), 0, 0, 0);
+        Grid.SetColumn(splitter, 1);
+        Grid.SetColumn(main, 2);
+        g.Children.Add(divider);
+        g.Children.Add(splitter);
+        g.Children.Add(main);
         return g;
     }
 
@@ -549,6 +772,7 @@ internal sealed partial class PluginTabView : UserControl, IDisposable
     }
 
     private readonly Dictionary<int, int> _tabPick = [];
+    private int? _tabClicked;
 
     private StackPanel Tabs(Node n, IReadOnlyList<Node> list)
     {
@@ -564,22 +788,86 @@ internal sealed partial class PluginTabView : UserControl, IDisposable
         var host = new ContentControl { HorizontalContentAlignment = HorizontalAlignment.Stretch };
         if (tabs.Count > 0) host.Content = Children(tabs[pick].Id, list, vertical: true);
         var id = n.Id;
+        // A pick redraws the view, so the clicked bar is replaced. Focus fell to the new bar as keyboard focus and drew
+        // the black focus box round the tab (owner, 2026-11-28); give the new bar pointer focus, which draws none.
+        if (_tabClicked == id)
+        {
+            _tabClicked = null;
+            bar.Loaded += (_, _) => { if (bar.SelectedItem is SelectorBarItem picked) picked.Focus(FocusState.Pointer); };
+        }
         bar.SelectionChanged += (s, _) =>
         {
             var i = s.Items.IndexOf(s.SelectedItem);
             if (i < 0 || i == _tabPick.GetValueOrDefault(id)) return;
             _tabPick[id] = i;
+            _tabClicked = id;
             Redraw();
         };
         return new StackPanel { Spacing = 8, Children = { bar, host } };
     }
 
-    private TextBox TextField(int id, JsonObject rec)
+    private static bool InBar(Node n, IReadOnlyList<Node> list) => list.FirstOrDefault(p => p.Id == n.Parent)?.Kind == "toolbar";
+
+    /// <summary>A field in a toolbar has no header above it (headers pushed the switch and number boxes off the button
+    /// row's centre line): its label sits to its left, as the Mac's toolbar fields, and the control keeps the node's
+    /// automation id and the label as its name. Elsewhere the control is returned as it is, with its header.</summary>
+    private FrameworkElement Field(int id, JsonObject rec, Control control)
+    {
+        if (control.Tag as string != InlineTag) return control;
+        var label = PluginViewModel.Str(rec, "label") ?? "";
+        if (control is TextBox search && IsSearchField(rec)) return SearchField(id, label, search);
+        AutomationProperties.SetAutomationId(control, $"plugin-node-{id}");
+        AutomationProperties.SetName(control, label);
+        var text = new TextBlock { Text = label, VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.NoWrap };
+        AutomationProperties.SetAccessibilityView(text, Microsoft.UI.Xaml.Automation.Peers.AccessibilityView.Raw);
+        control.VerticalAlignment = VerticalAlignment.Center;
+        var row = new Grid { ColumnSpacing = Ui.Double("Space8"), VerticalAlignment = VerticalAlignment.Center };
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        Grid.SetColumn(control, 1);
+        row.Children.Add(text);
+        row.Children.Add(control);
+        AutomationProperties.SetAutomationId(row, $"plugin-field-{id}");
+        return row;
+    }
+
+    /// <summary>A toolbar's one-line Filter or Search field draws search-style: no label beside it, a leading icon
+    /// inside, the placeholder, Enter applies and the clear button applies the empty text (owner, #1578).</summary>
+    private static bool IsSearchField(JsonObject rec) =>
+        !(PluginViewModel.Bool(rec, "multi-line") ?? false) && PluginViewModel.Str(rec, "label") is "Filter" or "Search";
+
+    private const double SearchIconInset = 10, SearchTextInset = 34;
+
+    private Grid SearchField(int id, string label, TextBox tb)
+    {
+        AutomationProperties.SetAutomationId(tb, $"plugin-node-{id}");
+        AutomationProperties.SetName(tb, label);
+        tb.VerticalAlignment = VerticalAlignment.Center;
+        tb.Padding = new Thickness(SearchTextInset, 5, 6, 6);
+        tb.TextChanged += (_, _) => { if (tb.Text.Length == 0) _model.TextInput(id, ""); };
+        var icon = Ui.Icon("GlyphSearch", "SmallIconSize");
+        icon.HorizontalAlignment = HorizontalAlignment.Left;
+        icon.VerticalAlignment = VerticalAlignment.Center;
+        icon.Margin = new Thickness(SearchIconInset, 0, 0, 0);
+        icon.IsHitTestVisible = false;
+        icon.Foreground = Ui.Brush(this, "TextFillColorSecondaryBrush");
+        AutomationProperties.SetAccessibilityView(icon, Microsoft.UI.Xaml.Automation.Peers.AccessibilityView.Raw);
+        var g = new Grid { VerticalAlignment = VerticalAlignment.Center, Children = { tb, icon } };
+        AutomationProperties.SetAutomationId(g, $"plugin-field-{id}");
+        return g;
+    }
+
+    private const string InlineTag = "inline";
+    /// <summary>Room for a five-digit value and the compact spin buttons.</summary>
+    private const double InlineNumberMinWidth = 96;
+
+    private TextBox TextField(int id, JsonObject rec, bool inline = false)
     {
         var multi = PluginViewModel.Bool(rec, "multi-line") ?? false;
         var tb = new TextBox
         {
-            Header = PluginViewModel.Str(rec, "label"),
+            Tag = inline ? InlineTag : null,
+            Header = inline ? null : PluginViewModel.Str(rec, "label"),
             Text = PluginViewModel.Str(rec, "value") ?? "",
             PlaceholderText = PluginViewModel.Str(rec, "placeholder") ?? "",
             AcceptsReturn = multi,
@@ -599,25 +887,35 @@ internal sealed partial class PluginTabView : UserControl, IDisposable
         return tb;
     }
 
-    private NumberBox NumberField(int id, JsonObject rec)
+    private NumberBox NumberField(int id, JsonObject rec, bool inline = false)
     {
-        var nb = new NumberBox { Header = PluginViewModel.Str(rec, "label"), Value = PluginViewModel.Num(rec, "value") ?? 0, SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Compact };
+        var nb = new NumberBox { Tag = inline ? InlineTag : null, Header = inline ? null : PluginViewModel.Str(rec, "label"), Value = PluginViewModel.Num(rec, "value") ?? 0, SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Compact };
+        if (inline) nb.MinWidth = InlineNumberMinWidth;
         nb.ValueChanged += (_, e) => { if (!double.IsNaN(e.NewValue)) _model.NumberInput(id, e.NewValue); };
         return nb;
     }
 
-    private ComboBox Choice(int id, JsonObject rec)
+    private ComboBox Choice(int id, JsonObject rec, bool inline = false)
     {
-        var cb = new ComboBox { Header = PluginViewModel.Str(rec, "label") };
+        var cb = new ComboBox { Tag = inline ? InlineTag : null, Header = inline ? null : PluginViewModel.Str(rec, "label") };
         foreach (var o in rec["options"] as JsonArray ?? []) cb.Items.Add(o is JsonValue v && v.TryGetValue<string>(out var s) ? s : "");
         cb.SelectedIndex = PluginViewModel.Int(rec, "selected") ?? -1;
         cb.SelectionChanged += (_, _) => { if (cb.SelectedIndex >= 0) _model.ChoiceInput(id, cb.SelectedIndex); };
         return cb;
     }
 
-    private ToggleSwitch Toggle(int id, JsonObject rec)
+    private ToggleSwitch Toggle(int id, JsonObject rec, bool inline = false)
     {
         var ts = new ToggleSwitch { Header = PluginViewModel.Str(rec, "label"), IsOn = PluginViewModel.Bool(rec, "value") ?? false };
+        if (inline)
+        {
+            // The label is beside it; no On/Off text, so the switch is as wide as its track.
+            ts.Tag = InlineTag;
+            ts.Header = null;
+            ts.OnContent = null;
+            ts.OffContent = null;
+            ts.MinWidth = 0;
+        }
         ts.Toggled += (_, _) => _model.ToggleInput(id, ts.IsOn);
         return ts;
     }
@@ -634,7 +932,14 @@ internal sealed partial class PluginTabView : UserControl, IDisposable
         };
         editor.RunRequested += text => _model.RunInput(id, text);
         editor.CompletionSource = (text, ctx) => _model.AskCompletions(id, text, ctx.CharOffset);
-        var hint = Ui.Text("Ctrl+Space completions · Ctrl+/ comment · Ctrl+Enter run", "CaptionTextStyle");
+        // The keys hint belongs to an editor that runs; a read-only one (Docker's Logs, PostgreSQL's DDL) has none.
+        var hint = Ui.Text(editor.IsReadOnly ? "" : "Ctrl+Space completions · Ctrl+/ comment · Ctrl+Enter run", "CaptionTextStyle");
+        if (editor.IsReadOnly)
+        {
+            hint.Visibility = Visibility.Collapsed;
+            // A read-only plain-text log opens at its end, where its newest lines are; code (PostgreSQL's DDL) at its top.
+            if ((PluginViewModel.Str(rec, "language") ?? "sql") == "text") editor.Loaded += (_, _) => editor.ScrollToEnd();
+        }
         hint.Foreground = Ui.Brush(this, "TextFillColorSecondaryBrush");
         hint.TextTrimming = TextTrimming.CharacterEllipsis;
         var g = new Grid { RowSpacing = 4, MinHeight = 200 };
@@ -651,27 +956,49 @@ internal sealed partial class PluginTabView : UserControl, IDisposable
 
     private StackPanel Table(int id, JsonObject rec)
     {
-        var columns = (rec["columns"] as JsonArray ?? []).OfType<JsonObject>().Select(c => PluginViewModel.Str(c, "title") ?? "").ToList();
+        var columnRecs = ColumnsOf(rec);
+        var columns = columnRecs.Select(c => PluginViewModel.Str(c, "title") ?? "").ToList();
         var rows = _model.Rows.GetValueOrDefault(id);
         var panel = new StackPanel { Spacing = 4 };
-        var header = RowGrid(columns.Count);
-        for (var i = 0; i < columns.Count; i++) AddCell(header, Ui.Text(columns[i], "BodyStrongTextStyle"), i);
-        panel.Children.Add(header);
+        var sample = (rows ?? []).Take(PluginTableFit.FitRows).ToList();
+        // Room for a cell's status dot or meter before its text (design audit U75).
+        var lead = Enumerable.Range(0, columns.Count).Select(i => sample.Select(r => i < r.Count ? PluginDashboardParts.LeadWidth(r[i]) : 0).DefaultIfEmpty(0).Max()).ToList();
+        var sampleTexts = sample.Select(r => (IReadOnlyList<string>)r.Select(PluginViewModel.CellText).ToList()).ToList();
+        var widths = Measured(columns, sampleTexts, PluginTableFit.Widths(columns, sampleTexts, lead), lead);
+        var numeric = PluginTableFit.NumericColumns(columns.Count, rows ?? []);
+        // As the Mac grid (#1578): each column as wide as its content, the last one takes the rest, numbers
+        // right-aligned under right-aligned titles, a rule between columns and alternating row bands; sortable titles.
+        var headerRule = SortableHeader(id, columnRecs, widths, numeric);
         // Rows are selectable (PLUG-PVE-02): the selection's row keys go to the plugin. Shift/Ctrl-click selects several
-        // (Save as Connection on many guests, plugin API 1.6), as the Mac table does.
-        var list = new ListView { SelectionMode = ListViewSelectionMode.Extended, MaxHeight = 480 };
+        // (Save as Connection on many guests, plugin API 1.6), as the Mac table does. The rows use the same inset and
+        // column widths as the header, so titles sit over their cells (owner, 2026-11-28), and a compact height.
+        var list = new ListView { SelectionMode = ListViewSelectionMode.Extended, MaxHeight = 480, ItemContainerStyle = CompactRowStyle() };
+        AccentSelection(list);
+        var band = Ui.Brush(this, "SubtleFillColorSecondaryBrush");
+        var index = 0;
         foreach (var r in rows ?? [])
         {
-            var g = RowGrid(columns.Count);
+            var g = GridRow(widths);
             for (var i = 0; i < Math.Min(r.Count, Math.Max(columns.Count, 1)); i++)
-                AddCell(g, PluginDashboardParts.Cell(this, r[i]), i);
+            {
+                var cell = PluginDashboardParts.Cell(this, r[i]);
+                // Numbers read right-aligned in tabular digits, so they line up (audit U83).
+                if (i < numeric.Length && numeric[i])
+                {
+                    cell.HorizontalAlignment = HorizontalAlignment.Right;
+                    if (cell is TextBlock tb) Microsoft.UI.Xaml.Documents.Typography.SetNumeralAlignment(tb, Microsoft.UI.Xaml.FontNumeralAlignment.Tabular);
+                }
+                AddGridCell(g, cell, i, widths.Length);
+            }
             if (PluginViewModel.IsDimmed(r)) g.Opacity = 0.5;
-            list.Items.Add(g);
+            // Alternating bands; the list item stays the row, for selection and UI tests.
+            list.Items.Add(new Border { Background = index++ % 2 == 1 ? band : null, Child = g });
         }
         list.SelectionChanged += (_, _) => _model.SelectRows(id, list.SelectedItems.Select(i => list.Items.IndexOf(i)).Where(i => i >= 0).ToList());
         AutomationProperties.SetName(list, "Plugin table");
         AutomationProperties.SetAutomationId(list, $"plugin-table-{id}");
-        panel.Children.Add(list);
+        // Wide results scroll sideways together with their header.
+        panel.Children.Add(Sideways(headerRule, list, widths));
         if (_model.Totals.TryGetValue(id, out var total) && (rows?.Count ?? 0) < total)
         {
             var more = new Button { Content = "More Rows" };
@@ -679,6 +1006,8 @@ internal sealed partial class PluginTabView : UserControl, IDisposable
             more.Click += (_, _) => _model.AskRows(id, have);
             panel.Children.Add(more);
         }
+        // Audit U3: an empty table says so instead of leaving a blank body.
+        if (rows is { Count: 0 } && !_model.TableMessages.ContainsKey(id)) panel.Children.Add(EmptyLine(id));
         if (_model.TableMessages.TryGetValue(id, out var refused))
         {
             var msg = Ui.Text(refused, "BodyTextStyle");
@@ -691,11 +1020,58 @@ internal sealed partial class PluginTabView : UserControl, IDisposable
         return panel;
     }
 
-    private static Grid RowGrid(int columns)
+    /// <summary>Left and right inset of a table row, header included.</summary>
+    private const double TableCellInset = 8;
+    /// <summary>A table row's height: one line of body text with a little air, as the Mac's table rows.</summary>
+    private const double TableRowHeight = 28;
+    /// <summary>A grid row: every column at its fitted width, the last one also taking the spare width.</summary>
+    private static Grid GridRow(double[] widths)
     {
-        var g = new Grid { ColumnSpacing = 8, MinHeight = 24 };
-        for (var i = 0; i < Math.Max(columns, 1); i++) g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        var g = new Grid { ColumnSpacing = 0, MinHeight = TableRowHeight };
+        for (var i = 0; i < widths.Length; i++)
+            g.ColumnDefinitions.Add(i == widths.Length - 1
+                ? new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star), MinWidth = widths[i] }
+                : new ColumnDefinition { Width = new GridLength(widths[i]) });
         return g;
+    }
+
+    /// <summary>A cell with room on both sides and a rule on its right, except in the last column.</summary>
+    private void AddGridCell(Grid g, FrameworkElement e, int col, int count)
+    {
+        var box = new Border
+        {
+            Child = e,
+            Padding = new Thickness(GridCellPad, 0, GridCellPad, 0),
+            BorderBrush = Ui.Brush(this, "DividerBrush"),
+            BorderThickness = new Thickness(0, 0, col < count - 1 ? 1 : 0, 0),
+        };
+        e.VerticalAlignment = VerticalAlignment.Center;
+        Grid.SetColumn(box, col);
+        g.Children.Add(box);
+    }
+
+    private const double GridCellPad = 6;
+
+    /// <summary>The selected row takes the accent fill (stack run: the default grey barely showed beside the row bands,
+    /// which are translucent, so the accent shows through them too). Tables and tree tables alike.</summary>
+    private static void AccentSelection(ListView list)
+    {
+        foreach (var (key, brush) in new[]
+        {
+            ("ListViewItemBackgroundSelected", "SystemControlHighlightListAccentLowBrush"),
+            ("ListViewItemBackgroundSelectedPointerOver", "SystemControlHighlightListAccentMediumBrush"),
+            ("ListViewItemBackgroundSelectedPressed", "SystemControlHighlightListAccentHighBrush"),
+        })
+            list.Resources[key] = Application.Current.Resources[brush];
+    }
+
+    private static Style CompactRowStyle()
+    {
+        var style = new Style(typeof(ListViewItem));
+        style.Setters.Add(new Setter(Control.PaddingProperty, new Thickness(TableCellInset, 0, TableCellInset, 0)));
+        style.Setters.Add(new Setter(FrameworkElement.MinHeightProperty, TableRowHeight));
+        style.Setters.Add(new Setter(Control.HorizontalContentAlignmentProperty, HorizontalAlignment.Stretch));
+        return style;
     }
 
     private static void AddCell(Grid g, FrameworkElement e, int col)
@@ -707,9 +1083,22 @@ internal sealed partial class PluginTabView : UserControl, IDisposable
     /// <summary>Bumped when any tree's children arrive, so kept trees redraw.</summary>
     private int TreeVersion => _model.ChildrenVersion;
 
-    private StackPanel Tree(int id, string? parent)
+    private StackPanel Tree(int id, string? parent, IReadOnlyList<string> columns)
     {
         var panel = new StackPanel { Spacing = 2, Margin = new Thickness(parent is null ? 0 : 16, 0, 0, 0) };
+        // A tree with columns is a tree table: a header over the first level, the item's cells beside its label.
+        if (parent is null && columns.Count > 1)
+        {
+            var head = TreeGrid(columns.Count);
+            for (var i = 0; i < columns.Count; i++)
+            {
+                var t = Ui.Text(columns[i], "CaptionTextStyle");
+                t.Foreground = Ui.Brush(this, "TextFillColorSecondaryBrush");
+                t.Margin = new Thickness(i == 0 ? 8 : 0, 0, 0, 0);
+                AddCell(head, t, i);
+            }
+            panel.Children.Add(head);
+        }
         var items = _model.Children(id, parent);
         if (items is null) { _model.AskChildren(id, parent); return panel; }
         foreach (var item in items)
@@ -735,27 +1124,58 @@ internal sealed partial class PluginTabView : UserControl, IDisposable
                     _model.TouchChildren();
                 };
                 AttachMenu(b, id, key, item);
-                panel.Children.Add(b);
-                if (open) panel.Children.Add(Tree(id, key));
+                panel.Children.Add(TreeRow(id, key, b, item, columns.Count));
+                if (open) panel.Children.Add(Tree(id, key, columns));
             }
             else
             {
                 // A leaf is a row the user can click to select (the plugin shows its details).
                 var leaf = new Button
                 {
-                    Content = new TextBlock { Text = label },
+                    Content = new TextBlock { Text = label, TextTrimming = TextTrimming.CharacterEllipsis },
                     Style = Ui.Style("SubtleButtonStyle"),
                     MinHeight = 24,
-                    Margin = new Thickness(20, 0, 0, 0),
+                    Margin = new Thickness(columns.Count > 1 ? 0 : 20, 0, 0, 0),
+                    HorizontalAlignment = HorizontalAlignment.Stretch,
+                    HorizontalContentAlignment = HorizontalAlignment.Left,
                 };
                 AutomationProperties.SetName(leaf, label);
                 var lk = key;
                 leaf.Click += (_, _) => { _model.SelectTreeItem(id, lk); _model.TouchChildren(); };
                 AttachMenu(leaf, id, key, item);
-                panel.Children.Add(leaf);
+                panel.Children.Add(TreeRow(id, key, leaf, item, columns.Count));
             }
         }
         return panel;
+    }
+
+    /// <summary>The label column is twice as wide as each value column.</summary>
+    private static Grid TreeGrid(int columns)
+    {
+        var g = new Grid { ColumnSpacing = 8 };
+        for (var i = 0; i < columns; i++) g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(i == 0 ? 2 : 1, GridUnitType.Star) });
+        return g;
+    }
+
+    /// <summary>One tree item: its label button, then its cells under the columns; the selected item is highlighted.</summary>
+    private FrameworkElement TreeRow(int id, string key, Button label, JsonObject item, int columns)
+    {
+        FrameworkElement row = label;
+        if (columns > 1)
+        {
+            var g = TreeGrid(columns);
+            AddCell(g, label, 0);
+            var cells = item["cells"] as JsonArray ?? [];
+            for (var i = 1; i < columns && i - 1 < cells.Count; i++) AddCell(g, PluginDashboardParts.Cell(this, PluginViewModel.Cell(cells[i - 1] as JsonObject)), i);
+            row = g;
+        }
+        var selected = _model.TreeSelected.GetValueOrDefault(id) == key;
+        return new Border
+        {
+            Child = row,
+            CornerRadius = new CornerRadius(4),
+            Background = selected ? Ui.Brush(this, "SubtleFillColorSecondaryBrush") : null,
+        };
     }
 
     /// <summary>The tree item's menu from the plugin, as a right-click flyout (Mac: contextMenu, #1380).</summary>
@@ -763,13 +1183,8 @@ internal sealed partial class PluginTabView : UserControl, IDisposable
     {
         if (item["menu"] is not JsonArray menu || menu.Count == 0) return;
         var flyout = new MenuFlyout();
-        foreach (var m in menu.OfType<JsonObject>())
-        {
-            var mid = PluginViewModel.Str(m, "id") ?? "";
-            var mi = new MenuFlyoutItem { Text = PluginViewModel.Str(m, "title") ?? mid };
-            mi.Click += (_, _) => _model.MenuInput(id, key, mid);
-            flyout.Items.Add(mi);
-        }
+        var items = menu.OfType<JsonObject>().Select(m => (Id: PluginViewModel.Str(m, "id") ?? "", Title: PluginViewModel.Str(m, "title") ?? PluginViewModel.Str(m, "id") ?? ""));
+        foreach (var mi in PluginMenuIcons.Build(items, mid => _model.MenuInput(id, key, mid))) flyout.Items.Add(mi);
         target.ContextFlyout = flyout;
     }
 

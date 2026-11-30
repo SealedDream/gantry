@@ -70,15 +70,15 @@ extension Driver {
         sv.router.open(arg)
         // A window panel (any route that opens one, e.g. import-connections opens the import report),
         // else an AppKit sheet.
-        func panelDrawn() -> Bool { commands.panel.map { UIProbe.frames[$0.probe] != nil } ?? false }
+        func panelDrawn() -> Bool { commands.shownPanel.map { UIProbe.frames[$0.probe] != nil } ?? false }
         while window.attachedSheet == nil && !panelDrawn() && CFAbsoluteTimeGetCurrent() - t0 < 2 {
             try? await Task.sleep(for: .milliseconds(1))
         }
-        if let panel = commands.panel, panelDrawn() {
+        if let panel = commands.shownPanel, panelDrawn() {
             window.displayIfNeeded()
             write(String(format: "PERF dialog-open %.1f ms (%@) renders %@", (CFAbsoluteTimeGetCurrent() - t0) * 1000, arg, RenderCount.delta(since: renders)))
             await settle(0.2)
-            if commands.panel == panel { commands.panel = nil }
+            if commands.shownPanel == panel { commands.closeShownPanel() }
             await settle(0.4)
             return
         }
@@ -340,11 +340,7 @@ final class StallWatch {
         over50 = 0
         maxStep = ""
         last = CFAbsoluteTimeGetCurrent()
-        let t = Timer(timeInterval: 0.005, repeats: true) { _ in
-            MainActor.assumeIsolated { StallWatch.shared.tick() }
-        }
-        RunLoop.main.add(t, forMode: .common)
-        timer = t
+        timer = MainRunLoopTimer.schedule(after: 0.005, repeats: true) { StallWatch.shared.tick() }
     }
 
     private var paused = false

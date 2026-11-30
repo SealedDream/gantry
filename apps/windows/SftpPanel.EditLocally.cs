@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using Bastion.Shell.Interop;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
@@ -9,7 +8,7 @@ using Microsoft.UI.Xaml.Controls.Primitives;
 namespace Bastion.Shell;
 
 // Edit Locally and Follow Terminal Folder (core filepanel, #149), as on the Mac (EditLocally.swift, FilesView.swift):
-// Edit Locally downloads the file into an owner-only folder under the data dir, opens it in its default app, and every
+// Edit Locally downloads the file into an owner-only folder under the data dir, opens it in Notepad (never its default handler, ER-C02), and every
 // save (polled once a second) queues an upload that replaces the remote file. Follow Terminal Folder opens the folder
 // the SSH shell beside the docked panel announces with OSC 7.
 public sealed partial class SftpPanel
@@ -38,6 +37,7 @@ public sealed partial class SftpPanel
     private ToggleButton BuildFollowToggle()
     {
         _follow.Content = Ui.Icon("GlyphTerminal");
+        Ui.SubtleToggle(_follow);
         AutomationProperties.SetName(_follow, "Follow terminal folder");
         ToolTipService.SetToolTip(_follow, "Follow terminal folder");
         _follow.Checked += (_, _) => { EnsurePolling(); FollowOnce(); };
@@ -55,7 +55,7 @@ public sealed partial class SftpPanel
 
     public void SetFollow(bool on) => _follow.IsChecked = on;
 
-    /// <summary>Download the selected file, watch it and open it in its default app.</summary>
+    /// <summary>Download the selected file, watch it and open it in Notepad.</summary>
     public async Task EditSelectedLocally()
     {
         if (Selected is not { IsDir: false } e) { Report("Select a file to edit."); return; }
@@ -63,20 +63,24 @@ public sealed partial class SftpPanel
         if (EditDataDir is null) { Report("Edit locally is unavailable."); return; }
         _copies ??= new EditLocalCopies(EditDataDir);
         var copies = _copies;
-        var local = await Run(() =>
+        // Reopening an active edit opens the same copy: no download over its changes, no re-watch (ER-C03).
+        var local = copies.ActiveCopy(remote);
+        if (local is null)
         {
-            var path = copies.LocalPath(remote);
-            _sftp.Download(remote, path, overwrite: true);
-            return path;
-        }, $"Downloading {e.Name}…");
-        if (local is null) return;
-        try { copies.Watch(local, remote); }
-        catch (BastionException ex) { Report($"Could not edit {e.Name}: {ex.Message}"); return; }
+            local = await Run(() =>
+            {
+                var path = copies.LocalPath(remote);
+                _sftp.Download(remote, path, overwrite: true);
+                return path;
+            }, $"Downloading {e.Name}…");
+            if (local is null) return;
+            try { copies.Watch(local, remote); }
+            catch (BastionException ex) { Report($"Could not edit {e.Name}: {ex.Message}"); return; }
+        }
         EnsurePolling();
         Report($"Editing {e.Name} locally. Saves upload.");
         if (!OpenEditedCopies) return;
-        try { Process.Start(new ProcessStartInfo(local) { UseShellExecute = true })?.Dispose(); }
-        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException) { Report($"Could not open {e.Name}: {ex.Message}"); }
+        if (EditorLaunch.Open(local) is { } error) Report($"Could not open {e.Name}: {error}");
     }
 
     private void EnsurePolling()

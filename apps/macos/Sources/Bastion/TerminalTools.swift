@@ -147,7 +147,7 @@ struct SnippetsView: View {
                 }
                 .labelStyle(.iconHitTarget).buttonStyle(.borderless).disabled(selected == nil)
                 Spacer()
-                Text(sessions.broadcastTargets.isEmpty ? "Sends to the focused session" : "Sends to \(sessions.broadcastTargets.count) broadcast sessions")
+                Text(sessions.broadcastTargets.isEmpty ? "Sends to the focused session" : "Sends to \(sessionCount(sessions.broadcastTargets.count, "broadcast session"))")
                     .font(DS.Font.caption).foregroundStyle(.secondary)
                 Button("Done") { dismiss() }.keyboardShortcut(.cancelAction).dsSecondaryButton()
                 if !snippets.items.isEmpty {
@@ -292,7 +292,7 @@ struct BroadcastView: View {
         .padding(DS.Space.m)
         .frame(width: DS.Size.dialogWidth + 40)
         .onAppear { chosen = sessions.broadcastTargets.isEmpty ? Set(candidates.map(\.id)) : sessions.broadcastTargets }
-        .confirmationDialog("Broadcast to \(chosen.count) sessions?", isPresented: $confirming) {
+        .confirmationDialog("Broadcast to \(sessionCount(chosen.count))?", isPresented: $confirming) {
             Button("Start Broadcast") { sessions.startBroadcast(chosen); dismiss() }
         } message: {
             Text(candidates.filter { chosen.contains($0.id) }.map(\.name).joined(separator: ", ") + ". Commands you type will run on every one of these hosts.")
@@ -303,11 +303,15 @@ struct BroadcastView: View {
 /// Shown above the tabs while a broadcast group is active.
 struct BroadcastBanner: View {
     @Environment(SessionsModel.self) private var sessions
+    /// The banner's line; the UI driver reads it too (`broadcast-banner`, PARITY-B12 row 72).
+    @MainActor static func text(_ sessions: SessionsModel) -> String {
+        "Broadcasting input to \(sessionCount(sessions.broadcastTargets.count)): \(sessions.tabs.filter { sessions.broadcastTargets.contains($0.id) }.map(\.name).joined(separator: ", "))"
+    }
     var body: some View {
         if !sessions.broadcastTargets.isEmpty {
             HStack(spacing: DS.Space.s) {
                 Image(systemName: "dot.radiowaves.left.and.right").foregroundStyle(.orange)
-                Text("Broadcasting input to \(sessions.broadcastTargets.count) sessions: \(sessions.tabs.filter { sessions.broadcastTargets.contains($0.id) }.map(\.name).joined(separator: ", "))")
+                Text(Self.text(sessions))
                     .font(DS.Font.caption).lineLimit(1)
                 Spacer()
                 Button("Stop") { sessions.stopBroadcast() }.controlSize(.small)
@@ -317,3 +321,6 @@ struct BroadcastBanner: View {
         }
     }
 }
+
+/// "1 session", "3 sessions" (PARITY-B12, audit row 72: the banner said "1 sessions").
+func sessionCount(_ n: Int, _ noun: String = "session") -> String { "\(n) \(noun)\(n == 1 ? "" : "s")" }

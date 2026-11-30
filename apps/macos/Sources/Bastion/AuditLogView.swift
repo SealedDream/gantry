@@ -66,6 +66,7 @@ struct AuditLogView: View {
             .width(min: 60, ideal: 70)
             TableColumn("Details") { r in Text(r.detailsText).help(r.detailsText) }.width(min: 80, ideal: 200)
         }
+        .dsTable()
         .contextMenu(forSelectionType: String.self) { ids in
             Button("Copy") { copy(ids) }.disabled(ids.isEmpty)
         }

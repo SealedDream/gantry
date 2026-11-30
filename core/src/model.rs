@@ -250,7 +250,8 @@ pub struct Settings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub telnet_send_password: Option<bool>,
     /// A connection's other saved logins besides `credential_id` (its default), in the order they
-    /// were added (`logins`, owner point W23). Connections only; never inherited.
+    /// were added (`logins`, owner point W23). On a folder, the backups after its main login,
+    /// tried in order by the connections that inherit it (`logins::login_candidates`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub logins: Vec<Uuid>,
     /// Folders only: saved logins are not shared across this folder's edge (`logins`, A1-CORE-01).

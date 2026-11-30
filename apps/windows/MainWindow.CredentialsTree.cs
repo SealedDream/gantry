@@ -25,7 +25,7 @@ public sealed partial class MainWindow
             section = TreeItem.CredentialsSection([], IconBrush, "", locked: true);
             section.Children.Add(new TreeItem
             {
-                Id = LockedRowId, Name = "Locked", IsFolder = false, IsGroup = true, IsAppRow = true, ParentId = TreeItem.CredentialsGroupId,
+                Id = LockedRowId, Name = "Unlock…", IsFolder = false, IsGroup = true, IsAppRow = true, ParentId = TreeItem.CredentialsGroupId,
                 Glyph = FluentIcons.Object("credential"), IconBrush = IconBrush("icon.neutral"), IconLabel = "Locked",
                 Description = "Locked. Open to unlock.", Open = () => _ = UnlockFromTreeAsync(),
             });
@@ -35,6 +35,7 @@ public sealed partial class MainWindow
             try { section = TreeItem.CredentialsSection(_credentials.Tree(), IconBrush, _query); }
             catch (BastionException) { return null; }
             if (_query.Length > 0 && section.Children.Count == 0) return null;
+            section.HasAdd = true;
         }
         MarkCredentialsExpanded(section, everything: _query.Length > 0);
         return section;

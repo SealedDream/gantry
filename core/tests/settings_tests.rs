@@ -127,6 +127,16 @@ fn a_damaged_file_is_an_error_not_silent_defaults() {
 }
 
 #[test]
+fn a_file_saved_with_a_utf8_bom_still_loads() {
+    // Notepad (and Windows PowerShell's -Encoding UTF8) start the file with EF BB BF; a hand edit must not lose the settings.
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    std::fs::write(&path, b"\xEF\xBB\xBF{\"values\":{\"appearance.mode\":\"dark\"}}").unwrap();
+    let loaded = SettingsStore::new(&path).load().unwrap();
+    assert_eq!(loaded.get("appearance.mode").unwrap(), "dark");
+}
+
+#[test]
 fn auto_lock_is_due_after_the_chosen_idle_time() {
     assert!(!settings::auto_lock_due("off", u64::MAX));
     assert!(!settings::auto_lock_due("5", 299));

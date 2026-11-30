@@ -1,9 +1,11 @@
-<!--
+﻿<!--
   Bastion colour tokens. Every colour the shell paints comes from here; MainWindow.xaml has no colour literals.
 
   Surfaces (both themes keep the same hierarchy):
-    Shell    window base: toolbar, navigation pane, status bar (Mica shows through it on Windows 11).
-    Layer    the workspace and inspector, one step lighter, with a subtle stroke where it meets the shell.
+    Shell    window base: toolbar, navigation pane, status bar. Solid, no Mica (WIN-THEME-SETTINGS): the Mac's cool
+             charcoal sidebar in dark, a light grey in light, so the panes read as layers next to the Mac.
+    Layer    the workspace and inspector: white in light, one step darker than the shell in dark (as the Mac's
+             content area), with a stroke where it meets the shell.
     Session  terminal surface. Equal to the app theme's terminal background (Match app theme, the default): Bastion
              Light 0xFAFAFA in the light theme, Bastion Dark 0x1C1C1E in the dark, so no dark frame rings a light terminal.
   Text and critical colours alias the stock Fluent theme brushes; the accent comes from Accent.xaml (the chosen
@@ -18,10 +20,23 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
     <ResourceDictionary.ThemeDictionaries>
         <ResourceDictionary x:Key="Light">
-            <SolidColorBrush x:Key="ShellBackgroundBrush" Color="#F3F3F3" />
-            <SolidColorBrush x:Key="LayerBackgroundBrush" Color="#FAFAFA" />
-            <SolidColorBrush x:Key="LayerStrokeBrush" Color="#E3E3E3" />
-            <SolidColorBrush x:Key="DividerBrush" Color="#E8E8E8" />
+            <SolidColorBrush x:Key="ShellBackgroundBrush" Color="#EEEEF0" />
+            <SolidColorBrush x:Key="LayerBackgroundBrush" Color="#FFFFFF" />
+            <SolidColorBrush x:Key="LayerStrokeBrush" Color="#DCDCE0" />
+            <SolidColorBrush x:Key="DividerBrush" Color="#E3E3E6" />
+            <!-- Quiet fill (WIN-MAIN-POLISH, as the Mac's search field, pop-up and push buttons): the sidebar search field at
+                 rest, the library pop-up and the filled buttons (FilledButtonStyle); hover and pressed are a step darker. -->
+            <SolidColorBrush x:Key="QuietFillBrush" Color="#0D000000" />
+            <SolidColorBrush x:Key="QuietFillHoverBrush" Color="#14000000" />
+            <SolidColorBrush x:Key="QuietFillPressedBrush" Color="#1C000000" />
+            <!-- Split buttons (Connect at the bottom of the library, plugin toolbars): the quiet fill, no border, as the
+                 filled buttons; a button that sets these keys for itself (an accent Connect) keeps its own. -->
+            <StaticResource x:Key="SplitButtonBackground" ResourceKey="QuietFillBrush" />
+            <StaticResource x:Key="SplitButtonBackgroundPointerOver" ResourceKey="QuietFillHoverBrush" />
+            <StaticResource x:Key="SplitButtonBackgroundPressed" ResourceKey="QuietFillPressedBrush" />
+            <SolidColorBrush x:Key="SplitButtonBorderBrush" Color="Transparent" />
+            <SolidColorBrush x:Key="SplitButtonBorderBrushPointerOver" Color="Transparent" />
+            <SolidColorBrush x:Key="SplitButtonBorderBrushPressed" Color="Transparent" />
             <SolidColorBrush x:Key="SubtleHoverBrush" Color="#0A000000" />
             <SolidColorBrush x:Key="SubtlePressedBrush" Color="#06000000" />
             <SolidColorBrush x:Key="SubtleHoverForegroundBrush" Color="#E4000000" />
@@ -29,7 +44,7 @@
             <SolidColorBrush x:Key="SplitterHoverBrush" Color="#C8C8C8" />
             <SolidColorBrush x:Key="ScrimBrush" Color="#4D000000" />
             <SolidColorBrush x:Key="DialogBackgroundBrush" Color="#FFFFFF" />
-            <SolidColorBrush x:Key="DialogCommandBackgroundBrush" Color="#F3F3F3" />
+            <SolidColorBrush x:Key="DialogCommandBackgroundBrush" Color="#F5F5F7" />
             <SolidColorBrush x:Key="DialogStrokeBrush" Color="#C9C9C9" />
             <SolidColorBrush x:Key="SessionBackgroundBrush" Color="#FAFAFA" />
             <SolidColorBrush x:Key="SessionForegroundBrush" Color="#1B1B1B" />
@@ -41,8 +56,8 @@
             <!-- System title bar (AppWindow.TitleBar, opaque colours only); its background is ShellBackgroundBrush. -->
             <Color x:Key="TitleBarForegroundColor">#1B1B1B</Color>
             <Color x:Key="TitleBarInactiveForegroundColor">#8A8A8A</Color>
-            <Color x:Key="TitleBarButtonHoverColor">#E4E4E4</Color>
-            <Color x:Key="TitleBarButtonPressedColor">#D6D6D6</Color>
+            <Color x:Key="TitleBarButtonHoverColor">#E1E1E4</Color>
+            <Color x:Key="TitleBarButtonPressedColor">#D4D4D8</Color>
             <SolidColorBrush x:Key="TextPrimaryBrush" Color="#E4000000" />
             <SolidColorBrush x:Key="TextSecondaryBrush" Color="#9E000000" />
             <!-- UI-01 tree status marks; each also has a shape and words. -->
@@ -57,24 +72,42 @@
             <StaticResource x:Key="AccentTextHoverBrush" ResourceKey="AccentTextFillColorSecondaryBrush" />
             <StaticResource x:Key="AccentTextPressedBrush" ResourceKey="AccentTextFillColorTertiaryBrush" />
             <SolidColorBrush x:Key="CriticalBrush" Color="#C42B1C" />
+            <!-- Destructive primary button (Delete in a confirm dialog, as the Mac's red button). White text: 5.6:1 on #C42B1C. -->
+            <SolidColorBrush x:Key="DestructiveButtonBackground" Color="#C42B1C" />
+            <SolidColorBrush x:Key="DestructiveButtonBackgroundPointerOver" Color="#B02718" />
+            <SolidColorBrush x:Key="DestructiveButtonBackgroundPressed" Color="#9C2215" />
+            <SolidColorBrush x:Key="DestructiveButtonForeground" Color="#FFFFFF" />
             <!-- Session title bar status dot (Codex Y06); disconnected uses CriticalBrush. -->
             <SolidColorBrush x:Key="SessionConnectedBrush" Color="#0F7B0F" />
             <SolidColorBrush x:Key="SessionConnectingBrush" Color="#9D5D00" />        </ResourceDictionary>
 
         <ResourceDictionary x:Key="Dark">
-            <SolidColorBrush x:Key="ShellBackgroundBrush" Color="#1F1F1F" />
-            <SolidColorBrush x:Key="LayerBackgroundBrush" Color="#272727" />
-            <SolidColorBrush x:Key="LayerStrokeBrush" Color="#141414" />
-            <SolidColorBrush x:Key="DividerBrush" Color="#333333" />
+            <SolidColorBrush x:Key="ShellBackgroundBrush" Color="#2A2B2F" />
+            <SolidColorBrush x:Key="LayerBackgroundBrush" Color="#212226" />
+            <SolidColorBrush x:Key="LayerStrokeBrush" Color="#0E0F11" />
+            <SolidColorBrush x:Key="DividerBrush" Color="#3A3B40" />
+            <SolidColorBrush x:Key="QuietFillBrush" Color="#12FFFFFF" />
+            <SolidColorBrush x:Key="QuietFillHoverBrush" Color="#1AFFFFFF" />
+            <SolidColorBrush x:Key="QuietFillPressedBrush" Color="#0CFFFFFF" />
+            <!-- Split buttons (Connect at the bottom of the library, plugin toolbars): the quiet fill, no border, as the
+                 filled buttons; a button that sets these keys for itself (an accent Connect) keeps its own. -->
+            <StaticResource x:Key="SplitButtonBackground" ResourceKey="QuietFillBrush" />
+            <StaticResource x:Key="SplitButtonBackgroundPointerOver" ResourceKey="QuietFillHoverBrush" />
+            <StaticResource x:Key="SplitButtonBackgroundPressed" ResourceKey="QuietFillPressedBrush" />
+            <SolidColorBrush x:Key="SplitButtonBorderBrush" Color="Transparent" />
+            <SolidColorBrush x:Key="SplitButtonBorderBrushPointerOver" Color="Transparent" />
+            <SolidColorBrush x:Key="SplitButtonBorderBrushPressed" Color="Transparent" />
             <SolidColorBrush x:Key="SubtleHoverBrush" Color="#0FFFFFFF" />
             <SolidColorBrush x:Key="SubtlePressedBrush" Color="#0AFFFFFF" />
             <SolidColorBrush x:Key="SubtleHoverForegroundBrush" Color="#FFFFFF" />
             <SolidColorBrush x:Key="SubtlePressedForegroundBrush" Color="#C5FFFFFF" />
-            <SolidColorBrush x:Key="SplitterHoverBrush" Color="#4A4A4A" />
-            <SolidColorBrush x:Key="ScrimBrush" Color="#66000000" />
-            <SolidColorBrush x:Key="DialogBackgroundBrush" Color="#2B2B2B" />
-            <SolidColorBrush x:Key="DialogCommandBackgroundBrush" Color="#1F1F1F" />
-            <SolidColorBrush x:Key="DialogStrokeBrush" Color="#444444" />
+            <SolidColorBrush x:Key="SplitterHoverBrush" Color="#55565C" />
+            <!-- Design audit U69: 40 % black barely changed a dark page, so its buttons looked live beside a dialog;
+                 63 % gives about the same step against the dark page as 30 % does against the light one. -->
+            <SolidColorBrush x:Key="ScrimBrush" Color="#A0000000" />
+            <SolidColorBrush x:Key="DialogBackgroundBrush" Color="#2C2D32" />
+            <SolidColorBrush x:Key="DialogCommandBackgroundBrush" Color="#25262A" />
+            <SolidColorBrush x:Key="DialogStrokeBrush" Color="#48494F" />
             <SolidColorBrush x:Key="SessionBackgroundBrush" Color="#1C1C1E" />
             <SolidColorBrush x:Key="SessionForegroundBrush" Color="#FFFFFF" />
             <SolidColorBrush x:Key="SessionSecondaryForegroundBrush" Color="#C5FFFFFF" />
@@ -85,8 +118,8 @@
             <!-- System title bar (AppWindow.TitleBar, opaque colours only); its background is ShellBackgroundBrush. -->
             <Color x:Key="TitleBarForegroundColor">#FFFFFF</Color>
             <Color x:Key="TitleBarInactiveForegroundColor">#9A9A9A</Color>
-            <Color x:Key="TitleBarButtonHoverColor">#2E2E2E</Color>
-            <Color x:Key="TitleBarButtonPressedColor">#393939</Color>
+            <Color x:Key="TitleBarButtonHoverColor">#37383D</Color>
+            <Color x:Key="TitleBarButtonPressedColor">#424348</Color>
             <SolidColorBrush x:Key="TextPrimaryBrush" Color="#FFFFFF" />
             <SolidColorBrush x:Key="TextSecondaryBrush" Color="#C5FFFFFF" />
             <!-- UI-01 tree status marks; each also has a shape and words. -->
@@ -101,6 +134,11 @@
             <StaticResource x:Key="AccentTextHoverBrush" ResourceKey="AccentTextFillColorSecondaryBrush" />
             <StaticResource x:Key="AccentTextPressedBrush" ResourceKey="AccentTextFillColorTertiaryBrush" />
             <SolidColorBrush x:Key="CriticalBrush" Color="#FF99A4" />
+            <!-- Destructive primary button (Delete in a confirm dialog, as the Mac's red button). White text: 5.6:1 on #C42B1C. -->
+            <SolidColorBrush x:Key="DestructiveButtonBackground" Color="#C42B1C" />
+            <SolidColorBrush x:Key="DestructiveButtonBackgroundPointerOver" Color="#B02718" />
+            <SolidColorBrush x:Key="DestructiveButtonBackgroundPressed" Color="#9C2215" />
+            <SolidColorBrush x:Key="DestructiveButtonForeground" Color="#FFFFFF" />
             <!-- Session title bar status dot (Codex Y06); disconnected uses CriticalBrush. -->
             <SolidColorBrush x:Key="SessionConnectedBrush" Color="#6CCB5F" />
             <SolidColorBrush x:Key="SessionConnectingBrush" Color="#FCE100" />        </ResourceDictionary>
@@ -112,6 +150,9 @@
             <SolidColorBrush x:Key="LayerStrokeBrush" Color="{ThemeResource SystemColorWindowTextColor}" />
             <SolidColorBrush x:Key="DividerBrush" Color="{ThemeResource SystemColorWindowTextColor}" />
             <SolidColorBrush x:Key="SubtleHoverBrush" Color="{ThemeResource SystemColorHighlightColor}" />
+            <SolidColorBrush x:Key="QuietFillBrush" Color="{ThemeResource SystemColorButtonFaceColor}" />
+            <SolidColorBrush x:Key="QuietFillHoverBrush" Color="{ThemeResource SystemColorHighlightColor}" />
+            <SolidColorBrush x:Key="QuietFillPressedBrush" Color="{ThemeResource SystemColorHighlightColor}" />
             <SolidColorBrush x:Key="SubtlePressedBrush" Color="{ThemeResource SystemColorHighlightColor}" />
             <SolidColorBrush x:Key="SubtleHoverForegroundBrush" Color="{ThemeResource SystemColorHighlightTextColor}" />
             <SolidColorBrush x:Key="SubtlePressedForegroundBrush" Color="{ThemeResource SystemColorHighlightTextColor}" />
@@ -140,6 +181,11 @@
             <SolidColorBrush x:Key="AccentTextHoverBrush" Color="{ThemeResource SystemColorHotlightColor}" />
             <SolidColorBrush x:Key="AccentTextPressedBrush" Color="{ThemeResource SystemColorHotlightColor}" />
             <SolidColorBrush x:Key="CriticalBrush" Color="{ThemeResource SystemColorWindowTextColor}" />
+            <!-- Destructive primary button: high contrast keeps the system highlight pair. -->
+            <SolidColorBrush x:Key="DestructiveButtonBackground" Color="{ThemeResource SystemColorHighlightColor}" />
+            <SolidColorBrush x:Key="DestructiveButtonBackgroundPointerOver" Color="{ThemeResource SystemColorHighlightColor}" />
+            <SolidColorBrush x:Key="DestructiveButtonBackgroundPressed" Color="{ThemeResource SystemColorHighlightColor}" />
+            <SolidColorBrush x:Key="DestructiveButtonForeground" Color="{ThemeResource SystemColorHighlightTextColor}" />
             <!-- Session title bar status dot (Codex Y06); disconnected uses CriticalBrush. -->
             <SolidColorBrush x:Key="SessionConnectedBrush" Color="{ThemeResource SystemColorWindowTextColor}" />
             <SolidColorBrush x:Key="SessionConnectingBrush" Color="{ThemeResource SystemColorWindowTextColor}" />

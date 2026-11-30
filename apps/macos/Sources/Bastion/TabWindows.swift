@@ -373,8 +373,12 @@ private struct WindowHook: NSViewRepresentable {
 enum TabDrag {
     static let typeId = "com.sealeddream.bastion.tab"
     static let type = UTType(importedAs: typeId)
-    private static var watch: Timer?
     private static var dropped = false
+    /// A default-mode run-loop timer on purpose: it fires only after AppKit's drag-tracking loop
+    /// returns, so the tear-off runs once the drag session has ended and the new window can become
+    /// key. A main-actor task could tick inside that loop.
+    private static var watch: Timer?
+    private static var watchGeneration = 0
     private static let pollInterval: TimeInterval = 0.05
 
     static func provider(for tab: TerminalTab, sessions: SessionsModel) -> NSItemProvider {
@@ -425,14 +429,21 @@ enum TabDrag {
     private static func began(_ tab: TerminalTab, sessions: SessionsModel) {
         dropped = false
         watch?.invalidate()
+        watchGeneration &+= 1
+        let generation = watchGeneration
+        // Hop with a main-actor Task, not MainActor.assumeIsolated (its executor check crashed in
+        // timer callbacks, MAC-TRIGGER-CRASH). The generation drops ticks queued before a stop.
         watch = Timer.scheduledTimer(withTimeInterval: pollInterval, repeats: true) { _ in
-            MainActor.assumeIsolated {
-                guard NSEvent.pressedMouseButtons & 1 == 0 else { return }
-                watch?.invalidate()
-                watch = nil
-                if !dropped { ended(tab, at: NSEvent.mouseLocation, sessions: sessions) }
-            }
+            Task { @MainActor in watchTick(generation, tab, sessions) }
         }
+    }
+
+    private static func watchTick(_ generation: Int, _ tab: TerminalTab, _ sessions: SessionsModel) {
+        guard generation == watchGeneration, NSEvent.pressedMouseButtons & 1 == 0 else { return }
+        watch?.invalidate()
+        watch = nil
+        watchGeneration &+= 1
+        if !dropped { ended(tab, at: NSEvent.mouseLocation, sessions: sessions) }
     }
 
     /// The drag ended on no drop target at `point` (screen coordinates).

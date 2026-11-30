@@ -27,7 +27,7 @@ struct AppMenus: SwiftUI.Commands {
     static let file = [("New Connection…", "add"), ("New Folder…", "new-folder"), ("Quick Connect…", "quick-connect"),
                        ("New Local Shell", "local-shell"),
                        ("Import Connections…", "import-connections"), ("Import KeePass File…", "import-keepass"), ("Export Library…", "export-library"), ("Export to ssh_config…", "export-ssh-config"), ("Export Ansible Inventory…", "export-ansible-inventory"), ("Run Ansible…", "run-ansible")]
-    static let view = [("Filter Connections", "focus-search"), ("Command Palette…", "palette"), ("Show or Hide Library", "toggle-library"), ("Show or Hide Inspector", "toggle-inspector"), ("Show or Hide File Panel", "toggle-files-panel")]
+    static let view = [("Filter Connections", "focus-search"), ("Command Palette…", "palette"), ("Show or Hide Library", "toggle-library"), ("Show or Hide Application Section", "toggle-application-section"), ("Show or Hide Inspector", "toggle-inspector"), ("Show or Hide File Panel", "toggle-files-panel")]
     static let session = [("Connect", "default-action"), ("Split Right", "split-right"), ("Split Down", "split-down"),
                           ("Snippets…", "snippets"), ("Tasks…", "tasks-page"), ("Run Command on Hosts…", "run-on-hosts"), ("Broadcast Input…", "broadcast"), ("Start or Stop Session Log", "toggle-session-log")]
     static let focusPane = [("Left", "focus-pane-left"), ("Right", "focus-pane-right"), ("Above", "focus-pane-up"),

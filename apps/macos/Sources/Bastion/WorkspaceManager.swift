@@ -59,6 +59,7 @@ struct WorkspaceManagerView: View {
             TableColumn("Last Used") { ws in Text(ws.lastUsedText).foregroundStyle(.secondary) }
                 .width(min: 90, ideal: 120, max: 160)
         }
+        .dsTable()
         .contextMenu(forSelectionType: String.self) { ids in
             if let id = ids.first, let ws = workspaces.items.first(where: { $0.id == id }) {
                 Button("Open") { open(id) }

@@ -5,13 +5,15 @@ import SwiftUI
 // HEADER-A (owner, 2026-11-14, option A "Compact"): one title-bar row. Traffic lights; the
 // library switcher across the sidebar's width (its trailing edge on the sidebar's divider);
 // then the tab group button, the tabs and +; the inspector toggle at the trailing end.
-// Settings › Appearance › Header style switches back to Classic (`LibraryToolbar`,
-// `SessionToolbar`), which is kept unchanged.
+// MAC-NO-CLASSIC (2026-11-27): Compact is the only header, as on Native Windows (#1081). A saved
+// "classic" `appearance.header-style` is reset to the default at launch (`HeaderStyle.migrate`).
 
-/// The `appearance.header-style` setting (core `settings.rs`); anything but "classic" is Compact.
 enum HeaderStyle {
     static let settingKey = "appearance.header-style"
-    @MainActor static func isCompact(_ settings: SettingsModel) -> Bool { settings.value(settingKey) != "classic" }
+    /// Resets a saved "classic" to the core default.
+    @MainActor static func migrate(_ settings: SettingsModel) {
+        if settings.value(settingKey) == "classic" { _ = settings.set(settingKey, "compact") }
+    }
 }
 
 struct CompactToolbar: ToolbarContent {
@@ -89,7 +91,7 @@ struct LibrarySwitcher: View {
         }
         .buttonStyle(.borderless)
         .foregroundStyle(.primary)
-        .help("Switch library")
+        .help(model.activeDocumentId == nil ? (model.personalFileURL?.path ?? "Switch library") : (model.activeDocument?.info.path ?? "Switch library"))
         .accessibilityLabel("Library: \(model.activeName)")
         .accessibilityIdentifier("library-switcher")
         .background(DriverFrame(name: "library-switcher"))
@@ -130,6 +132,16 @@ extension LibrarySwitcher {
             let item = ClosureMenuItem(title: d.info.name) { [model] in model.select(d.id) }
             item.state = model.activeDocumentId == d.id ? .on : .off
             menu.addItem(item)
+        }
+        menu.addItem(.separator())
+        menu.addItem(ClosureMenuItem(title: "New Library File…") { DocumentGate.shared.showCreate() })
+        menu.addItem(ClosureMenuItem(title: "Open Library File…") { [model] in model.openDocument() })
+        if model.activeDocumentId == nil, model.personalFileURL != nil {
+            menu.addItem(.separator())
+            menu.addItem(ClosureMenuItem(title: "Show in Finder") { [model] in model.showPersonalInFinder() })
+            menu.addItem(ClosureMenuItem(title: "Rename…") { [model] in model.renameDocument(personal: true) })
+            menu.addItem(ClosureMenuItem(title: "Change Password…") { [model] in model.editMasterPassword() })
+            menu.addItem(ClosureMenuItem(title: "Back Up") { [model] in model.backUpPersonal() })
         }
         menu.addItem(.separator())
         menu.addItem(ClosureMenuItem(title: libraryShown ? "Hide Library" : "Show Library") { [router] in router.open("toggle-library") })

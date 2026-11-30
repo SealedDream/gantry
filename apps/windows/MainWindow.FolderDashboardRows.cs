@@ -30,6 +30,7 @@ public sealed partial class MainWindow
         // Set now: a refresh while this load runs finds it under way and asks for no second one (RefreshFolderDashboard).
         _dashLoadedRoots = roots;
         _dashConnected = connected;
+        _dashReconnecting = ReconnectingConnectionIds.ToHashSet();
 
         List<DashRow> sorted;
         string? error = null;
@@ -41,13 +42,15 @@ public sealed partial class MainWindow
         }
         if (load != _dashLoads || _windowClosed || _dash is null || _dashFolderId != folderId) return;
         DashPhase("rows-read");
-        if (error is not null) Announce("Could not list the folder: " + error);
+        if (error is not null) Announce("Could not list this folder.");
+        _dashError = error is not null;
 
         _dashLocked = _credentials is null; // never opened here: opening the page must not prompt for the vault
         _dashSorted = sorted;
         if (_dashSort != column || _dashDescending != descending) SortDashboardRows(); // a header was clicked meanwhile
-        _dashTitle.Text = folderItem?.Name ?? "Folder";
-        _dashPath.Text = TreeItem.FolderPath(roots, folderItem?.ParentId) ?? "Library";
+        _dashTitle.Text = folderItem?.Name ?? "Library";
+        Microsoft.UI.Xaml.Controls.ToolTipService.SetToolTip(_dashTitle, _dashTitle.Text); // the title trims with an ellipsis in a narrow workspace
+        _dashHistory.Visibility = _dashLogs.Visibility = folderItem is null ? Visibility.Collapsed : Visibility.Visible;
         _dashSubfoldersBox.IsChecked = deep;
         SyncDashLayout();
         ApplyDashFilter();
@@ -163,7 +166,9 @@ public sealed partial class MainWindow
         return sb.ToString();
     }
 
-    private string CellText(DashRow r, DashColumn column) => CellText(r, column, _dashConnected);
+    /// <summary>As the Mac: "Reconnecting" while a connected row's link is being re-established.</summary>
+    private string CellText(DashRow r, DashColumn column) =>
+        column == DashColumn.Status && _dashReconnecting.Contains(r.Id) ? "Reconnecting" : CellText(r, column, _dashConnected);
 
     private static string CellText(DashRow r, DashColumn column, IReadOnlySet<string> connected)
     {
@@ -176,14 +181,17 @@ public sealed partial class MainWindow
             DashColumn.Status => connected.Contains(d.Id) ? "Connected" : "",
             DashColumn.User => d.Username ?? "",
             DashColumn.Login => d.IsFolder ? "" : LoginText(d),
-            DashColumn.LastConnected => d.LastConnectedAt is { } t ? DateTimeOffset.FromUnixTimeSeconds(t).LocalDateTime.ToString("g") : "",
+            DashColumn.LastConnected => d.LastConnectedAt is { } t ? DashDate(DateTimeOffset.FromUnixTimeSeconds(t).LocalDateTime) : "",
             DashColumn.LastResult => d.LastResult ?? "",
-            DashColumn.Folder => d.FolderPath is { Count: > 0 } p ? string.Join(" / ", p) : "",
+            DashColumn.Folder => d.FolderPath is { Count: > 0 } p ? string.Join(" › ", p) : "",
             DashColumn.Tags => d.Tags is { Count: > 0 } tags ? string.Join(", ", tags) : "",
             DashColumn.Port => r.Item?.Connection?.Port?.ToString() ?? "",
             _ => "",
         };
     }
+
+    /// <summary>As the Mac's abbreviated date and short time: "Nov 27, 2026, 10:42".</summary>
+    private static string DashDate(DateTime t) => t.ToString("MMM d, yyyy") + ", " + t.ToString("t");
 
     /// <summary>Only whether a login is available and where it comes from; never a secret.</summary>
     private static string LoginText(OverviewRowDto d) => d.Login switch

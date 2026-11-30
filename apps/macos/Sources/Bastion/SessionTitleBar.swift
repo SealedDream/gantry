@@ -113,10 +113,12 @@ struct SessionTitleBar: View {
     @ViewBuilder private func content(_ text: String?, titled: Bool) -> some View {
         HStack(spacing: DS.Space.xs) {
             if let text {
-                Text(text).font(DS.Font.caption.monospaced()).lineLimit(1).fixedSize().textSelection(.enabled)
+                // U95: the UI font, as the rest of the chrome (was monospaced).
+                Text(text).font(DS.Font.caption).lineLimit(1).fixedSize().textSelection(.enabled)
             }
             Spacer(minLength: DS.Space.xs)
-            reconnectButton(titled: titled)
+            // U95: Reconnect once the session is down; the tab and tree menus offer it any time.
+            if state == .disconnected { reconnectButton(titled: titled) }
             if pinned {
                 Button(action: unpin) { barLabel("Unpin", "pin.slash", titled: false) }
                     .buttonStyle(.borderless)

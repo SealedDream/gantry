@@ -5,8 +5,9 @@
 //! 1. its default login (`Settings::credential_id`),
 //! 2. its other saved logins (`Settings::logins`),
 //! 3. the saved credential it names (`Settings::credential_name`),
-//! 4. the login it inherits when it sets no default: the nearest folder that sets a credential,
-//!    else the nearest folder that names one, else the type default,
+//! 4. the logins it inherits when it sets no default: the nearest folder that sets a credential
+//!    (its main login, then its backups in order), else the nearest folder that names one, else
+//!    the type default,
 //! 5. steps 1 to 3 of every other connection with the same identity, in tree order.
 //!
 //! Steps 1 to 4 are the connection's own and may be used without asking (`auto_use`). Step 5 is
@@ -255,22 +256,24 @@ pub(crate) fn confirm_all(s: &mut Settings) {
     s.credential_confirmed.clear();
 }
 
-/// Step 4: the login a connection without a default inherits, and whether it may be used
-/// without asking (`chosen`, for the folder or type default it comes from).
-fn inherited_login(doc: &Document, vault: &Vault, c: &Connection, above: Above) -> Option<(Uuid, LoginSource, bool)> {
+/// Step 4: the logins a connection without a default inherits, best first, and whether each may
+/// be used without asking (`chosen`, for the folder or type default it comes from). A folder
+/// holds its main login (`credential_id`) and ordered backups (`logins`); children try them in
+/// that order (owner 2026-11-27, like OpenSSH's IdentityFile order).
+fn inherited_logins(doc: &Document, vault: &Vault, c: &Connection, above: Above) -> Vec<(Uuid, LoginSource, bool)> {
     if c.settings.credential_id.is_some() {
-        return None;
+        return Vec::new();
     }
     let from = |f: &Folder| LoginSource::Inherited { folder: Some(f.id), name: f.name.clone() };
     if let Some((cred, f)) = above.credential {
-        return Some((cred, from(f), chosen(&f.defaults, cred)));
+        return std::iter::once(cred).chain(f.defaults.logins.iter().copied()).map(|id| (id, from(f), chosen(&f.defaults, id))).collect();
     }
     if let Some((name, f)) = above.credential_name {
-        return by_name(vault, name).map(|cred| (cred, from(f), chosen(&f.defaults, cred)));
+        return by_name(vault, name).map(|cred| (cred, from(f), chosen(&f.defaults, cred))).into_iter().collect();
     }
-    let t = doc.type_defaults.get(&c.protocol)?;
-    let cred = t.credential_id.or_else(|| t.credential_name.as_deref().and_then(|n| by_name(vault, n)))?;
-    Some((cred, LoginSource::Inherited { folder: None, name: format!("{} default", c.protocol.as_str()) }, chosen(t, cred)))
+    let Some(t) = doc.type_defaults.get(&c.protocol) else { return Vec::new() };
+    let Some(cred) = t.credential_id.or_else(|| t.credential_name.as_deref().and_then(|n| by_name(vault, n))) else { return Vec::new() };
+    vec![(cred, LoginSource::Inherited { folder: None, name: format!("{} default", c.protocol.as_str()) }, chosen(t, cred))]
 }
 
 /// The logins `connection` can use, best first (see the module rules).
@@ -300,7 +303,7 @@ pub fn login_candidates(doc: &Document, vault: &Vault, connection: Uuid, purpose
     for (cred, src) in own_logins(vault, me) {
         push(cred, src, chosen(&me.settings, cred));
     }
-    if let Some((cred, src, auto_use)) = inherited_login(doc, vault, me, above) {
+    for (cred, src, auto_use) in inherited_logins(doc, vault, me, above) {
         push(cred, src, auto_use);
     }
     let host = normalize_host(&me.host);
@@ -324,6 +327,11 @@ pub fn login_candidates(doc: &Document, vault: &Vault, connection: Uuid, purpose
             }
         }
     }
+    // A login the user chose (own, or inherited from a folder they set) goes before one that only
+    // arrived with a received library and is not confirmed yet: the user's folder key must sign in
+    // without the picker even when an imported connection still names another credential
+    // (owner 2026-11-27). Stable, so the module order holds within each group.
+    out.sort_by_key(|c| !c.auto_use);
     Ok(out)
 }
 
@@ -356,6 +364,7 @@ pub(crate) fn mark_settings(s: &mut Settings) {
     s.credential_confirmed.clear();
 }
 
+#[cfg(test)]
 fn connection_mut(f: &mut Folder, id: Uuid) -> Option<&mut Connection> {
     f.children.iter_mut().find_map(|n| match n {
         Node::Connection(c) if c.id == id => Some(c),
@@ -364,17 +373,34 @@ fn connection_mut(f: &mut Folder, id: Uuid) -> Option<&mut Connection> {
     })
 }
 
+fn settings_mut(f: &mut Folder, id: Uuid) -> Option<&mut Settings> {
+    if f.id == id {
+        return Some(&mut f.defaults);
+    }
+    f.children.iter_mut().find_map(|n| match n {
+        Node::Connection(c) if c.id == id => Some(&mut c.settings),
+        Node::Folder(sub) => settings_mut(sub, id),
+        _ => None,
+    })
+}
+
+/// The settings of a connection, or a folder's defaults (its logins are inherited by its children).
+fn with_node<T>(doc: &mut Document, id: Uuid, f: impl FnOnce(&mut Settings) -> T) -> Result<T> {
+    settings_mut(&mut doc.root, id).map(f).ok_or_else(|| CoreError::NotFound(id.to_string()))
+}
+
+#[cfg(test)]
 fn with_connection<T>(doc: &mut Document, id: Uuid, f: impl FnOnce(&mut Connection) -> T) -> Result<T> {
     connection_mut(&mut doc.root, id).map(f).ok_or_else(|| CoreError::NotFound(id.to_string()))
 }
 
-/// Add a saved credential to the connection's logins; it becomes the default when there is none.
+/// Add a saved credential to a connection's or a folder's logins; it becomes the default (a folder's
+/// main login) when there is none, else the last backup.
 pub fn add_login(doc: &mut Document, vault: &Vault, connection: Uuid, credential: Uuid) -> Result<()> {
     if !vault.is_assignable(credential) {
         return Err(CoreError::NotFound(format!("credential {credential}")));
     }
-    with_connection(doc, connection, |c| {
-        let s = &mut c.settings;
+    with_node(doc, connection, |s| {
         let already = s.credential_id == Some(credential) || s.logins.contains(&credential);
         if !already && s.credential_id.is_none() {
             s.credential_id = Some(credential);
@@ -389,8 +415,7 @@ pub fn add_login(doc: &mut Document, vault: &Vault, connection: Uuid, credential
 /// Remove a login from the connection (the credential stays in the vault). When it was the
 /// default, the first other login becomes the default. Returns whether it was there.
 pub fn remove_login(doc: &mut Document, connection: Uuid, credential: Uuid) -> Result<bool> {
-    with_connection(doc, connection, |c| {
-        let s = &mut c.settings;
+    with_node(doc, connection, |s| {
         let before = s.logins.len();
         s.logins.retain(|l| *l != credential);
         if s.credential_id == Some(credential) {
@@ -406,8 +431,7 @@ pub fn set_default_login(doc: &mut Document, vault: &Vault, connection: Uuid, cr
     if !vault.is_assignable(credential) {
         return Err(CoreError::NotFound(format!("credential {credential}")));
     }
-    with_connection(doc, connection, |c| {
-        let s = &mut c.settings;
+    with_node(doc, connection, |s| {
         confirm(s, credential);
         if s.credential_id == Some(credential) {
             return;
@@ -422,6 +446,57 @@ pub fn set_default_login(doc: &mut Document, vault: &Vault, connection: Uuid, cr
             (None, None) => {}
         }
     })
+}
+
+/// Whether a saved login from the vault applies to `connection` (its own, one inherited from a folder, or
+/// the type default), read from the library alone, without opening the vault. Logins only offered for
+/// the same host do not count. An imported host with key files and none of these signs in with the
+/// files without asking for the vault (owner 2026-11-28); with one, the vault is asked first.
+pub fn has_vault_login(doc: &Document, connection: Uuid) -> Result<bool> {
+    let mut found = None;
+    visit(&doc.root, None, &mut |c, above| {
+        found = (c.id == connection).then_some((c, above));
+        found.is_some()
+    });
+    let (me, above) = found.ok_or_else(|| CoreError::NotFound(connection.to_string()))?;
+    let s = &me.settings;
+    // An inline secret (kept in the vault, marked on the connection) is the connection's own login too.
+    let inline = me.metadata.contains_key(crate::model::INLINE_CREDENTIAL_KEY);
+    let own = inline || s.credential_id.is_some() || !s.logins.is_empty() || s.credential_name.is_some();
+    let typed = doc.type_defaults.get(&me.protocol).is_some_and(|t| t.credential_id.is_some() || t.credential_name.is_some());
+    Ok(own || above.credential.is_some() || above.credential_name.is_some() || typed)
+}
+
+/// A connection's or a folder's own logins in order: its default (a folder's main login), then
+/// the others. Not the inherited or same-host ones (see `login_candidates`).
+pub fn node_logins(doc: &Document, node: Uuid) -> Result<Vec<Uuid>> {
+    fn find(f: &Folder, id: Uuid) -> Option<&Settings> {
+        if f.id == id {
+            return Some(&f.defaults);
+        }
+        f.children.iter().find_map(|n| match n {
+            Node::Connection(c) if c.id == id => Some(&c.settings),
+            Node::Folder(sub) => find(sub, id),
+            _ => None,
+        })
+    }
+    let s = find(&doc.root, node).ok_or_else(|| CoreError::NotFound(node.to_string()))?;
+    Ok(s.credential_id.iter().chain(&s.logins).copied().collect())
+}
+
+/// Put a connection's or a folder's logins in `order` (the first becomes the default, the rest are
+/// tried after it in this order). `order` must hold exactly the logins the node has.
+pub fn reorder_logins(doc: &mut Document, node: Uuid, order: &[Uuid]) -> Result<()> {
+    with_node(doc, node, |s| {
+        let have: BTreeSet<Uuid> = s.credential_id.iter().chain(&s.logins).copied().collect();
+        let want: BTreeSet<Uuid> = order.iter().copied().collect();
+        if have != want || want.len() != order.len() {
+            return Err(CoreError::Invalid("the new order must list each login of this item once".into()));
+        }
+        s.credential_id = order.first().copied();
+        s.logins = order.iter().skip(1).copied().collect();
+        Ok(())
+    })?
 }
 
 #[cfg(test)]

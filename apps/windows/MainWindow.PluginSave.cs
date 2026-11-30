@@ -81,6 +81,16 @@ public sealed partial class MainWindow
         var grid = new Grid { ColumnSpacing = Ui.Double("Space8"), RowSpacing = Ui.Double("Space4") };
         foreach (var w in new[] { GridLength.Auto, new GridLength(1, GridUnitType.Star), GridLength.Auto, new GridLength(1, GridUnitType.Star), GridLength.Auto })
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = w });
+        // Design audit U91: one header row names the columns; the rows below are a small table, not loose lines.
+        grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        string[] heads = ["Save", "Name", "Type", "Address"];
+        for (var c = 0; c < heads.Length; c++)
+        {
+            var h = Ui.Text(heads[c], "CaptionTextStyle");
+            h.Foreground = Ui.Brush(RootGrid, "TextFillColorSecondaryBrush");
+            Grid.SetColumn(h, c);
+            grid.Children.Add(h);
+        }
         var rows = new List<SaveRow>();
         for (var i = 0; i < r.Items.Count; i++)
         {
@@ -91,7 +101,7 @@ public sealed partial class MainWindow
                 Include = new CheckBox { IsChecked = true, MinWidth = 0 },
                 Name = new TextBox { Text = p.Label, MinWidth = 120 },
                 Protocol = new ComboBox { ItemsSource = new[] { "SSH", "RDP", "VNC" }, SelectedIndex = Math.Max(0, Array.IndexOf(SaveProtocols, p.Protocol)), MinWidth = 90 },
-                Host = new TextBox { Text = p.Host ?? "", PlaceholderText = "Host or IP", MinWidth = 140, FontFamily = new Microsoft.UI.Xaml.Media.FontFamily("Consolas") },
+                Host = new TextBox { Text = p.Host ?? "", PlaceholderText = "Host or IP", MinWidth = 140 },
                 Mark = Ui.Text(p.Reported ? "Reported" : p.Host is null ? "No address" : "", "CaptionTextStyle"),
             };
             AutomationProperties.SetName(row.Include, $"Include {p.Label}");
@@ -108,7 +118,7 @@ public sealed partial class MainWindow
             FrameworkElement[] cells = [row.Include, row.Name, row.Protocol, row.Host, row.Mark];
             for (var c = 0; c < cells.Length; c++)
             {
-                Grid.SetRow(cells[c], i);
+                Grid.SetRow(cells[c], i + 1);
                 Grid.SetColumn(cells[c], c);
                 grid.Children.Add(cells[c]);
             }

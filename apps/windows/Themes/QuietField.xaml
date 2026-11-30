@@ -1,0 +1,24 @@
+<!--
+  Quiet text field (WIN-MAIN-POLISH, as the Mac's search fields): lightweight styling for a TextBox. At rest and on hover a
+  soft fill (QuietFillBrush) with no visible border; focus keeps the stock Windows look (solid field, accent underline).
+  Merged into the resources of the sidebar search host (MainWindow.xaml) and of filter boxes (Ui.QuietField).
+  High contrast: no entry, so the stock system brushes apply.
+-->
+<ResourceDictionary
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <ResourceDictionary.ThemeDictionaries>
+        <ResourceDictionary x:Key="Light">
+            <StaticResource x:Key="TextControlBackground" ResourceKey="QuietFillBrush" />
+            <StaticResource x:Key="TextControlBackgroundPointerOver" ResourceKey="QuietFillHoverBrush" />
+            <StaticResource x:Key="TextControlBorderBrush" ResourceKey="SubtleFillColorTransparentBrush" />
+            <StaticResource x:Key="TextControlBorderBrushPointerOver" ResourceKey="SubtleFillColorTransparentBrush" />
+        </ResourceDictionary>
+        <ResourceDictionary x:Key="Dark">
+            <StaticResource x:Key="TextControlBackground" ResourceKey="QuietFillBrush" />
+            <StaticResource x:Key="TextControlBackgroundPointerOver" ResourceKey="QuietFillHoverBrush" />
+            <StaticResource x:Key="TextControlBorderBrush" ResourceKey="SubtleFillColorTransparentBrush" />
+            <StaticResource x:Key="TextControlBorderBrushPointerOver" ResourceKey="SubtleFillColorTransparentBrush" />
+        </ResourceDictionary>
+    </ResourceDictionary.ThemeDictionaries>
+</ResourceDictionary>

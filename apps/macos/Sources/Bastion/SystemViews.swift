@@ -21,6 +21,8 @@ struct SystemViewTab: View {
             default: EventsList(system: system, active: isActive, polling: polling, openTerminal: openTerminal)
             }
         }
+        // U111: no alternating stripes, which painted empty bars below the last row.
+        .dsTable()
         .background(.background)
         .background(WindowOcclusion(isVisible: $windowVisible))
         .onChange(of: polling, initial: true) { SystemViewProbe.polling(system, polling) }
@@ -104,18 +106,19 @@ private struct SystemHeader<Filters: View>: View {
 
     var body: some View {
         HStack(spacing: DS.Space.s) {
-            Text(title).font(DS.Font.headline)
-            Text(system.os() == "windows" ? "Windows" : "Linux").foregroundStyle(.secondary)
-            Text("\(count)").foregroundStyle(.secondary).monospacedDigit().accessibilityIdentifier("sysview-count")
-            filters
-            Spacer()
+            // Labels never wrap: when the row is short of width, the Filter field and the status text give way first.
+            Text(title).font(DS.Font.headline).lineLimit(1).fixedSize().layoutPriority(3)
+            Text(system.os() == "windows" ? "Windows" : "Linux").foregroundStyle(.secondary).lineLimit(1).fixedSize().layoutPriority(2)
+            Text("\(count)").foregroundStyle(.secondary).monospacedDigit().lineLimit(1).fixedSize().layoutPriority(2).accessibilityIdentifier("sysview-count")
+            filters.fixedSize().layoutPriority(2)
+            Spacer(minLength: DS.Space.s)
             if let error {
                 Text(error).foregroundStyle(.red).lineLimit(1).truncationMode(.tail).help(error).accessibilityIdentifier("sysview-error")
             } else if let status {
-                Text(status).foregroundStyle(.secondary).monospacedDigit()
+                Text(status).foregroundStyle(.secondary).monospacedDigit().lineLimit(1).truncationMode(.tail)
             }
-            TextField("Filter", text: $search).textFieldStyle(.roundedBorder).frame(width: 160)
-            Toggle("Pause", isOn: $paused).toggleStyle(.button).help("Stop refreshing")
+            TextField("Filter", text: $search).textFieldStyle(.roundedBorder).frame(minWidth: 90, idealWidth: 160, maxWidth: 160)
+            Toggle("Pause", isOn: $paused).toggleStyle(.button).fixedSize().help("Stop refreshing")
             Button("Refresh", systemImage: "arrow.clockwise", action: refresh).keyboardShortcut(active ? KeyboardShortcut("r", modifiers: .command) : nil).quietIcon("Refresh now (⌘R)")
             Button("Open in Terminal", systemImage: "terminal", action: openTerminal).keyboardShortcut(active ? KeyboardShortcut("t", modifiers: [.command, .option]) : nil).quietIcon("An SSH terminal on this host (⌥⌘T)")
         }
@@ -170,18 +173,36 @@ private struct ServicesTable: View {
     @State private var sort = [KeyPathComparator(\SysServiceView.name)]
 
     private var shown: [SysServiceView] {
-        rows.filter { matches(search, $0.name, $0.description, $0.state, $0.sub) }.sorted(using: sort)
+        rows.filter { matches(search, $0.name, $0.description, $0.load, $0.state, $0.sub) }.sorted(using: sort)
+    }
+
+    private func state(_ r: SysServiceView) -> some View {
+        HStack(spacing: DS.Space.xs) {
+            Circle().fill(statusColour(r.state)).frame(width: 7, height: 7).accessibilityHidden(true)
+            Text(r.state).lineLimit(1)
+        }
     }
 
     var body: some View {
         VStack(spacing: 0) {
             SystemHeader(title: "Services", system: system, active: active, count: shown.count, status: updated.map { "Updated \($0)" }, error: error,
                          paused: $paused, search: $search, refresh: { Task { await load() } }, openTerminal: openTerminal) {}
-            Table(shown, sortOrder: $sort) {
-                TableColumn("Name", value: \.name) { Text($0.name).textSelection(.enabled) }
-                TableColumn("Description", value: \.description)
-                TableColumn("State", value: \.state) { r in Text(r.state).foregroundStyle(r.state == "failed" ? .red : .primary) }.width(90)
-                TableColumn(system.os() == "windows" ? "Start type" : "Sub-state", value: \.detail).width(100)
+            if system.os() == "windows" {
+                Table(shown, sortOrder: $sort) {
+                    TableColumn("Name", value: \.name) { Text($0.name).lineLimit(1).textSelection(.enabled) }.width(min: 120, ideal: 220)
+                    TableColumn("Display name", value: \.description) { Text($0.description).lineLimit(1).help($0.description) }
+                    TableColumn("Status", value: \.state) { state($0) }.width(min: 80, ideal: 110)
+                    TableColumn("Start type", value: \.startType) { Text($0.startType).lineLimit(1) }.width(min: 70, ideal: 110)
+                }
+            } else {
+                // U93: systemd's own columns (systemctl list-units: UNIT LOAD ACTIVE SUB DESCRIPTION), as Windows.
+                Table(shown, sortOrder: $sort) {
+                    TableColumn("Unit", value: \.name) { Text($0.name).lineLimit(1).textSelection(.enabled) }.width(min: 120, ideal: 240)
+                    TableColumn("Description", value: \.description) { Text($0.description).lineLimit(1).help($0.description) }
+                    TableColumn("Load", value: \.load) { Text($0.load).lineLimit(1) }.width(min: 60, ideal: 80)
+                    TableColumn("Active", value: \.state) { state($0) }.width(min: 80, ideal: 100)
+                    TableColumn("Sub", value: \.sub) { Text($0.sub).lineLimit(1) }.width(min: 60, ideal: 90)
+                }
             }
         }
         .modifier(Poller(polling: polling, paused: paused, interval: Poll.services) { await load() })
@@ -200,8 +221,6 @@ private struct ServicesTable: View {
 
 extension SysServiceView: Identifiable {
     public var id: String { name }
-    /// Sub-state on Linux, start type on Windows.
-    var detail: String { sub.isEmpty ? startType : sub }
 }
 
 extension SysProcessView: Identifiable {
@@ -220,7 +239,7 @@ private struct ProcessesTable: View {
     @State private var updated: String?
     @State private var paused = false
     @State private var search = ""
-    @State private var sort = [KeyPathComparator(\SysProcessView.memBytes, order: .reverse)]
+    @State private var sort = [KeyPathComparator(\SysProcessView.cpuSort, order: .reverse)]
 
     private var shown: [SysProcessView] {
         rows.filter { matches(search, $0.name, $0.user, String($0.pid)) }.sorted(using: sort)
@@ -230,14 +249,32 @@ private struct ProcessesTable: View {
         VStack(spacing: 0) {
             SystemHeader(title: "Processes", system: system, active: active, count: shown.count, status: updated.map { "Updated \($0)" }, error: error,
                          paused: $paused, search: $search, refresh: { Task { await load() } }, openTerminal: openTerminal) {}
+            if system.os() == "windows" {
             Table(shown, sortOrder: $sort) {
-                TableColumn("PID", value: \.pid) { Text(String($0.pid)).monospacedDigit() }.width(70)
-                TableColumn("Name", value: \.name) { Text($0.name).textSelection(.enabled) }
-                TableColumn("User", value: \.user).width(120)
-                TableColumn(system.os() == "windows" ? "CPU s" : "CPU %", value: \.cpuSort) { p in
-                    Text(p.cpuPercent.map { String(format: "%.1f", $0) } ?? p.cpuSeconds.map { String(format: "%.1f", $0) } ?? "–").monospacedDigit()
-                }.width(70)
-                TableColumn("Memory", value: \.memBytes) { Text(ByteCountFormatter.string(fromByteCount: Int64($0.memBytes), countStyle: .memory)).monospacedDigit() }.width(90)
+                TableColumn("Name", value: \.name) { Text($0.name).lineLimit(1).textSelection(.enabled) }
+                TableColumn("PID", value: \.pid) { Text(String($0.pid)).font(DS.Font.style(.body, design: .monospaced)).frame(maxWidth: .infinity, alignment: .trailing) }.width(min: 50, ideal: 70)
+                TableColumn(system.os() == "windows" ? "CPU time" : "CPU", value: \.cpuSort) { p in
+                    Text(p.cpuPercent.map { String(format: "%.1f %%", $0) } ?? p.cpuSeconds.map { String(format: "%.0f s", $0) } ?? "–")
+                        .monospacedDigit().frame(maxWidth: .infinity, alignment: .trailing)
+                }.width(min: 60, ideal: 80)
+                TableColumn("Memory", value: \.memBytes) {
+                    Text(ByteCountFormatter.string(fromByteCount: Int64($0.memBytes), countStyle: .memory)).monospacedDigit().frame(maxWidth: .infinity, alignment: .trailing)
+                }.width(min: 60, ideal: 90)
+                TableColumn("User", value: \.user) { Text($0.user).lineLimit(1) }.width(min: 80, ideal: 160)
+            }
+            } else {
+                // U94: ps's own order (PID USER %CPU RSS COMMAND), as Windows.
+                Table(shown, sortOrder: $sort) {
+                    TableColumn("PID", value: \.pid) { Text(String($0.pid)).monospacedDigit().frame(maxWidth: .infinity, alignment: .trailing) }.width(min: 50, ideal: 70)
+                    TableColumn("User", value: \.user) { Text($0.user).lineLimit(1) }.width(min: 70, ideal: 120)
+                    TableColumn("CPU", value: \.cpuSort) { p in
+                        Text(p.cpuPercent.map { String(format: "%.1f %%", $0) } ?? "–").monospacedDigit().frame(maxWidth: .infinity, alignment: .trailing)
+                    }.width(min: 60, ideal: 80)
+                    TableColumn("Mem", value: \.memBytes) {
+                        Text(ByteCountFormatter.string(fromByteCount: Int64($0.memBytes), countStyle: .memory)).monospacedDigit().frame(maxWidth: .infinity, alignment: .trailing)
+                    }.width(min: 60, ideal: 90)
+                    TableColumn("Command", value: \.name) { Text($0.name).lineLimit(1).textSelection(.enabled).help($0.name) }
+                }
             }
         }
         .modifier(Poller(polling: polling, paused: paused, interval: Poll.processes) { await load() })
@@ -257,6 +294,43 @@ private struct ProcessesTable: View {
 private struct EventRowItem: Identifiable {
     let id: Int
     let event: SysEventView
+    var time: String { event.time }
+    var level: String { event.level }
+    var levelRank: Int { levelKind(event.level).rawValue }
+    var source: String { event.source }
+    var eventId: Int { Int(event.eventId) ?? -1 }
+    var message: String { event.message }
+}
+
+/// Windows LevelDisplayName or a journald priority, folded to error, warning or info.
+private enum LevelKind: Int { case error, warning, info }
+private func levelKind(_ l: String) -> LevelKind {
+    switch l.lowercased() {
+    case "emerg", "alert", "crit", "critical", "err", "error": .error
+    case "warning", "warn": .warning
+    default: .info
+    }
+}
+
+private func statusColour(_ state: String) -> Color {
+    switch state.lowercased() {
+    case "running", "active": .green
+    case "failed": .red
+    case "stopped", "inactive", "dead", "exited": .secondary
+    default: .orange
+    }
+}
+
+/// ISO UTC from the core in local time to the second.
+private func eventTime(_ iso: String) -> String {
+    if let d = try? Date(iso, strategy: .iso8601.year().month().day().time(includingFractionalSeconds: true)) {
+        return d.formatted(.dateTime.year().month(.twoDigits).day(.twoDigits).hour(.twoDigits(amPM: .omitted)).minute(.twoDigits).second(.twoDigits))
+    }
+    return String(iso.replacingOccurrences(of: "T", with: " ").prefix(19))
+}
+
+private func oneLine(_ s: String) -> String {
+    s.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }.joined(separator: " ")
 }
 
 private let linuxPriorities = ["emerg", "alert", "crit", "err", "warning", "notice", "info", "debug"]
@@ -280,6 +354,7 @@ private struct EventsList: View {
     @State private var level = 0
     @State private var follow = true
     @State private var selected: Set<Int> = []
+    @State private var sort = [KeyPathComparator(\EventRowItem.id)]
     @State private var snippetStatus: (message: String, isError: Bool)?
     private let limit = Int(sysViewLimits().maxEventsKept)
 
@@ -292,7 +367,7 @@ private struct EventsList: View {
     }
 
     private var shown: [EventRowItem] {
-        events.filter { matches(search, $0.event.message, $0.event.source, $0.event.level) }
+        events.filter { matches(search, $0.event.message, $0.event.source, $0.event.level, $0.event.eventId) }.sorted(using: sort)
     }
 
     var body: some View {
@@ -314,7 +389,7 @@ private struct EventsList: View {
                         ForEach(linuxPriorities.indices, id: \.self) { Text("\(linuxPriorities[$0]) and worse").tag($0) }
                     }.frame(width: 190)
                 }
-                Toggle("Follow", isOn: $follow).toggleStyle(.checkbox).help("Keep the newest event in view")
+                Toggle("Follow", isOn: $follow).toggleStyle(.checkbox).fixedSize().help("Keep the newest event in view")
                 Button("Save Snippet…", systemImage: "square.and.arrow.down") { saveSnippet(selectedOrVisible) }
                     .disabled(shown.isEmpty)
                     .quietIcon("Save the selected events, or all shown events, to a text file")
@@ -325,16 +400,20 @@ private struct EventsList: View {
                     .accessibilityIdentifier("log-snippet-status")
             }
             ScrollViewReader { proxy in
-                List(shown, selection: $selected) { item in
-                    HStack(alignment: .firstTextBaseline, spacing: DS.Space.s) {
-                        Text(item.event.time.replacingOccurrences(of: "T", with: " ").prefix(23)).foregroundStyle(.secondary).monospacedDigit()
-                        Text(item.event.level).foregroundStyle(levelColour(item.event.level)).frame(width: 80, alignment: .leading)
-                        Text(item.event.source).foregroundStyle(.secondary).lineLimit(1).frame(width: 160, alignment: .leading)
-                        Text(item.event.message).textSelection(.enabled).lineLimit(4)
-                    }
-                    .font(DS.Font.style(.callout, design: .monospaced))
-                    .id(item.id)
+                Table(shown, selection: $selected, sortOrder: $sort) {
+                    TableColumn("Time", value: \.id) { Text(eventTime($0.time)).monospacedDigit().foregroundStyle(.secondary) }.width(min: 110, ideal: 150)
+                    TableColumn("Level", value: \.levelRank) { e in
+                        HStack(spacing: DS.Space.xs) {
+                            Image(systemName: levelGlyph(e.level)).foregroundStyle(levelColour(e.level)).accessibilityHidden(true)
+                            Text(e.level).lineLimit(1)
+                        }
+                    }.width(min: 70, ideal: 110)
+                    TableColumn("Source", value: \.source) { Text($0.source).lineLimit(1).help($0.source) }.width(min: 80, ideal: 180)
+                    TableColumn("Event ID", value: \.eventId) { Text($0.event.eventId).font(DS.Font.style(.body, design: .monospaced)) }.width(min: 50, ideal: 70)
+                        .defaultVisibility(isWindows ? .visible : .hidden)
+                    TableColumn("Message", value: \.message) { Text(oneLine($0.message)).lineLimit(1) }
                 }
+                .accessibilityIdentifier("sysview-events")
                 .contextMenu(forSelectionType: Int.self) { ids in
                     Button(ids.count > 1 ? "Copy \(ids.count) Lines" : "Copy Line") { LogSnippet.copy(lines(ids)) }
                         .disabled(ids.isEmpty)
@@ -347,6 +426,7 @@ private struct EventsList: View {
                     if follow, let last = shown.last { proxy.scrollTo(last.id, anchor: .bottom) }
                 }
             }
+            EventDetail(event: selected.count == 1 ? shown.first { selected.contains($0.id) }?.event : nil)
         }
         // A new filter starts the tail again from the newest events (the core resets its cursor).
         .onChange(of: log) { restart() }
@@ -373,11 +453,11 @@ private struct EventsList: View {
     }
 
     private func levelColour(_ l: String) -> Color {
-        switch l.lowercased() {
-        case "emerg", "alert", "crit", "critical", "err", "error": .red
-        case "warning": .orange
-        default: .secondary
-        }
+        switch levelKind(l) { case .error: .red; case .warning: .orange; case .info: .secondary }
+    }
+
+    private func levelGlyph(_ l: String) -> String {
+        switch levelKind(l) { case .error: "xmark.octagon.fill"; case .warning: "exclamationmark.triangle.fill"; case .info: "info.circle" }
     }
 
     private func restart() {
@@ -402,3 +482,29 @@ private struct EventsList: View {
 }
 
 private let sysWindowsLogs = ["System", "Application", "Security", "Setup"]
+
+/// The selected event's full message under the table, selectable; a hint until one row is chosen.
+private struct EventDetail: View {
+    let event: SysEventView?
+
+    var body: some View {
+        Divider()
+        VStack(alignment: .leading, spacing: DS.Space.xs) {
+            if let event {
+                Text([event.level, event.source, event.eventId.isEmpty ? nil : "ID \(event.eventId)", eventTime(event.time)].compactMap { $0 }.joined(separator: " · "))
+                    .font(DS.Font.caption).foregroundStyle(.secondary)
+                ScrollView {
+                    Text(event.message.trimmingCharacters(in: .whitespacesAndNewlines)).textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(maxHeight: 160)
+            } else {
+                Text("Select an event to see its message.").foregroundStyle(.tertiary)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, DS.Space.m)
+        .padding(.vertical, DS.Space.s)
+        .accessibilityIdentifier("sysview-event-detail")
+    }
+}

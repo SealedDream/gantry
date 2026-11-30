@@ -46,7 +46,9 @@ public sealed partial class MainWindow
         _gate.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(StartLeftWidth) });
         _gate.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star), MinWidth = 340 });
 
-        var left = new Grid { Padding = new Thickness(Ui.Double("Space8"), Ui.Double("Space24"), Ui.Double("Space8"), Ui.Double("Space8")) };
+        // Both halves start at the window's top edge (the gate spans the title-bar row) and pad down past it.
+        var top = Ui.Double("Space24") + TitleBarRowHeight;
+        var left = new Grid { Padding = new Thickness(Ui.Double("Space8"), top, Ui.Double("Space8"), Ui.Double("Space8")) };
         left.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         left.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         left.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
@@ -67,7 +69,7 @@ public sealed partial class MainWindow
             Background = mica ? _transparent : Ui.Brush(RootGrid, "ShellBackgroundBrush"),
             BorderBrush = Ui.Brush(RootGrid, "DividerStrokeColorDefaultBrush"),
             BorderThickness = new Thickness(1, 0, 0, 0),
-            Padding = new Thickness(Ui.Double("Space32"), Ui.Double("Space24"), Ui.Double("Space32"), Ui.Double("Space24")),
+            Padding = new Thickness(Ui.Double("Space32"), top, Ui.Double("Space32"), Ui.Double("Space24")),
         };
         // The pane, its pinned actions and the footer are one group, centred vertically; when the window is too short
         // the star row (the pane's scroller) gives way first, so the actions and footer stay on screen.
@@ -96,6 +98,9 @@ public sealed partial class MainWindow
     }
 
     private readonly Dictionary<UIElement, Visibility> _hiddenByGate = new();
+
+    /// <summary>The title bar row's height (row 0 of RootGrid); the system caption height until the bar is built.</summary>
+    private double TitleBarRowHeight => RootGrid.RowDefinitions.Count > 0 && RootGrid.RowDefinitions[0].ActualHeight > 0 ? RootGrid.RowDefinitions[0].ActualHeight : 32;
 
     /// <summary>The library is collapsed while the start window is up, not just covered: nothing of it renders, takes a
     /// click or reaches UI Automation (no connection names before unlock), and the left half shows plain Mica.</summary>
@@ -304,6 +309,9 @@ public sealed partial class MainWindow
         if (detail is { Length: > 0 })
         {
             var d = Ui.Text(detail, "BodySecondaryTextStyle");
+            // Two lines, then an ellipsis (the Mac's StartTitle).
+            d.TextWrapping = TextWrapping.Wrap;
+            d.MaxLines = 2;
             d.TextTrimming = TextTrimming.CharacterEllipsis;
             s.Children.Add(d);
         }

@@ -11,6 +11,7 @@
     <FontFamily x:Key="SymbolFontFamily">Segoe Fluent Icons, Segoe MDL2 Assets, ms-appx:///Fonts/JetBrainsMonoNerdFontMono-Regular.ttf#JetBrainsMono Nerd Font Mono</FontFamily>
     <x:String x:Key="GlyphAdd">&#xE710;</x:String>
     <x:String x:Key="GlyphDelete">&#xE74D;</x:String>
+    <x:String x:Key="GlyphRemove">&#xE738;</x:String>
     <x:String x:Key="GlyphSearch">&#xE721;</x:String>
     <x:String x:Key="GlyphMore">&#xE712;</x:String>
     <x:String x:Key="GlyphAppMenu">&#xE700;</x:String>
@@ -23,6 +24,7 @@
     <x:String x:Key="GlyphDocument">&#xE8A5;</x:String>
     <x:String x:Key="GlyphUp">&#xE74A;</x:String>
     <x:String x:Key="GlyphRefresh">&#xE72C;</x:String>
+    <x:String x:Key="GlyphRestart">&#xE777;</x:String>
     <x:String x:Key="GlyphPin">&#xE718;</x:String>
     <x:String x:Key="GlyphUnpin">&#xE77A;</x:String>
     <x:String x:Key="GlyphDownload">&#xE896;</x:String>
@@ -33,6 +35,8 @@
     <x:String x:Key="GlyphList">&#xEA37;</x:String>
     <x:String x:Key="GlyphTabOverview">&#xE7C4;</x:String>
     <x:String x:Key="GlyphHome">&#xE80F;</x:String>
+    <!-- The library pop-up (Contact, as the Mac's person.crop.circle). -->
+    <x:String x:Key="GlyphLibrary">&#xE77B;</x:String>
     <x:String x:Key="GlyphSidebar">&#xE8A0;</x:String>
     <x:String x:Key="GlyphClose">&#xE711;</x:String>
     <x:String x:Key="GlyphCopy">&#xE8C8;</x:String>
@@ -45,6 +49,9 @@
     <x:String x:Key="GlyphForward">&#xE72A;</x:String>
     <x:String x:Key="GlyphUnlock">&#xE785;</x:String>
     <x:String x:Key="GlyphImport">&#xE8B5;</x:String>
+    <!-- The Mac's "sparkles" (Add Examples, PARITY-B12 row 77): Material Design "creation" from the bundled Nerd Font
+         (SymbolFontFamily falls back to it, as for the protocol icons in FluentIcons.cs). -->
+    <x:String x:Key="GlyphSparkle">&#xF0674;</x:String>
     <x:String x:Key="GlyphEdit">&#xE70F;</x:String>
     <x:String x:Key="GlyphOpenFile">&#xE8E5;</x:String>
     <x:String x:Key="GlyphInfo">&#xE946;</x:String>
@@ -53,4 +60,13 @@
     <x:String x:Key="GlyphKeyboard">&#xE765;</x:String>
     <x:String x:Key="GlyphConnect">&#xE8A7;</x:String>
     <x:String x:Key="GlyphWorkspace">&#xE8A9;</x:String>
+    <x:String x:Key="GlyphPlay">&#xE768;</x:String>
+    <x:String x:Key="GlyphStop">&#xE71A;</x:String>
+    <x:String x:Key="GlyphHistory">&#xE81C;</x:String>
+    <x:String x:Key="GlyphDisconnect">&#xE8CD;</x:String>
+    <!-- Connection page (WIN-PARITY-B56, Mac arrow.left.arrow.right / wrench.and.screwdriver): Switch E8AB, Repair E90F. -->
+    <x:String x:Key="GlyphSwap">&#xE8AB;</x:String>
+    <x:String x:Key="GlyphTools">&#xE90F;</x:String>
+    <!-- Mac slider.horizontal.3 (Properties on the folder dashboard): Equalizer E9E9. -->
+    <x:String x:Key="GlyphSliders">&#xE9E9;</x:String>
 </ResourceDictionary>

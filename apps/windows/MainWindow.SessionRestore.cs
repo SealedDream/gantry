@@ -243,9 +243,11 @@ public sealed partial class MainWindow
     private static string? LocalShellKind(WorkspaceTab tab) => tab switch
     {
         { ConnectionId: not null } or { StartLocal: null } => null,
-        { DefaultTitle: "Local shell" } => "local",
+        { DefaultTitle: "Local shell" } => "local", // saved before WIN-MENU-IMPORT
         { DefaultTitle: "PowerShell" } => "powershell",
-        { DefaultTitle: "Command Prompt" } => "cmd",
+        { DefaultTitle: "Command Prompt" } => "cmd", // saved before WIN-PARITY-B56
+        { DefaultTitle: "cmd" } => "cmd",
+        { DefaultTitle: "PowerShell 7" } => "pwsh",
         { DefaultTitle: "WSL" } => "wsl",
         _ => "wsl:" + tab.DefaultTitle,
     };

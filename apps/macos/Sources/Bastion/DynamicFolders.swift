@@ -60,7 +60,7 @@ final class DynamicFoldersModel {
     @ObservationIgnored private let sessions: SessionsModel
     @ObservationIgnored private var results: [String: Result] = [:]
     @ObservationIgnored private var running: [String: DynamicFolderRun] = [:]
-    @ObservationIgnored private var poll: Timer?
+    @ObservationIgnored private let poller = MainPoller(interval: .seconds(DynamicFoldersModel.pollInterval))
     /// Opens Quick Connect with an address (set by the main window).
     @ObservationIgnored var quickConnect: ((String) -> Void)?
     /// Expands a folder in the tree (set by Commands).
@@ -183,14 +183,11 @@ final class DynamicFoldersModel {
     func cancel(_ folderId: String) { running[folderId]?.cancel() }
 
     private func startPolling() {
-        guard poll == nil else { return }
-        poll = Timer.scheduledTimer(withTimeInterval: Self.pollInterval, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.collect() }
-        }
+        poller.start { [weak self] in self?.collect() ?? false }
     }
 
-    /// Picks up finished runs; stops polling once none is left.
-    private func collect() {
+    /// Picks up finished runs; returns false (stops polling) once none is left.
+    private func collect() -> Bool {
         let library = model.library.map(ObjectIdentifier.init)
         for (folderId, run) in running where run.isFinished() {
             running[folderId] = nil
@@ -199,8 +196,8 @@ final class DynamicFoldersModel {
             lastOutcome[folderId] = "\(output.state) \(output.items.count) \(output.skipped.count)"
             expand?(folderId)
         }
-        if running.isEmpty { poll?.invalidate(); poll = nil }
         publish()
+        return !running.isEmpty
     }
 
     // MARK: Make permanent, revoke

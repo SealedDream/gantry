@@ -46,6 +46,9 @@ pub enum Overwrite {
 pub enum JobState {
     Queued,
     Running,
+    /// Cancel asked while the copy runs; the worker has not stopped yet. Ends as Cancelled when
+    /// the worker reports it stopped (or failed), or Done when its commit had already won.
+    Cancelling,
     Paused,
     Conflict,
     Done,
@@ -166,7 +169,7 @@ impl TransferQueue {
     }
 
     fn running(&self) -> usize {
-        self.jobs.iter().filter(|j| j.state == JobState::Running).count()
+        self.jobs.iter().filter(|j| matches!(j.state, JobState::Running | JobState::Cancelling)).count()
     }
 
     /// Start the oldest queued job if a slot is free. Returns a copy for the worker.
@@ -185,6 +188,15 @@ impl TransferQueue {
     /// renamed target already exists (used only for [`Overwrite::Rename`]).
     pub fn resolve(&mut self, id: u64, info: TargetInfo, taken: impl Fn(&str) -> bool) -> Result<Resolution> {
         let job = self.job_mut(id)?;
+        // Cancelled or paused while the worker probed: nothing is copied (ER-C04).
+        match job.state {
+            JobState::Cancelling => {
+                job.state = JobState::Cancelled;
+                return Ok(Resolution::Skip);
+            }
+            JobState::Paused => return Ok(Resolution::Skip),
+            _ => {}
+        }
         if !info.exists {
             return Ok(Resolution::Copy { target: job.target.clone(), replace: false });
         }
@@ -243,8 +255,13 @@ impl TransferQueue {
         Ok(())
     }
 
+    /// The worker's copy committed. Only a running (or cancelling: the commit won the race) job
+    /// becomes Done; any other state is kept, so a late report never undoes a cancel or pause.
     pub fn finish(&mut self, id: u64) -> Result<()> {
         let job = self.job_mut(id)?;
+        if !matches!(job.state, JobState::Running | JobState::Cancelling) {
+            return Ok(());
+        }
         job.state = JobState::Done;
         job.done = job.total.max(job.done);
         job.eta = Some(0);
@@ -252,10 +269,18 @@ impl TransferQueue {
         Ok(())
     }
 
+    /// The worker stopped without committing. A cancelling job becomes Cancelled (the target was
+    /// left as it was); a running one Failed; any other state is kept.
     pub fn fail(&mut self, id: u64, error: &str) -> Result<()> {
         let job = self.job_mut(id)?;
-        job.state = JobState::Failed;
-        job.error = Some(error.to_string());
+        match job.state {
+            JobState::Running => {
+                job.state = JobState::Failed;
+                job.error = Some(error.to_string());
+            }
+            JobState::Cancelling => job.state = JobState::Cancelled,
+            _ => return Ok(()),
+        }
         job.speed = 0.0;
         job.eta = None;
         Ok(())
@@ -303,9 +328,16 @@ impl TransferQueue {
         Ok(())
     }
 
+    /// Cancel a job. One that has not started ends at once; a running one becomes Cancelling
+    /// until its worker reports back with [`Self::finish`] or [`Self::fail`]. The host must also
+    /// tell the copy to stop (its cancel flag). Repeated cancels are harmless.
     pub fn cancel(&mut self, id: u64) -> Result<()> {
         let job = self.job_mut(id)?;
-        if !job.state.is_finished() {
+        if job.state == JobState::Running {
+            job.state = JobState::Cancelling;
+            job.speed = 0.0;
+            job.eta = None;
+        } else if !job.state.is_finished() && job.state != JobState::Cancelling {
             job.state = JobState::Cancelled;
             job.speed = 0.0;
             job.eta = None;
@@ -483,6 +515,72 @@ mod tests {
         q.clear_finished();
         assert_eq!(q.jobs().iter().map(|j| j.id).collect::<Vec<_>>(), vec![c], "failed jobs stay for retry");
         assert!(q.cancel(999).is_err());
+    }
+
+    #[test]
+    fn cancel_queued_is_immediate_and_repeated_cancel_is_harmless() {
+        let mut q = TransferQueue::new(1);
+        let id = q.add(Direction::Upload, "/l/a", "/r/a", 10, Overwrite::Replace).unwrap();
+        q.cancel(id).unwrap();
+        q.cancel(id).unwrap();
+        assert_eq!(q.get(id).unwrap().state, JobState::Cancelled);
+        assert!(q.start_next().is_none());
+    }
+
+    #[test]
+    fn cancel_running_waits_for_the_worker_and_ends_cancelled() {
+        let mut q = TransferQueue::new(1);
+        let a = q.add(Direction::Download, "/r/a", "/l/a", 100, Overwrite::Replace).unwrap();
+        let b = q.add(Direction::Download, "/r/b", "/l/b", 100, Overwrite::Replace).unwrap();
+        q.start_next().unwrap();
+        q.cancel(a).unwrap();
+        q.cancel(a).unwrap();
+        assert_eq!(q.get(a).unwrap().state, JobState::Cancelling);
+        assert!(q.start_next().is_none(), "the slot stays taken until the worker stops");
+        q.clear_finished();
+        assert!(q.get(a).is_some(), "Clear finished keeps a job whose worker is still live");
+        assert!(q.retry(a).is_err());
+        q.fail(a, "cancelled").unwrap();
+        let j = q.get(a).unwrap();
+        assert_eq!((j.state, j.error.clone()), (JobState::Cancelled, None));
+        q.finish(a).unwrap();
+        q.fail(a, "late").unwrap();
+        assert_eq!(q.get(a).unwrap().state, JobState::Cancelled, "a late report never undoes the cancel");
+        assert_eq!(q.start_next().unwrap().id, b, "the second queued job runs next");
+    }
+
+    #[test]
+    fn cancel_after_the_commit_won_reports_done() {
+        let mut q = TransferQueue::new(1);
+        let a = q.add(Direction::Upload, "/l/a", "/r/a", 100, Overwrite::Replace).unwrap();
+        q.start_next().unwrap();
+        q.cancel(a).unwrap();
+        q.finish(a).unwrap();
+        assert_eq!(q.get(a).unwrap().state, JobState::Done);
+        q.cancel(a).unwrap();
+        assert_eq!(q.get(a).unwrap().state, JobState::Done);
+    }
+
+    #[test]
+    fn late_finish_does_not_override_pause() {
+        let mut q = TransferQueue::new(1);
+        let a = q.add(Direction::Upload, "/l/a", "/r/a", 100, Overwrite::Replace).unwrap();
+        q.start_next().unwrap();
+        q.pause(a).unwrap();
+        q.finish(a).unwrap();
+        q.fail(a, "x").unwrap();
+        assert_eq!(q.get(a).unwrap().state, JobState::Paused);
+    }
+
+    #[test]
+    fn cancel_during_the_probe_copies_nothing() {
+        let mut q = TransferQueue::new(1);
+        let a = q.add(Direction::Upload, "/l/a", "/r/a", 1, Overwrite::Ask).unwrap();
+        q.start_next().unwrap();
+        q.cancel(a).unwrap();
+        let info = TargetInfo { exists: true, target_modified: None, source_modified: None };
+        assert_eq!(q.resolve(a, info, |_| false).unwrap(), Resolution::Skip);
+        assert_eq!(q.get(a).unwrap().state, JobState::Cancelled, "not Conflict or Skipped");
     }
 
     #[test]

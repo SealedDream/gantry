@@ -10,7 +10,7 @@ using Windows.UI.Core;
 namespace Bastion.Shell;
 
 /// <summary>
-/// A vertical splitter that sets the width of one grid column. Drag it with mouse, pen or touch, or focus it and use
+/// A splitter that sets the width of one grid column, or (with <see cref="Row"/>) the height of one grid row. Drag it with mouse, pen or touch, or focus it and use
 /// Left/Right (Shift for larger steps), Home/End for the limits and Enter (or a double-click) for the default width.
 /// WinUI 3 has no GridSplitter; this avoids a toolkit dependency. Its only feedback is a plain colour change on
 /// hover and while dragging: no animation (docs/TESTING.md, "WinUI CPU spin").
@@ -24,6 +24,25 @@ public sealed partial class PaneSplitter : ContentControl
 
     /// <summary>The column this splitter resizes.</summary>
     public ColumnDefinition? Column { get; set; }
+
+    /// <summary>The row this splitter resizes instead: a horizontal bar dragged up and down (Up/Down keys).</summary>
+    public RowDefinition? Row
+    {
+        get => _row;
+        set
+        {
+            _row = value;
+            _line.Width = double.NaN;
+            _line.Height = Ui.Double("SplitterLineWidth");
+            _line.HorizontalAlignment = HorizontalAlignment.Stretch;
+            _line.VerticalAlignment = VerticalAlignment.Center;
+            ProtectedCursor = InputSystemCursor.Create(InputSystemCursorShape.SizeNorthSouth);
+        }
+    }
+    private RowDefinition? _row;
+
+    private double Size => _row?.ActualHeight ?? Column?.ActualWidth ?? 0;
+    private bool HasTarget => _row is not null || Column is not null;
 
     /// <summary>True when the column lies to the right of the splitter, so dragging left widens it.</summary>
     public bool ColumnIsAfter { get; set; }
@@ -62,12 +81,12 @@ public sealed partial class PaneSplitter : ContentControl
 
     private void OnPressed(object sender, PointerRoutedEventArgs e)
     {
-        if (Column is null) return;
+        if (!HasTarget) return;
         var point = e.GetCurrentPoint(null);
         if (point.PointerDeviceType == Microsoft.UI.Input.PointerDeviceType.Mouse && !point.Properties.IsLeftButtonPressed) return;
         _dragging = CapturePointer(e.Pointer);
-        _startX = point.Position.X;
-        _startWidth = Column.ActualWidth;
+        _startX = _row is null ? point.Position.X : point.Position.Y;
+        _startWidth = Size;
         Focus(FocusState.Pointer);
         UpdateLine();
         e.Handled = true;
@@ -75,8 +94,9 @@ public sealed partial class PaneSplitter : ContentControl
 
     private void OnMoved(object sender, PointerRoutedEventArgs e)
     {
-        if (!_dragging || Column is null) return;
-        var dx = e.GetCurrentPoint(null).Position.X - _startX;
+        if (!_dragging || !HasTarget) return;
+        var p = e.GetCurrentPoint(null).Position;
+        var dx = (_row is null ? p.X : p.Y) - _startX;
         Apply(_startWidth + (ColumnIsAfter ? -dx : dx));
         e.Handled = true;
     }
@@ -92,12 +112,13 @@ public sealed partial class PaneSplitter : ContentControl
 
     private void OnKey(object sender, KeyRoutedEventArgs e)
     {
-        if (Column is null) return;
+        if (!HasTarget) return;
         var shift = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Shift).HasFlag(CoreVirtualKeyStates.Down);
         var step = shift ? LargeKeyStep : KeyStep;
-        var wider = ColumnIsAfter ? VirtualKey.Left : VirtualKey.Right;
-        var narrower = ColumnIsAfter ? VirtualKey.Right : VirtualKey.Left;
-        var width = Column.ActualWidth;
+        var (more, less) = _row is null ? (VirtualKey.Right, VirtualKey.Left) : (VirtualKey.Down, VirtualKey.Up);
+        var wider = ColumnIsAfter ? less : more;
+        var narrower = ColumnIsAfter ? more : less;
+        var width = Size;
         if (e.Key == wider) Commit(width + step);
         else if (e.Key == narrower) Commit(width - step);
         else if (e.Key == VirtualKey.Home) Commit(MinValue);
@@ -115,7 +136,8 @@ public sealed partial class PaneSplitter : ContentControl
 
     private void Apply(double width)
     {
-        if (Column is null) return;
-        Column.Width = new GridLength(Math.Round(Math.Clamp(width, MinValue, Math.Max(MinValue, MaxValue))));
+        var size = new GridLength(Math.Round(Math.Clamp(width, MinValue, Math.Max(MinValue, MaxValue))));
+        if (_row is not null) _row.Height = size;
+        else if (Column is not null) Column.Width = size;
     }
 }

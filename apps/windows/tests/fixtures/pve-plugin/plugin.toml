@@ -1,7 +1,7 @@
 schema = 1
 id = "com.example.proxmox"
 name = "PVE fixture"
-version = "0.4.0"
+version = "0.5.0"
 api = "1.6"
 publisher = "Example tests"
 description = "Proxmox VE nodes and guests: state, CPU, memory, snapshots; connect by SSH, RDP or VNC. Read-only unless allowed."
@@ -11,6 +11,7 @@ repository = "https://github.com/SealedDream/gantry/tree/main/plugins/official/p
 [permissions]
 http = "entry"
 open = ["ssh", "rdp", "vnc"]
+library = "propose"
 
 [http]
 paths = ["/api2/json/"]

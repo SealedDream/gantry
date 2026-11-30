@@ -50,23 +50,23 @@ final class TabPreviews {
     @ObservationIgnored var hidesPreview: (String) -> Bool = { _ in false }
 
     @ObservationIgnored private let cache = PreviewCache<UUID, CGImage>()
-    @ObservationIgnored private var timer: Timer?
+    @ObservationIgnored private let poller = MainPoller(interval: .seconds(TabPreviewRules.refreshInterval))
     @ObservationIgnored private var shown = 0
 
     /// A preview or the overview appeared: refresh once a second until the last one goes.
     func begin() {
         shown += 1
-        guard timer == nil else { return }
-        timer = Timer.scheduledTimer(withTimeInterval: TabPreviewRules.refreshInterval, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.tick &+= 1 }
+        poller.start { [weak self] in
+            guard let self else { return false }
+            tick &+= 1
+            return true
         }
     }
 
     func end() {
         shown = max(0, shown - 1)
         guard shown == 0 else { return }
-        timer?.invalidate()
-        timer = nil
+        poller.stop()
     }
 
     /// Lock or previews turned off: drop every image at once.
@@ -215,7 +215,7 @@ private struct TabHoverPreview: ViewModifier {
                 }
             }
             .onChange(of: isSelected) { _, selected in if selected { pending?.cancel(); showing = false } }
-            .popover(isPresented: $showing, arrowEdge: .bottom) { TabPreviewCard(tab: tab) }
+            .popover(isPresented: $showing, arrowEdge: .bottom) { TabPreviewCard(tab: tab).appAppearancePopover() }
     }
 }
 

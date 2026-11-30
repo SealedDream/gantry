@@ -14,6 +14,13 @@ namespace Bastion.Shell;
 // - terminal.font-size: every open terminal pane re-measures its cells and tells its program the new grid size.
 public sealed partial class MainWindow
 {
+    /// <summary>One of Accent.xaml's light-theme accent brushes (solid, white text on it), whatever the current theme.</summary>
+    internal static Brush? LightAccentBrush(string key) =>
+        Application.Current.Resources.MergedDictionaries
+            .FirstOrDefault(d => d.Source?.AbsolutePath.EndsWith("/Themes/Accent.xaml", StringComparison.OrdinalIgnoreCase) == true) is { } file
+        && file.ThemeDictionaries.TryGetValue("Light", out var light) && light is ResourceDictionary d && d.TryGetValue(key, out var b)
+            ? b as Brush : null;
+
     /// <summary>A tree row draws its selection 1 px inside the row above and below (LibraryRow), so a row is the core's height plus 2.</summary>
     private const double TreeRowInset = 2;
     /// <summary>The inspector's text line; the rest of the core's inspector row is spacing between rows.</summary>
@@ -25,6 +32,11 @@ public sealed partial class MainWindow
         ("AccentFillColorDefaultBrush", "Dark1", "Light2"), ("AccentFillColorSecondaryBrush", "Dark1", "Light2"),
         ("AccentFillColorTertiaryBrush", "Dark1", "Light2"), ("AccentTextFillColorPrimaryBrush", "Dark2", "Light3"),
         ("AccentTextFillColorSecondaryBrush", "Dark3", "Light3"), ("AccentTextFillColorTertiaryBrush", "Dark1", "Light2"),
+        // U63: the dark theme's solid primary fill (Dark1, behind white text, as in light).
+        ("AccentSolidFillBrush", "Dark1", "Dark1"),
+        ("AccentSolidFillSecondaryBrush", "Dark1", "Dark1"), ("AccentSolidFillTertiaryBrush", "Dark1", "Dark1"),
+        // Selected rows: an accent tint (Accent.xaml sets the opacity).
+        ("SelectionFillBrush", "Dark1", "Light2"),
     ];
 
     private Dictionary<string, string>? _accents;

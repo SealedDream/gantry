@@ -127,7 +127,7 @@ struct MultiExecView: View {
                 Text("One line, run exactly as typed. Hosts must already be trusted (connect once to verify their keys).")
                     .font(DS.Font.caption).foregroundStyle(.secondary)
             }
-            .formStyle(.grouped)
+            .dsForm()
         }
     }
 

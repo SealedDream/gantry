@@ -100,7 +100,7 @@ struct RdpConnectSheet: View {
     @Environment(SessionsModel.self) private var sessions
     @Environment(LibraryModel.self) private var model
     @Environment(CredentialsModel.self) private var credentials
-    @Environment(\.dismiss) private var dismiss
+    private var dismiss = PanelDismiss()
     @State private var username = ""
     @State private var domain = ""
     @State private var password = ""
@@ -171,7 +171,7 @@ struct RdpConnectSheet: View {
         }
         .scrollDisabled(true)
         .fixedSize(horizontal: false, vertical: true)
-        .formStyle(.grouped)
+        .dsForm()
         .frame(width: 440)
         .disabled(busy)
         .overlay { if autoConnecting { ReconnectingCard(name: connection.name, reconnect: savedPassword) { dismiss() } } }
@@ -185,11 +185,12 @@ struct RdpConnectSheet: View {
         .onReceive(NotificationCenter.default.publisher(for: DriverEvents.pressButton)) { note in
             driverLoginStep(note.object as? String ?? "")
         }
-        .toolbar {
-            ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
-            ToolbarItem(placement: .confirmationAction) {
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            // Cancel and Connect in the form, not a sheet toolbar: the form is the `.connect` window panel.
+            ConnectFormFooter {
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction).connectFormSecondary()
                 Button(busy ? "Connecting…" : "Connect") { Task { await connect() } }
-                    .disabled(busy || (selectedOffer == nil && username.isEmpty) || gateway?.ready == false)
+                    .disabled(busy || (selectedOffer == nil && username.isEmpty) || gateway?.ready == false).keyboardShortcut(.defaultAction).dsPrimaryButton()
             }
         }
         .sheet(item: Binding(get: { pending.map(PendingCertificate.init) }, set: { pending = $0?.value })) { cert in
@@ -364,7 +365,7 @@ struct RdpConnectSheet: View {
         let account = domain.isEmpty ? username : "\(domain)\\\(username)"
         do {
             try vault.setInlinePassword(connectionId: connection.id, username: account, password: password)
-            try vault.save()
+            try await vault.saveOffMain()
             model.mutate { try $0.setInlineMarker(connectionId: connection.id, kind: "password") }
         } catch {
             sessions.error = "\(connection.name): signed in, but the login was not remembered: \(errorText(error))"

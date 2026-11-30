@@ -18,7 +18,14 @@ public sealed partial class MainWindow
     /// <summary>Quick Connect libraries behind open tabs; in memory only, released with the window.</summary>
     private readonly List<LibraryClient> _quickLibraries = new();
     /// <summary>The workspace last opened or saved, offered as the name for Save Current Layout.</summary>
-    private string? _currentWorkspace;
+    private string? _currentWorkspaceName;
+
+    /// <summary>The workspace last opened or saved; the sidebar's workspace row shows it.</summary>
+    private string? _currentWorkspace
+    {
+        get => _currentWorkspaceName;
+        set { _currentWorkspaceName = value; RefreshWorkspaceRow(); }
+    }
 
     /// <summary>
     /// The saved connection a tab reopens: an SSH tab's connection, or the library connection a web, RDP or VNC tab opened
@@ -183,18 +190,22 @@ public sealed partial class MainWindow
         IReadOnlyList<WorkspaceDto> all;
         try { all = Workspaces.List(); }
         catch (BastionException ex) { all = []; content.Children.Add(CodedErrorText("APP", ex.Message)); }
+        var canSave = CurrentLayout().Count > 0;
         if (all.Count == 0)
         {
-            var empty = Ui.Text("No saved workspaces. Open the tabs you work with, then use Workspaces › Save Current Layout, or Add to Workspace on a connection.", "BodySecondaryTextStyle");
-            empty.TextWrapping = TextWrapping.Wrap;
+            var empty = SheetEmptyState("GlyphWorkspace", "No saved workspaces", "Save the open sessions to reopen them together.",
+                "Save Current Layout…", () => _ = SaveFromManagerAsync());
+            if (empty.Children[^1] is Button b) b.IsEnabled = canSave;
             content.Children.Add(empty);
         }
         if (all.Count > 0)
             content.Children.Add(GroupedRows.Group(all.OrderByDescending(w => w.LastUsed ?? 0).ThenBy(w => w.Name, StringComparer.CurrentCultureIgnoreCase)
                 .Select(ws => (UIElement)WorkspaceRow(ws))));
-        var save = new Button { Content = "Save Current Layout…", IsEnabled = CurrentLayout().Count > 0 }.Quiet("GlyphAdd", "Save current layout");
+        var save = new Button { Content = "Save Current Layout…", IsEnabled = canSave };
+        AutomationProperties.SetName(save, "Save current layout");
         save.Click += (_, _) => _ = SaveFromManagerAsync();
-        ShowPage(null, "Workspaces", content, save);
+        // U41: with no workspaces the empty state's button is the one save action; the footer repeats it only with a list.
+        ShowSheet("Workspaces", content, leading: all.Count > 0 ? [save] : []);
     }
 
     private Grid WorkspaceRow(WorkspaceDto ws)
@@ -280,13 +291,35 @@ public sealed partial class MainWindow
         };
         AutomationProperties.SetName(address, "Quick Connect address");
         var error = new FieldMessage();
-        var note = Ui.Text("Not saved to the library", "CaptionTextStyle");
+        var note = Ui.Text("Not saved to the library", "CaptionSecondaryTextStyle");
+        note.TextTrimming = TextTrimming.CharacterEllipsis;
+        AutomationProperties.SetAutomationId(note, "QuickConnectCaption");
         var flyout = new Flyout
         {
             Placement = FlyoutPlacementMode.Bottom,
             Content = new StackPanel { Spacing = Ui.Double("Space8"), Children = { address, error.Element, note } },
         };
-        address.TextChanged += (_, _) => error.Hide();
+        // As the Mac caption: what the address parses to (type · target), the core's message in red, or the note.
+        void Describe()
+        {
+            error.Hide();
+            var text = address.Text.Trim();
+            if (text.Length == 0) { note.Text = "Not saved to the library"; return; }
+            try
+            {
+                using var parsed = LibraryClient.QuickConnect(text);
+                note.Text = TreeItem.Build(parsed.Tree(), IconBrush).FirstOrDefault() is { Connection: { } c } item
+                    ? $"{item.IconLabel} · {(c.Username is { Length: > 0 } u ? u + "@" : "")}{c.Host}{(c.Port is { } p ? ":" + p : "")}"
+                    : "Not saved to the library";
+            }
+            catch (BastionException ex)
+            {
+                note.Text = "";
+                error.Show(ex.Message.StartsWith("invalid input: ", StringComparison.Ordinal) ? ex.Message["invalid input: ".Length..] : ex.Message);
+            }
+            AutomationProperties.SetName(note, note.Text);
+        }
+        address.TextChanged += (_, _) => Describe();
         address.KeyDown += (_, e) =>
         {
             if (e.Key != VirtualKey.Enter) return;
@@ -302,7 +335,7 @@ public sealed partial class MainWindow
                 error.Show(ex.Message.StartsWith("invalid input: ", StringComparison.Ordinal) ? ex.Message["invalid input: ".Length..] : ex.Message);
             }
         };
-        flyout.Opened += (_, _) => address.Focus(FocusState.Programmatic);
+        flyout.Opened += (_, _) => { address.Focus(FocusState.Programmatic); if (address.Text.Length > 0) Describe(); };
         // By name, so this works before and after the Mac-style header (#1075), which keeps only the sidebar SearchBox.
         // The search box is built in code after the first frame (WIN-COLD-LIGHT), so it is not looked up by name.
         var anchor = (_searchBox is { Visibility: Visibility.Visible, ActualWidth: > 0 } ? _searchBox : null)
@@ -388,7 +421,8 @@ public sealed partial class MainWindow
 
     // ---- Command palette ----
 
-    private sealed record PaletteEntry(PaletteEntryDto Entry, string Glyph, Func<Task> Run);
+    /// <summary>ArtId: a connection's protocol art (as its tree row), drawn instead of the glyph (PARITY-B13, audit row 78).</summary>
+    private sealed record PaletteEntry(PaletteEntryDto Entry, string Glyph, Func<Task> Run, string? ArtId = null);
 
     private void Palette_Click(object sender, RoutedEventArgs e) => _ = PaletteAsync();
 
@@ -398,21 +432,24 @@ public sealed partial class MainWindow
         var entries = new List<PaletteEntry>();
         void Command(string title, string id, string glyph, Func<Task> run) =>
             entries.Add(new PaletteEntry(new PaletteEntryDto("command", title, ShortcutText(id) ?? ""), glyph, run));
-        Command("Quick Connect…", "quick-connect", FluentIcons.Action("connect"), () => { ShowQuickConnectFlyout(); return Task.CompletedTask; });
+        // Row icons as on the Mac palette: a bolt for Quick Connect, a terminal box for Local Shell, a layer stack for workspaces.
+        Command("Quick Connect…", "quick-connect", PaletteGlyphs.Bolt, () => { ShowQuickConnectFlyout(); return Task.CompletedTask; });
         Command("New Connection…", "add", FluentIcons.Action("add"), () => NewConnectionAsync());
         Command("New Folder…", "new-folder", FluentIcons.Action("folder-add"), NewFolderAsync);
-        Command("New from Template…", "new-from-template", FluentIcons.Action("template"), NewFromTemplateAsync);
-        Command("Templates…", "templates", FluentIcons.Action("template"), ManageTemplatesAsync);
-        Command("New Local Shell", "local-shell", FluentIcons.Object("local-terminal"), () => { NewLocalShell(); return Task.CompletedTask; });
-        Command("Save Current Layout…", "save-workspace", FluentIcons.Object("workspace"), SaveWorkspaceAsync);
-        Command("Manage Workspaces…", "workspace-manager", FluentIcons.Object("workspace"), () => { OpenWorkspaceManager(); return Task.CompletedTask; });
-        Command("Credential Manager", "credential-manager", FluentIcons.Object("credential"), () => { OpenCredentialManager(); return Task.CompletedTask; });
+        Command("New Local Shell", "local-shell", PaletteGlyphs.Terminal, () => { NewLocalShell(); return Task.CompletedTask; });
+        Command("Save Current Layout…", "save-workspace", PaletteGlyphs.Stack, SaveWorkspaceAsync);
+        Command("Manage Workspaces…", "workspace-manager", PaletteGlyphs.Stack, () => { OpenWorkspaceManager(); return Task.CompletedTask; });
+        Command("Credential Manager", "credential-manager", PaletteGlyphs.Key, () => { OpenCredentialManager(); return Task.CompletedTask; });
         Command("Tunnel Manager", "tunnel-manager", FluentIcons.Action("connect"), () => { OpenTunnelManager(); return Task.CompletedTask; });
+        Command("Show All Tabs", "all-tabs", FluentIcons.Object("workspace"), () => { ShowAllTabs(); return Task.CompletedTask; });
         Command("Recently Deleted", "recently-deleted", FluentIcons.Action("trash"), () => { OpenRecentlyDeleted(); return Task.CompletedTask; });
         // Parity with the Mac palette (Commands.swift "expand-all" / "collapse-all"): the whole library.
         Command("Expand All Folders", "expand-all", FluentIcons.Action("expand"), () => { SetSubtree(null, true); return Task.CompletedTask; });
         Command("Collapse All Folders", "collapse-all", FluentIcons.Action("collapse"), () => { SetSubtree(null, false); return Task.CompletedTask; });
-        Command("Run on Several Hosts…", "multi-exec", FluentIcons.Action("connect"), MultiExecAsync);
+        // Windows-only commands sit below the Mac's list (the Mac has no templates).
+        Command("New from Template…", "new-from-template", FluentIcons.Action("template"), NewFromTemplateAsync);
+        Command("Templates…", "templates", FluentIcons.Action("template"), ManageTemplatesAsync);
+        Command("Run Command on Hosts…", "multi-exec", FluentIcons.Action("connect"), MultiExecAsync);
         Command("Select All", "select-all", FluentIcons.Object("local-terminal"), () => { RunCommand("select-all"); return Task.CompletedTask; });
         entries.Add(new PaletteEntry(new PaletteEntryDto("command", "Home", "Ctrl+Shift+H"), FluentIcons.Object("home"), () => { ShowHome(); return Task.CompletedTask; }));
         Command("Send Interrupt (Ctrl+C)", "send-break", FluentIcons.Object("local-terminal"), () => { RunCommand("send-break"); return Task.CompletedTask; });
@@ -421,18 +458,34 @@ public sealed partial class MainWindow
         Command("Import Connections…", "import-file", FluentIcons.Action("import"), ImportConnectionsAsync);
         Command("Refresh SSH Config…", "ssh-sources", FluentIcons.Action("import"), EditSshSourcesAsync);
         Command("Import SSH Config…", "ssh-import", FluentIcons.Action("import"), () => ImportSshAsync(SshWorkflow.UserDir(SessionDataDir), SshConfigLocation.SystemFile));
+        // What left the ⋯ menu (WIN-MENU-IMPORT) stays one search away.
+        Command("Import SSH Config from File…", "ssh-import-file", FluentIcons.Action("import"), ImportSshFromFileAsync);
+        Command("Import SSH Config from Folder…", "ssh-import-folder", FluentIcons.Action("import"), ImportSshFromFolderAsync);
+        Command("Import KeePass File…", "import-keepass", FluentIcons.Action("import"), ImportKeePassAsync);
+        Command("Export Connections to a File…", "export-library", FluentIcons.Action("export"), ExportLibraryAsync);
+        Command("Export to ssh_config…", "export-ssh-config", FluentIcons.Action("export"), ExportSshAsync);
+        Command("Export Ansible Inventory…", "export-ansible-inventory", FluentIcons.Action("export"), ExportAnsibleAsync);
+        Command("Run Ansible…", "run-ansible", FluentIcons.Object("task"), AnsibleRunAsync);
+        Command("Export Diagnostics…", "export-diagnostics", FluentIcons.Object("about"), ExportDiagnosticsAsync);
+        Command("Host Status", "host-status", FluentIcons.Object("network"), HostStatusAsync);
+        Command("Triggers…", "triggers", FluentIcons.Object("app-triggers"), TriggersAsync);
+        Command("Password Generator…", "password-generator", FluentIcons.Object("vault"), PasswordGeneratorAsync);
+        Command("Send Text with Variables…", "send-variables", FluentIcons.Object("local-terminal"), SendWithVariablesAsync);
+        Command("Credential Providers…", "credential-providers", FluentIcons.Object("vault"), ShowProvidersAsync);
+        Command("Vaultwarden…", "vaultwarden", FluentIcons.Object("vault"), VaultwardenAsync);
         // Default Settings per type (owner 2026-11-15, as on the Mac's palette); no shortcut ids, so no keys shown.
         // After the commands; ActionNameFirst ranks New Local Shell above these for "local shell".
         foreach (var (typeId, typeLabel) in AddConnectionForm.Protocols)
             entries.Add(new PaletteEntry(new PaletteEntryDto("command", $"Default Settings: {typeLabel}…", ""), FluentIcons.Object("defaults"),
                 () => EditDefaultsAsync(new EditorTarget.Type(typeId, typeLabel))));
         foreach (var item in AllConnections())
-            entries.Add(new PaletteEntry(new PaletteEntryDto("connection", item.Name, item.Description, item.Connection?.Host ?? ""), item.Glyph, () => RunAsync("connect", item)));
+            // As the Mac: the protocol icon and the host on the right; the type stays searchable through the keywords.
+            entries.Add(new PaletteEntry(new PaletteEntryDto("connection", item.Name, item.Connection?.Host ?? "", $"{item.Description} {item.Connection?.Host}"), item.Glyph, () => RunAsync("connect", item), item.ArtId));
         IReadOnlyList<WorkspaceDto> workspaces;
         try { workspaces = Workspaces.List(); }
         catch (BastionException) { workspaces = []; }
         foreach (var ws in workspaces)
-            entries.Add(new PaletteEntry(new PaletteEntryDto("workspace", "Open Workspace " + ws.Name, Plural(ws.Tabs.Count, "tab")), FluentIcons.Object("workspace"), () => OpenWorkspaceAsync(ws)));
+            entries.Add(new PaletteEntry(new PaletteEntryDto("workspace", "Open Workspace " + ws.Name, Plural(ws.Tabs.Count, "tab")), PaletteGlyphs.Stack, () => OpenWorkspaceAsync(ws)));
         // Add to Workspace for the selected SSH connection, one entry per workspace, as on macOS.
         if (Selected is { Connection: { Protocol: "ssh" } c })
             foreach (var ws in workspaces.Where(w => !w.Tabs.Any(t => t.Connection == c.Id && t.Mode == "terminal")))
@@ -459,7 +512,10 @@ public sealed partial class MainWindow
             var colon = title.IndexOf(": ", StringComparison.Ordinal);
             return pattern.IsMatch(colon < 0 ? title : title[..colon]);
         }
-        return [.. ranked.Where(InActionName), .. ranked.Where(i => !InActionName(i))];
+        // The whole action name typed ("Import SSH Config" for "Import SSH Config…") beats a longer one that contains it
+        // ("Import SSH Config from File…"), whatever the core's order.
+        bool IsActionName(int i) => string.Equals(entries[i].Entry.Title.TrimEnd('…', '.', ' '), query.TrimEnd('…', '.', ' '), StringComparison.OrdinalIgnoreCase);
+        return [.. ranked.Where(IsActionName), .. ranked.Where(i => !IsActionName(i) && InActionName(i)), .. ranked.Where(i => !IsActionName(i) && !InActionName(i))];
     }
 
     private IEnumerable<TreeItem> AllConnections()
@@ -474,7 +530,8 @@ public sealed partial class MainWindow
         if (_modal is not null) return;
         var entries = PaletteEntries();
         using var ranker = new PaletteRanker(entries.Select(e => e.Entry).ToList());
-        var box = new TextBox { PlaceholderText = "Type a command, connection, workspace or setting", Text = query ?? "", IsSpellCheckEnabled = false };
+        var box = new TextBox { PlaceholderText = "Commands, connections, workspaces, settings", Text = query ?? "", IsSpellCheckEnabled = false,
+            FontSize = Ui.Double("PaletteFontSize"), BorderThickness = new Thickness(0), Background = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Transparent) };
         AutomationProperties.SetName(box, "Command palette");
         var list = new ListView { SelectionMode = ListViewSelectionMode.Single, MaxHeight = 360, ItemContainerTransitions = new Microsoft.UI.Xaml.Media.Animation.TransitionCollection() };
         AutomationProperties.SetName(list, "Results");
@@ -494,7 +551,9 @@ public sealed partial class MainWindow
                 row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
                 row.ColumnDefinitions.Add(new ColumnDefinition());
                 row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-                row.Children.Add(new FontIcon { Glyph = e.Glyph, FontFamily = (Microsoft.UI.Xaml.Media.FontFamily)Application.Current.Resources["SymbolFontFamily"], FontSize = Ui.Double("IconSize") });
+                row.Children.Add(e.ArtId is { } art
+                    ? new ConnectionIcon { IconId = art, Width = Ui.Double("IconSize"), Height = Ui.Double("IconSize"), VerticalAlignment = VerticalAlignment.Center }
+                    : new FontIcon { Glyph = e.Glyph, FontFamily = (Microsoft.UI.Xaml.Media.FontFamily)Application.Current.Resources["SymbolFontFamily"], FontSize = Ui.Double("IconSize") });
                 var title = new TextBlock { Text = e.Entry.Title, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center };
                 Grid.SetColumn(title, 1);
                 row.Children.Add(title);
@@ -503,7 +562,8 @@ public sealed partial class MainWindow
                 Grid.SetColumn(detail, 2);
                 row.Children.Add(detail);
                 AutomationProperties.SetName(row, e.Entry.Detail.Length > 0 ? $"{e.Entry.Title}, {e.Entry.Detail}" : e.Entry.Title);
-                list.Items.Add(new ListViewItem { Content = row, Tag = i });
+                // 26 pt rows as on the Mac (above the 24 px hit-target floor); the shortcut sits right, secondary.
+                list.Items.Add(new ListViewItem { Content = row, Tag = i, MinHeight = Ui.Double("PaletteRowHeight"), Padding = new Thickness(Ui.Double("Space8"), 0, Ui.Double("Space8"), 0) });
             }
             list.SelectedIndex = shown.Count > 0 ? 0 : -1;
             none.Visibility = shown.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -528,8 +588,21 @@ public sealed partial class MainWindow
             if (list.SelectedItem is ListViewItem { Tag: int i }) chosen = entries[i];
             return chosen is not null;
         }
-        var body = new StackPanel { Spacing = Ui.Double("Space8"), Children = { box, none, list } };
-        var ok = await ShowModal("Go to", body, primary: "Go", cancel: "Cancel", validate: Validate, focus: box, wide: true);
+        // As on the Mac (CommandPaletteView): a search field with a magnifier on top, a divider, the results; no title
+        // and no buttons. Enter runs the highlighted row, Escape closes.
+        var glass = new FontIcon { Glyph = "\uE721", FontSize = Ui.Double("IconSize"), VerticalAlignment = VerticalAlignment.Center,
+            Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["TextFillColorSecondaryBrush"] };
+        var field = new Grid { ColumnSpacing = Ui.Double("Space8"), Padding = new Thickness(Ui.Double("Space12"), Ui.Double("Space8"), Ui.Double("Space12"), Ui.Double("Space8")) };
+        field.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        field.ColumnDefinitions.Add(new ColumnDefinition());
+        Grid.SetColumn(box, 1);
+        field.Children.Add(glass);
+        field.Children.Add(box);
+        var divider = new Border { Height = 1, Background = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["DividerBrush"] };
+        none.HorizontalAlignment = HorizontalAlignment.Center;
+        none.Margin = new Thickness(0, Ui.Double("Space16"), 0, Ui.Double("Space16"));
+        var body = new StackPanel { Children = { field, divider, none, list } };
+        var ok = await ShowModal("Command palette", body, primary: "Go", cancel: null, validate: Validate, focus: box, wide: true, bare: true);
         closed = true;
         _paletteForSnapshot = null;
         if ((ok || chosen is not null) && chosen is not null) await chosen.Run();
@@ -573,4 +646,13 @@ public sealed partial class MainWindow
         foreach (var lib in _quickLibraries) lib.Dispose();
         _quickLibraries.Clear();
     }
+}
+
+/// <summary>Palette row glyphs (Segoe Fluent Icons) that match the Mac palette's SF Symbols.</summary>
+internal static class PaletteGlyphs
+{
+    internal const string Bolt = "\uE945";      // LightningBolt, SF "bolt"
+    internal const string Terminal = "\uE756";  // CommandPrompt, SF "terminal"
+    internal const string Stack = "\uE81E";     // MapLayers, SF "square.stack"
+    internal const string Key = "\uE8D7";       // Permissions (a key), SF "key"
 }

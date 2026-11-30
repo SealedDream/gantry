@@ -14,6 +14,8 @@ internal static class TestHooks
     public static string? ExportPath => Env("BASTION_UITEST_EXPORT_PATH");
     /// <summary>BASTION_UITEST_IMPORT_PATH: File › Import Connections imports this file without the open dialog.</summary>
     public static string? ImportPath => Env("BASTION_UITEST_IMPORT_PATH");
+    /// <summary>BASTION_UITEST_SSH_PATH: Settings › Import › OpenSSH Choose File/Folder uses this path without the picker.</summary>
+    public static string? SshPath => Env("BASTION_UITEST_SSH_PATH");
     /// <summary>BASTION_PLUGIN_MIRROR: the Plugins page refreshes the catalogue from this folder, not the official one (PLUG-06b).</summary>
     public static string? PluginMirror => Env("BASTION_PLUGIN_MIRROR");
     /// <summary>BASTION_UITEST_PLUGIN_PATH: Install from File uses this file without the open dialog (PLUG-06b).</summary>
@@ -47,6 +49,9 @@ internal static class TestHooks
     /// <summary>BASTION_COLD_EAGER=1: build the title bar, details pane, Credentials section and Recent sessions before the
     /// first frame, as before WIN-COLD-LIGHT, so the lighter first window is A/B-tested in one build.</summary>
     public static bool ColdEager => Env("BASTION_COLD_EAGER") == "1";
+    /// <summary>BASTION_STARTUP_GC=1: collect as usual during start-up, as before WIN-SPEED-STARTUP (StartupGc), for an A/B
+    /// in one build.</summary>
+    public static bool StartupGcNormal => Env("BASTION_STARTUP_GC") == "1";
     /// <summary>UI-06: act as if Windows high contrast were on for the window tones only (the system setting stays).</summary>
     public static bool WindowTonesHighContrast => Env("BASTION_TEST_TONES_HIGH_CONTRAST") == "1";
     /// <summary>BASTION_TABBAR_TRACE=<file>: one line per tab-bar layout (widths, the cap, the scroll arrows).</summary>
@@ -58,6 +63,8 @@ internal static class TestHooks
     public static bool PersonalDocumentOptIn => Env("BASTION_PERSONAL_DOCUMENT") == "1";
     /// <summary>BASTION_PERSONAL_PATH: where Personal.bastion lives for a test.</summary>
     public static string? PersonalPathOverride => Env("BASTION_PERSONAL_PATH");
+    /// <summary>BASTION_FIRST_LAUNCH=1: show the first-launch form (with a test library folder).</summary>
+    public static bool ForceFirstLaunch => Env("BASTION_FIRST_LAUNCH") is not null;
     /// <summary>BASTION_DOCUMENT_GATE=1: the unlock gate stays on under a test library.</summary>
     public static bool DocumentGateOptIn => Env("BASTION_DOCUMENT_GATE") == "1";
     /// <summary>BASTION_WEB_FIXTURE: a folder served at https://autofill.test/ inside web tabs (WebView2 virtual host), so the
@@ -110,6 +117,7 @@ internal static class TestHooks
 #else
     public static string? ExportPath => null;
     public static string? ImportPath => null;
+    public static string? SshPath => null;
     public static string? PluginMirror => null;
     public static string? PluginInstallPath => null;
     public static string? TriggersPath => null;
@@ -126,12 +134,14 @@ internal static class TestHooks
     public static bool ColdPrescanOff => false;
     public static bool ColdPrefetchOff => false;
     public static bool ColdEager => false;
+    public static bool StartupGcNormal => false;
     public static bool WindowTonesHighContrast => false;
     public static string? TabBarTrace => null;
     // LIBRARY-ENV-GATE: an owner build always opens the user's own library, the Personal document and the unlock gate.
     public static string? LibraryOverride => null;
     public static bool PersonalDocumentOptIn => false;
     public static string? PersonalPathOverride => null;
+    public static bool ForceFirstLaunch => false;
     public static bool DocumentGateOptIn => false;
     public static string? SessionTreeTrace => null;
     public static string? TreeInputLog => null;
@@ -161,6 +171,14 @@ internal static class TestHooks
     }
 
     /// <summary>Test builds: one line "<what> <fit> <w>x<h>" to <see cref="DesktopFitLog"/>.</summary>
+    /// <summary>ER-W06: a button sent to a remote desktop ("button left down"), for rdp-vnc-fit-ui-test. No positions.</summary>
+    public static void LogDesktopButton(RemoteButton button, bool down)
+    {
+        if (DesktopFitLog is not { } path) return;
+        try { File.AppendAllText(path, $"button {button.ToString().ToLowerInvariant()} {(down ? "down" : "up")}{Environment.NewLine}"); }
+        catch (IOException e) { System.Diagnostics.Debug.WriteLine($"desktop fit log: {e.Message}"); }
+    }
+
     public static void LogDesktopFit(DesktopFit fit, int width, int height, string what = "resize")
     {
         if (DesktopFitLog is not { } path) return;

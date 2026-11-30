@@ -193,7 +193,8 @@ pub unsafe extern "C" fn bastion_follow_folder_hook(shell: *const c_char) -> *mu
     })
 }
 
-/// Local path for an edit-locally copy: `<base>/edit-locally/<session>/<remote file name>`, folder
+/// Local path for an edit-locally copy: `<base>/edit-locally/<session>/<opaque id of the full
+/// remote path>/<remote file name>` (ER-C03), folders
 /// created owner-only; never escapes the folder. Free with [`crate::bastion_string_free`].
 ///
 /// # Safety
@@ -202,7 +203,7 @@ pub unsafe extern "C" fn bastion_follow_folder_hook(shell: *const c_char) -> *mu
 pub unsafe extern "C" fn bastion_edit_local_path(base: *const c_char, session: *const c_char, remote: *const c_char, err: *mut *mut c_char) -> *mut c_char {
     guarded(err, std::ptr::null_mut(), || {
         let dir = filepanel::edit_dir(Path::new(&required(base, "base")?), &required(session, "session")?).map_err(|e| e.to_string())?;
-        let path = filepanel::edit_path(&dir, &required(remote, "remote")?).map_err(|e| e.to_string())?;
+        let path = filepanel::edit_copy_path(&dir, &required(remote, "remote")?).map_err(|e| e.to_string())?;
         Ok(to_c(path.to_string_lossy().into_owned()))
     })
 }

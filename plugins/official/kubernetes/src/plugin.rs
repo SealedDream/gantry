@@ -12,35 +12,36 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use bastion_plugin_sdk::bindings::bastion::plugin::events::RowsAsk;
-use bastion_plugin_sdk::bindings::bastion::plugin::ui::{Button, Cell, ChoiceField, CodeEditor, NumberField, Row};
+use bastion_plugin_sdk::bindings::bastion::plugin::ui::{Cell, ChoiceField, CodeEditor, NumberField, Row};
 use bastion_plugin_sdk::http::{self as http, Method as HttpMethod};
-use bastion_plugin_sdk::ui::{self, BannerLevel, Component, ConfirmKind, ViewBuilder};
+use bastion_plugin_sdk::ui::{self, BannerLevel, Component, ConfirmKind, Tone, ViewBuilder};
 use bastion_plugin_sdk::{host, log, task, Failure, Input, NodeId, Plugin, Task, View};
 
 use crate::api::{calls, message, Access, Call, Error, MAX_REPLICAS};
-use crate::model::{self, age, Deployment, Node, Pod, PodMetrics, Service};
+use crate::model::{self, age, bytes, cpu_millis, cpu_text, mem_text, Deployment, Node, Pod, PodMetrics, Service};
 use crate::{Method, Response};
 
 pub const TOOLBAR: NodeId = 1;
 pub const REFRESH: NodeId = 2;
 pub const NAMESPACE: NodeId = 3;
-pub const LOGS: NodeId = 4;
-pub const DELETE: NodeId = 5;
-pub const SCALE: NodeId = 6;
-pub const RESTART: NodeId = 7;
-pub const SUMMARY: NodeId = 8;
+pub const SUMMARY: NodeId = 4;
 /// A busy mark, a banner, or a one-line outcome.
-pub const STATUS: NodeId = 9;
-pub const TABS: NodeId = 10;
-pub const PODS: NodeId = 12;
-pub const DEPLOYMENTS: NodeId = 14;
-pub const SERVICES: NodeId = 16;
-pub const NODES: NodeId = 18;
+pub const STATUS: NodeId = 5;
+pub const TABS: NodeId = 6;
+// Design audit U75: each tab's actions sit in that tab, above its table.
+pub const LOGS: NodeId = 9;
+pub const DELETE: NodeId = 10;
+pub const PODS: NodeId = 11;
+pub const SCALE: NodeId = 14;
+pub const RESTART: NodeId = 15;
+pub const DEPLOYMENTS: NodeId = 16;
+pub const SERVICES: NodeId = 18;
+pub const NODES: NodeId = 20;
 
 pub const POD_COLUMNS: [&str; 9] = ["Name", "Namespace", "Status", "Ready", "Restarts", "Node", "Age", "CPU", "Memory"];
 pub const DEPLOYMENT_COLUMNS: [&str; 6] = ["Name", "Namespace", "Ready", "Up-to-date", "Available", "Age"];
 pub const SERVICE_COLUMNS: [&str; 6] = ["Name", "Namespace", "Type", "Cluster IP", "Ports", "Age"];
-pub const NODE_COLUMNS: [&str; 4] = ["Name", "Status", "Version", "Age"];
+pub const NODE_COLUMNS: [&str; 8] = ["Name", "Status", "Roles", "Internal IP", "CPU", "Memory", "Version", "Age"];
 
 /// Entry fields (manifest `connection_types.fields`).
 pub const ALLOW_CHANGES: &str = "allow-changes";
@@ -79,31 +80,37 @@ fn short(s: &str) -> String {
     }
 }
 
-fn button(label: &str, enabled: bool) -> Component {
-    Component::Button(Button { label: label.into(), icon: None, enabled })
-}
-
-/// The dashboard: toolbar (Refresh, namespace filter, actions, summary), a status line, and a
-/// tab per kind, each a table.
+/// The dashboard: toolbar (Refresh, namespace filter, summary), a status line, and a tab per
+/// kind, each a table; Pods and Deployments carry their own actions above the table (U75).
 pub fn dashboard(summary: &str, status: Component, namespaces: &[String], selected: Option<usize>, counts: [usize; 4], changes: bool) -> Vec<ui::Node> {
     let mut b = ViewBuilder::new(ui::stack());
     let root = b.root();
     assert_eq!(b.add(root, Component::Toolbar), TOOLBAR);
-    assert_eq!(b.add(TOOLBAR, ui::button("Refresh")), REFRESH);
+    assert_eq!(b.add(TOOLBAR, ui::icon_button("Refresh", "refresh", true)), REFRESH);
     let mut options = vec![ALL_NAMESPACES.to_string()];
     options.extend(namespaces.iter().map(|n| short(n)));
     let choice = Component::Choice(ChoiceField { label: "Namespace".into(), options, selected: Some(selected.map_or(0, |i| i as u32 + 1)) });
     assert_eq!(b.add(TOOLBAR, choice), NAMESPACE);
-    assert_eq!(b.add(TOOLBAR, ui::button("Logs")), LOGS);
-    assert_eq!(b.add(TOOLBAR, button("Delete Pod", changes)), DELETE);
-    assert_eq!(b.add(TOOLBAR, button("Scale", changes)), SCALE);
-    assert_eq!(b.add(TOOLBAR, button("Restart", changes)), RESTART);
     assert_eq!(b.add(TOOLBAR, ui::label(&short(summary))), SUMMARY);
     assert_eq!(b.add(root, status), STATUS);
     assert_eq!(b.add(root, Component::Tabs), TABS);
     let tabs: [(&str, &[&str]); 4] = [("Pods", &POD_COLUMNS), ("Deployments", &DEPLOYMENT_COLUMNS), ("Services", &SERVICE_COLUMNS), ("Nodes", &NODE_COLUMNS)];
     for (i, (title, cols)) in tabs.iter().enumerate() {
         let tab = b.add(TABS, Component::Tab((*title).into()));
+        match i {
+            0 => {
+                let bar = b.add(tab, Component::Toolbar);
+                // Design audit U87: icon buttons; the label is the tooltip.
+                assert_eq!(b.add(bar, ui::icon_button("Logs", "logs", true)), LOGS);
+                assert_eq!(b.add(bar, ui::icon_button("Delete Pod", "trash", changes)), DELETE);
+            }
+            1 => {
+                let bar = b.add(tab, Component::Toolbar);
+                assert_eq!(b.add(bar, ui::icon_button("Scale", "scale", changes)), SCALE);
+                assert_eq!(b.add(bar, ui::icon_button("Restart", "power-reboot", changes)), RESTART);
+            }
+            _ => {}
+        }
         let mut table = ui::table(cols);
         if let Component::Table(t) = &mut table {
             t.total_rows = Some(counts[i] as u64);
@@ -111,6 +118,18 @@ pub fn dashboard(summary: &str, status: Component, namespaces: &[String], select
         assert_eq!(b.add(tab, table), [PODS, DEPLOYMENTS, SERVICES, NODES][i]);
     }
     b.finish()
+}
+
+/// A pod status's dot (design audit U75): running is good, finished is dimmed, waiting is amber,
+/// anything that failed or is backing off is red.
+pub fn pod_tone(status: &str) -> Tone {
+    match status {
+        "Running" => Tone::Good,
+        "Succeeded" | "Completed" => Tone::Off,
+        "Pending" | "ContainerCreating" | "PodInitializing" | "Terminating" | "Unknown" => Tone::Warning,
+        s if s.starts_with("Init:") => Tone::Warning,
+        _ => Tone::Critical,
+    }
 }
 
 fn key(ns: &str, name: &str) -> String {
@@ -141,7 +160,7 @@ pub fn pod_rows(pods: &[Pod], metrics: Option<&[PodMetrics]>, now: i64) -> Vec<R
                 cells: vec![
                     t(p.metadata.name.clone()),
                     t(p.metadata.namespace.clone()),
-                    t(p.status_text()),
+                    ui::status_cell(pod_tone(&p.status_text()), &p.status_text()),
                     t(format!("{ready}/{all}")),
                     Cell::Number(p.restarts() as f64),
                     t(p.spec.node_name.clone()),
@@ -193,12 +212,22 @@ pub fn node_rows(ns: &[Node], now: i64) -> Vec<Row> {
             key: n.metadata.name.clone(),
             cells: vec![
                 t(n.metadata.name.clone()),
-                t(if n.ready() { "Ready" } else { "NotReady" }),
+                if n.ready() { ui::status_cell(Tone::Good, "Ready") } else { ui::status_cell(Tone::Critical, "NotReady") },
+                t(or_dash(n.roles())),
+                t(or_dash(n.internal_ip().unwrap_or_default().to_owned())),
+                t(cpu_millis(&n.status.capacity.cpu).map_or_else(|| DASH.into(), cpu_text)),
+                t(bytes(&n.status.capacity.memory).map_or_else(|| DASH.into(), mem_text)),
                 t(n.status.node_info.kubelet_version.clone()),
                 t(age(&n.metadata.creation_timestamp, now)),
             ],
         })
         .collect()
+}
+
+const DASH: &str = "—";
+
+fn or_dash(s: String) -> String {
+    if s.is_empty() { DASH.into() } else { s }
 }
 
 /// Runs one call through the core's `http.send`, with the entry's login.

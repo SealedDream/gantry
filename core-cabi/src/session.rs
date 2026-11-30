@@ -202,6 +202,21 @@ pub unsafe extern "C" fn bastion_session_jump_hosts_json(
     })
 }
 
+/// The imported key files of `connection_id` (its IdentityFiles in OpenSSH order that exist
+/// here), as a JSON array of paths (ABI 151). With no saved login, connect with the first as a
+/// key file without a passphrase; the core tries the others when the server refuses it.
+///
+/// # Safety
+/// `connection_id` valid NUL-terminated; `m`, `lib` live; `err` NULL or writable.
+#[no_mangle]
+pub unsafe extern "C" fn bastion_session_identity_files_json(m: *const BastionSessionManager, lib: *const BastionLibrary, connection_id: *const c_char, err: *mut *mut c_char) -> *mut c_char {
+    guarded(err, std::ptr::null_mut(), || {
+        let id = required(connection_id, "connection_id")?;
+        let files = manager(m)?.identity_files(library(lib)?, id).map_err(|e| e.to_string())?;
+        Ok(to_c(serde_json::Value::from(files).to_string()))
+    })
+}
+
 /// Connect `connection_id` over SSH and open a shell. Same as [`bastion_session_connect_ssh_mfa`]
 /// with no `code` and no `jump_logins_json`: each jump host logs in with a copy of the target's login.
 ///

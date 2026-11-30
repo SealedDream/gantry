@@ -33,7 +33,7 @@ public sealed partial class MainWindow
                 menu.Items.Add(item);
             }
             menu.Items.Add(new MenuFlyoutSeparator());
-            var reset = new MenuFlyoutItem { Text = "Default columns" };
+            var reset = new MenuFlyoutItem { Text = "Default Columns" };
             AutomationProperties.SetAutomationId(reset, "folder-dashboard-columns-reset");
             reset.Click += (_, _) =>
             {

@@ -157,8 +157,17 @@ impl Service {
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
 pub struct Node {
-    pub metadata: Meta,
+    pub metadata: NodeMeta,
     pub status: NodeStatus,
+}
+
+/// A node's metadata: the common fields plus the labels its roles come from (design audit U97).
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct NodeMeta {
+    pub name: String,
+    pub creation_timestamp: String,
+    pub labels: std::collections::BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -166,6 +175,16 @@ pub struct Node {
 pub struct NodeStatus {
     pub conditions: Vec<Condition>,
     pub node_info: NodeInfo,
+    pub addresses: Vec<NodeAddress>,
+    pub capacity: Usage,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct NodeAddress {
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub address: String,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -186,7 +205,20 @@ impl Node {
     pub fn ready(&self) -> bool {
         self.status.conditions.iter().any(|c| c.kind == "Ready" && c.status == "True")
     }
+
+    /// Roles from `node-role.kubernetes.io/<role>` labels, comma-separated; empty when none.
+    pub fn roles(&self) -> String {
+        let roles: Vec<&str> = self.metadata.labels.keys().filter_map(|k| k.strip_prefix(ROLE_LABEL)).filter(|r| !r.is_empty()).collect();
+        roles.join(", ")
+    }
+
+    /// The node's InternalIP, if it reports one.
+    pub fn internal_ip(&self) -> Option<&str> {
+        self.status.addresses.iter().find(|a| a.kind == "InternalIP").map(|a| a.address.as_str())
+    }
 }
+
+const ROLE_LABEL: &str = "node-role.kubernetes.io/";
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]

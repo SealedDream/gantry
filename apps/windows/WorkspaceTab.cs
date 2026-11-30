@@ -74,6 +74,8 @@ internal sealed class WorkspaceTab
     private string? _hostColorId;
     /// <summary>The saved connection whose host colour paints this tab: <see cref="ConnectionId"/>, or the web/RDP connection it opened.</summary>
     public string? HostColorId { get => _hostColorId ?? ConnectionId; set => _hostColorId = value; }
+    /// <summary>user@host of a saved connection's tab: its help text, kept when tab grouping adds its own.</summary>
+    public string? Login { get; set; }
     public bool Hover { get; set; }
     /// <summary>Broadcast Input to All Panes is on for this tab.</summary>
     public bool Broadcast { get; set; }
@@ -87,6 +89,8 @@ internal sealed class WorkspaceTab
     public SessionBar? Bar { get; set; }
     /// <summary>Taken out of a folder group: folder grouping leaves it alone.</summary>
     public bool Detached { get; set; }
+    /// <summary>Pinned: first in the strip, icon only, in no group (MainWindow.TabPin.cs).</summary>
+    public bool Pinned { get; set; }
     /// <summary>A2-W26 (D15): the saved tab this one stands in for after a crash. It has no session and no content of
     /// its own; the session bar's Reconnect opens the connection (MainWindow.SessionRestore.cs). Null for every other tab.</summary>
     public OpenTabDto? Waiting { get; init; }

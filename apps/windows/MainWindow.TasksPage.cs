@@ -32,10 +32,12 @@ public sealed partial class MainWindow
         if (_pageKind != "tasks") return;
         List<TaskDto> all;
         try { all = TaskClient.List(_library); }
-        catch (BastionException ex) { ShowPage(null, "Tasks", CodedErrorText("APP", ex.Message)); return; }
-        var ordered = all.OrderByDescending(t => t.Favorite).ThenBy(t => t.Builtin).ThenBy(t => t.Name, StringComparer.CurrentCultureIgnoreCase).ToList();
+        catch (BastionException ex) { ShowSheet("Tasks", CodedErrorText("APP", ex.Message)); return; }
+        // As the Mac sheet (TasksPage.swift, parity row 51): saved tasks only. The built-in checks (Ping, DNS Lookup…) stay
+        // in Run Task menus; the page starts empty with Add Examples in the title row.
+        var ordered = all.Where(t => !t.Builtin).OrderByDescending(t => t.Favorite).ThenBy(t => t.Name, StringComparer.CurrentCultureIgnoreCase).ToList();
         var content = new StackPanel { Spacing = Ui.Double("Space12") };
-        if (ordered.Count == 0) content.Children.Add(Ui.Text("No tasks yet. Add the examples or create one.", "BodySecondaryTextStyle"));
+        if (ordered.Count == 0) content.Children.Add(Ui.Text("No saved tasks. Add the examples or create one.", "BodySecondaryTextStyle"));
         var built = ordered.Select(t => (Card: TaskCard(t), Task: t)).ToList();
         List<Border> Shown() => built.Where(c => FilterMatches(_taskFilter, c.Task.Name, c.Task.Program, string.Join(' ', c.Task.Args), TaskSummary(c.Task))).Select(c => c.Card).ToList();
         var cards = new ItemsRepeater
@@ -48,10 +50,11 @@ public sealed partial class MainWindow
             ItemsSource = Shown(),
         };
         AutomationProperties.SetName(cards, "Tasks");
-        if (ordered.Count > 0) content.Children.Add(ListFilterBox(_taskFilter, "Name or command", f => { _taskFilter = f; cards.ItemsSource = Shown(); }));
+        var actions = TaskPageActions(all);
+        actions.Children.Insert(0, ListFilterBox(_taskFilter, "Name or command", f => { _taskFilter = f; cards.ItemsSource = Shown(); }));
         content.Children.Add(cards);
         content.Children.Add(TaskHooksSection(all));
-        ShowPage(null, "Tasks", content, TaskPageActions(all));
+        ShowSheet("Tasks", content, meta: actions, wide: true);
     }
 
     private StackPanel TaskPageActions(List<TaskDto> all)
@@ -60,12 +63,12 @@ public sealed partial class MainWindow
         var missing = TaskExamples.Where(e => all.All(t => t.Name != e.Name)).ToList();
         if (missing.Count > 0)
         {
-            var examples = PageAction("Add Examples", () => AddTaskExamples(missing), "GlyphImport");
+            var examples = PageAction("Add Examples", () => AddTaskExamples(missing), "GlyphSparkle");
             ToolTipService.SetToolTip(examples, "Add examples: " + string.Join(", ", missing.Select(e => e.Name)));
             bar.Children.Add(examples);
         }
         bar.Children.Add(PageAction("Run Command…", () => _ = MultiExecAsync(), "GlyphTerminal"));
-        bar.Children.Add(PageAction("Add Task…", () => _ = EditTaskAsync(null), "GlyphAdd"));
+        bar.Children.Add(PageAction("New Task…", () => _ = EditTaskAsync(null), "GlyphAdd"));
         return bar;
     }
 
@@ -80,8 +83,8 @@ public sealed partial class MainWindow
 
     private Border TaskCard(TaskDto t)
     {
-        var scope = TaskTargetStore.Load(t.Id);
-        var last = TaskLastResultStore.Load(t.Id);
+        var scope = LoadTaskScope(t);
+        var last = TaskLastResultStore.Load(TaskStoreKey.For(_library, t.Id));
         var commandText = t.Builtin ? TaskSummary(t) : string.Join(' ', new[] { t.Program }.Concat(t.Args));
         var command = new TextBlock { Text = commandText, FontFamily = new FontFamily(TaskMonoFont), TextTrimming = TextTrimming.CharacterEllipsis, IsTextSelectionEnabled = true };
         ToolTipService.SetToolTip(command, commandText);
@@ -89,7 +92,10 @@ public sealed partial class MainWindow
         {
             Padding = new Thickness(Ui.Double("Space8")),
             BorderThickness = new Thickness(1),
-            BorderBrush = Ui.Brush(RootGrid, "CardStrokeColorDefaultBrush"),
+            // Design audit U66: a surface and a stroke that differ from the sheet in both themes (Fluent's card stroke
+            // vanished on the dark sheet, so the tasks floated with no grouping).
+            Background = Ui.Brush(RootGrid, "DialogCommandBackgroundBrush"),
+            BorderBrush = Ui.Brush(RootGrid, "DialogStrokeBrush"),
             CornerRadius = new CornerRadius(Ui.Double("Space4")),
             Child = new StackPanel
             {
@@ -227,7 +233,7 @@ public sealed partial class MainWindow
     private async Task RunTaskSavedAsync(TaskDto t)
     {
         if (_modal is not null) return;
-        if (TaskTargetStore.Load(t.Id) is not { } scope) { await RunTaskAsync(t, null); return; }
+        if (LoadTaskScope(t) is not { } scope) { await RunTaskAsync(t, null); return; }
         var targets = TaskTargets(scope);
         if (targets.Count == 0) { await RunTaskOnAsync(t); return; }
         await RunTaskOnTargetsAsync(t, targets);
@@ -315,12 +321,12 @@ internal static class TaskLastResultStore
         catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException) { return []; }
     }
 
-    internal static TaskLastResult? Load(string taskId) => Read().GetValueOrDefault(taskId);
+    internal static TaskLastResult? Load(string key) => Read().GetValueOrDefault(key);
 
-    internal static void Save(string taskId, string summary)
+    internal static void Save(string key, string summary)
     {
         if (summary.Length == 0) return;
-        var all = new Dictionary<string, TaskLastResult>(Read()) { [taskId] = new TaskLastResult(summary, DateTime.UtcNow) };
+        var all = new Dictionary<string, TaskLastResult>(Read()) { [key] = new TaskLastResult(summary, DateTime.UtcNow) };
         try
         {
             Directory.CreateDirectory(System.IO.Path.GetDirectoryName(Path)!);
@@ -332,3 +338,10 @@ internal static class TaskLastResultStore
 
 [JsonSerializable(typeof(Dictionary<string, TaskLastResult>))]
 internal sealed partial class TaskLastJson : JsonSerializerContext { }
+
+/// <summary>The key both task stores use: the library file and the task id, so libraries never share a scope or a result.</summary>
+internal static class TaskStoreKey
+{
+    internal static string For(LibraryClient library, string taskId) =>
+        (library.Path.Length == 0 ? "" : System.IO.Path.GetFullPath(library.Path).ToLowerInvariant()) + "|" + taskId;
+}

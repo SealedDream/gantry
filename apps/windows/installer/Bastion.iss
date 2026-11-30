@@ -97,7 +97,9 @@ Name: "{group}\{#AppName}"; Filename: "{app}\{#AppExe}"; Comment: "Remote connec
 Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; Comment: "Remote connections: SSH, RDP, VNC, web"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\{#AppExe}"; Description: "Launch {#AppName}"; Flags: nowait postinstall skipifsilent
+; runasoriginaluser: an all-users (elevated) setup must not start the app elevated; Windows blocks drag and drop
+; in an elevated app (COMException 0x80004005, mac-windows-diff row 1).
+Filename: "{app}\{#AppExe}"; Description: "Launch {#AppName}"; Flags: nowait postinstall skipifsilent runasoriginaluser
 
 [Code]
 var

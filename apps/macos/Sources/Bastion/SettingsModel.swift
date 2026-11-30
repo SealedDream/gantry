@@ -9,13 +9,13 @@ final class SettingsModel {
     /// Pages and commands this frontend provides for the core's `link` settings.
     /// `check-updates` only when the build has an update channel (it also gates the launch check).
     static let handledLinks = ["defaults:ssh", "defaults:rdp", "defaults:vnc", "defaults:web", "ssh-sources", "ssh-import",
-                               "credential-manager", "vaultwarden", "lock-credentials", "workspace-manager", "keyboard-shortcuts", "terminal-themes", "window-launch", "window-current-size", "library-auto-hide", "full-screen-dock", "tab-groups", "vertical-tabs", "tab-previews", "header-style",
+                               "credential-manager", "vaultwarden", "lock-credentials", "workspace-manager", "keyboard-shortcuts", "terminal-themes", "window-launch", "window-current-size", "library-auto-hide", "full-screen-dock", "tab-groups", "vertical-tabs", "tab-previews",
                                // UI-06: window colours follow the terminal theme (`WindowTones.swift`).
                                "window-tones",
                                // LOG-ERRCODES: Detailed logging (`DetailedLog.swift`).
                                "detailed-log",
                                // Terminal features this frontend implements (`settings.rs` `terminal-*`).
-                               "terminal-font-family", "terminal-ligatures", "terminal-cursor-style", "terminal-bell", "terminal-program-notifications",
+                               "terminal-font-family", "terminal-ligatures", "terminal-cursor-style", "terminal-bell", "terminal-program-notifications", "terminal-program-title",
                                "terminal-scrollback", "terminal-copy-on-select", "terminal-confirm-close", "terminal-session-bar",
                                // `SecretPasteboard` clears a copied password after this setting's time (A3-S1).
                                "secret-clipboard-lifetime",
@@ -57,7 +57,7 @@ final class SettingsModel {
             self.error = "Settings could not be read and are not being saved: \(error)"
         }
         reload()
-        TelnetPolicy.settings = self
+        HeaderStyle.migrate(self)
     }
 
     func value(_ id: String) -> String {

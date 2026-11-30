@@ -14,7 +14,7 @@ use crate::model::{Guest, GuestKind, PowerState, Snapshot};
 pub const ALLOW_CHANGES: &str = "allow-changes";
 /// Names of snapshots taken from the tree: `gantry-1`, `gantry-2`, …
 pub const NAME_PREFIX: &str = "gantry-";
-pub const TREE_COLUMNS: [&str; 3] = ["Name", "State", "Taken"];
+pub const TREE_COLUMNS: [&str; 3] = ["Name", "Created", "Description"];
 
 pub const TAKE: &str = "snapshot-take";
 pub const ROLLBACK: &str = "snapshot-rollback";
@@ -135,10 +135,21 @@ pub fn snapshot_items(node: &str, vmid: u64, snaps: &[Snapshot], may_change: boo
             label: s.name.clone(),
             icon: None,
             has_children: false,
-            cells: vec![Cell::Text(if s.vmstate != 0 { "snapshot, with RAM" } else { "snapshot" }.into()), Cell::Text(taken(s.snaptime))],
+            cells: vec![Cell::Text(taken(s.snaptime)), Cell::Text(describe(s))],
             menu: snapshot_menu(may_change),
         })
         .collect()
+}
+
+/// The description column: the user's text, and "with RAM" when the snapshot kept the guest's memory; "—" for neither.
+fn describe(s: &Snapshot) -> String {
+    let text = s.description.trim();
+    match (text.is_empty(), s.vmstate != 0) {
+        (true, false) => "—".into(),
+        (true, true) => "With RAM".into(),
+        (false, false) => text.to_string(),
+        (false, true) => format!("{text} (with RAM)"),
+    }
 }
 
 /// The first free `gantry-N` name.

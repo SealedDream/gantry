@@ -3,6 +3,7 @@
 //! to a temporary name first and rename into place, so an interrupted transfer never leaves a
 //! truncated file under the real name.
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use russh_sftp::client::SftpSession;
 use russh_sftp::protocol::OpenFlags;
@@ -12,6 +13,13 @@ use crate::error::{CoreError, Result};
 use crate::ssh::SshSession;
 
 const CHUNK: usize = 64 * 1024;
+
+/// A cancel flag nobody sets, for the copies that cannot be cancelled.
+static NEVER: AtomicBool = AtomicBool::new(false);
+
+fn cancelled(flag: &AtomicBool) -> bool {
+    flag.load(Ordering::Acquire)
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EntryKind {
@@ -159,6 +167,17 @@ impl Sftp {
 
     /// `upload`, calling `progress` with the bytes sent so far after each chunk.
     pub async fn upload_with_progress(&self, local: &Path, remote: &str, overwrite: bool, progress: &(dyn Fn(u64) + Sync)) -> Result<u64> {
+        self.upload_cancellable(local, remote, overwrite, progress, &NEVER).await
+    }
+
+    /// `upload_with_progress` that stops when `cancel` is set: between chunks and once more just
+    /// before the temporary file is renamed into place. A cancelled upload removes its temporary
+    /// file (or remembers it for the next sweep), leaves `remote` as it was and returns
+    /// [`CoreError::Cancelled`]. Once the rename has started the upload completes and returns Ok.
+    pub async fn upload_cancellable(&self, local: &Path, remote: &str, overwrite: bool, progress: &(dyn Fn(u64) + Sync), cancel: &AtomicBool) -> Result<u64> {
+        if cancelled(cancel) {
+            return Err(CoreError::Cancelled);
+        }
         if !overwrite && self.exists(remote).await? {
             return Err(CoreError::Invalid(format!("{remote} already exists on the server")));
         }
@@ -170,15 +189,20 @@ impl Sftp {
             .open_with_flags(&tmp, OpenFlags::CREATE | OpenFlags::EXCLUDE | OpenFlags::WRITE)
             .await
             .map_err(sftp_err)?;
-        let copied = copy(&mut src, &mut dst, progress).await;
+        let copied = copy(&mut src, &mut dst, progress, cancel).await;
         let closed = dst.shutdown().await;
         let sent = match (copied, closed) {
             (Ok(n), Ok(())) => n,
             (Err(e), _) | (_, Err(e)) => {
                 self.remove_or_remember(&tmp).await;
-                return Err(CoreError::Io(e));
+                return Err(if cancelled(cancel) { CoreError::Cancelled } else { CoreError::Io(e) });
             }
         };
+        // The commit boundary: after this check the rename runs to the end, so the result is true.
+        if cancelled(cancel) {
+            self.remove_or_remember(&tmp).await;
+            return Err(CoreError::Cancelled);
+        }
         // SFTP v3 rename never replaces, so a no-overwrite upload commits atomically here: a
         // file created at `remote` during the transfer makes this fail instead of being lost.
         let Err(first) = self.session.rename(&tmp, remote).await else {
@@ -231,13 +255,30 @@ impl Sftp {
 
     /// `download`, calling `progress` with the bytes received so far after each chunk.
     pub async fn download_with_progress(&self, remote: &str, local: &Path, overwrite: bool, progress: &(dyn Fn(u64) + Sync)) -> Result<u64> {
+        self.download_cancellable(remote, local, overwrite, progress, &NEVER).await
+    }
+
+    /// `download_with_progress` that stops when `cancel` is set (between chunks and just before
+    /// the commit). The partial file is removed, `local` is left as it was, and the result is
+    /// [`CoreError::Cancelled`]. Once the commit has started it completes and returns Ok.
+    pub async fn download_cancellable(&self, remote: &str, local: &Path, overwrite: bool, progress: &(dyn Fn(u64) + Sync), cancel: &AtomicBool) -> Result<u64> {
+        if cancelled(cancel) {
+            return Err(CoreError::Cancelled);
+        }
         crate::localfile::check_download_target(local)?;
         if !overwrite && local.exists() {
             return Err(CoreError::Invalid(format!("{} already exists", local.display())));
         }
         let mut src = self.session.open(remote).await.map_err(sftp_err)?;
         let mut part = crate::localfile::PartFile::create(local).await?;
-        let n = copy(&mut src, &mut part.file, progress).await?;
+        let n = match copy(&mut src, &mut part.file, progress, cancel).await {
+            Ok(n) => n,
+            Err(_) if cancelled(cancel) => return Err(CoreError::Cancelled),
+            Err(e) => return Err(e.into()),
+        };
+        if cancelled(cancel) {
+            return Err(CoreError::Cancelled); // dropping `part` removes the partial file
+        }
         part.commit(local, overwrite).await?;
         Ok(n)
     }
@@ -345,7 +386,9 @@ impl Sftp {
     }
 }
 
-async fn copy<R, W>(src: &mut R, dst: &mut W, progress: &(dyn Fn(u64) + Sync)) -> std::io::Result<u64>
+/// Copies `src` to `dst` in chunks, reporting bytes after each. Stops with an `Interrupted` error
+/// as soon as `cancel` is set (checked before every chunk).
+async fn copy<R, W>(src: &mut R, dst: &mut W, progress: &(dyn Fn(u64) + Sync), cancel: &AtomicBool) -> std::io::Result<u64>
 where
     R: tokio::io::AsyncRead + Unpin,
     W: tokio::io::AsyncWrite + Unpin,
@@ -353,6 +396,9 @@ where
     let mut buf = vec![0u8; CHUNK];
     let mut total = 0u64;
     loop {
+        if cancelled(cancel) {
+            return Err(std::io::Error::new(std::io::ErrorKind::Interrupted, "cancelled"));
+        }
         let n = src.read(&mut buf).await?;
         if n == 0 {
             break;
@@ -363,6 +409,34 @@ where
     }
     dst.flush().await?;
     Ok(total)
+}
+
+#[cfg(test)]
+mod copy_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn copy_stops_when_cancelled_mid_transfer() {
+        let data = vec![7u8; CHUNK * 4];
+        let flag = AtomicBool::new(false);
+        let mut out = Vec::new();
+        let stop_after_two = |n: u64| {
+            if n >= 2 * CHUNK as u64 {
+                flag.store(true, Ordering::Release);
+            }
+        };
+        let err = copy(&mut data.as_slice(), &mut out, &stop_after_two, &flag).await.unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::Interrupted);
+        assert_eq!(out.len(), 2 * CHUNK, "no chunk is written after the cancel");
+    }
+
+    #[tokio::test]
+    async fn copy_without_cancel_copies_everything() {
+        let data = vec![1u8; CHUNK * 2 + 5];
+        let mut out = Vec::new();
+        assert_eq!(copy(&mut data.as_slice(), &mut out, &|_| {}, &NEVER).await.unwrap(), data.len() as u64);
+        assert_eq!(out, data);
+    }
 }
 
 #[cfg(test)]

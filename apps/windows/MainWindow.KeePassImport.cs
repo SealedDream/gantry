@@ -38,7 +38,18 @@ public sealed partial class MainWindow
         {
             if (await PickFileAsync("*") is { } k) { keyFile = k; keyLabel.Text = Path.GetFileName(k); }
         };
-        var keyRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = Ui.Double("Space8"), Children = { Ui.Text("Key file", "BodyStrongTextBlockStyle"), keyLabel, chooseKey } };
+        // Design audit U60: one label style in the form. "Key file" sits above as the password box's header does, with
+        // the chosen file and Choose… on the row below.
+        keyLabel.VerticalAlignment = VerticalAlignment.Center;
+        var keyRow = new StackPanel
+        {
+            Spacing = Ui.Double("Space4"),
+            Children =
+            {
+                Ui.Text("Key file", "BodyTextStyle"),
+                new StackPanel { Orientation = Orientation.Horizontal, Spacing = Ui.Double("Space8"), Children = { keyLabel, chooseKey } },
+            },
+        };
         var error = Ui.Text("", "CaptionTextStyle");
         bool ValidateKey()
         {
@@ -84,7 +95,8 @@ public sealed partial class MainWindow
         var list = new StackPanel { Spacing = Ui.Double("Space4") };
         foreach (var r in rows) list.Children.Add(KeePassPreviewRow(r));
         var scroller = new ScrollViewer { Content = list, MaxHeight = 280 };
-        var choice = new RadioButtons { Header = "Already in the vault", SelectedIndex = 0, IsEnabled = dup > 0 };
+        // U42: the duplicate rule only when something is already in the vault (was shown disabled).
+        var choice = new RadioButtons { Header = "Already in the vault", SelectedIndex = 0, Visibility = dup > 0 ? Visibility.Visible : Visibility.Collapsed };
         foreach (var label in new[] { "Skip", "Replace", "Keep both" }) choice.Items.Add(label);
         AutomationProperties.SetName(choice, "Already in the vault");
         ToolTipService.SetToolTip(choice, "Skip keeps the saved credential. Replace overwrites its username and password. Keep both adds a second one.");

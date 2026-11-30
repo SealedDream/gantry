@@ -76,6 +76,7 @@ struct SessionLogsView: View {
             TableColumn("Size") { Text(ByteCountFormatter.string(fromByteCount: $0.bytes, countStyle: .file)).monospacedDigit() }
                 .width(min: 60, ideal: 70)
         }
+        .dsTable()
         .contextMenu(forSelectionType: SessionLogFile.ID.self) { ids in
             Button("Open") { open(ids) }
             Button("Show in Finder") { reveal(ids) }

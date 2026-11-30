@@ -28,7 +28,7 @@ if (Array.IndexOf(args, "--make") is >= 0 and var mk && mk + 1 < args.Length)
 // ---- 1. Words (the packet's text) ----
 Step("title", DocumentOriginText.Title == "Did you make this library?");
 Step("buttons", DocumentOriginText.MadeIt == "I made it" && DocumentOriginText.SentIt == "Someone sent it");
-Step("body names the library", DocumentOriginText.Body("Ops") == "\"Ops\" has not been opened on this device before. If someone else sent it to you, Bastion will ask before using any saved login it names.");
+Step("body names the library", DocumentOriginText.Body("Ops") == "\"Ops\" has not been opened on this device before. If someone else sent it to you, Gantry will ask before using any saved login it names.");
 
 // ---- 2. The real core ----
 if (!args.Contains("--no-core"))

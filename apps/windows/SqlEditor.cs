@@ -91,6 +91,14 @@ public sealed partial class SqlEditor : UserControl
         set => SetState(new(string.Join('\r', SqlEditorModel.SplitLines(value ?? "")), 0, 0));
     }
 
+    /// <summary>Puts the caret at the end and scrolls it into view: a log opens at its newest line.</summary>
+    public void ScrollToEnd()
+    {
+        var end = _text.Length;
+        _box.Document.Selection.SetRange(end, end);
+        _box.Document.Selection.ScrollIntoView(Microsoft.UI.Text.PointOptions.None);
+    }
+
     /// <summary>Whether the completion list is open (UI tests).</summary>
     internal bool CompletionsOpen => _popup.IsOpen;
 

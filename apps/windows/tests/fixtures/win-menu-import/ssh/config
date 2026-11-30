@@ -1,0 +1,6 @@
+Host alpha-fix
+    HostName alpha.example.test
+    User admin
+
+Host beta-fix
+    HostName beta.example.test

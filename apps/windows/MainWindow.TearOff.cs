@@ -41,6 +41,7 @@ public sealed partial class MainWindow
         if (!IsDocked(tab) || _closed) return null;
         // A torn-off tab leaves its group: groups live in this window's strip.
         if (tab.Group is not null) tab.Group = null;
+        if (tab.Pinned) { tab.Pinned = false; StylePinned(tab); } // as on the Mac: a tab in its own window is not pinned
         var scale = RootGrid.XamlRoot?.RasterizationScale ?? 1.0;
         var size = new SizeInt32(
             (int)(Math.Max(SessionHost.ActualWidth, TornOffMinWidth) * scale),

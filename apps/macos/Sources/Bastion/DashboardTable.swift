@@ -421,8 +421,8 @@ final class DashboardTableView: NSTableView {
     }
 }
 
-/// One table row drawn as a single view: every shown column's text (and the name's protocol
-/// symbol, the login's lock) drawn at that column's place, with no subviews. Accessibility gives
+/// One table row drawn as a single view: every shown column's text (and the name's type tile,
+/// the login's lock) drawn at that column's place, with no subviews. Accessibility gives
 /// one static-text element per shown column, with the labels the separate cells had.
 final class DashboardRowView: NSTableRowView {
     static let identifier = NSUserInterfaceItemIdentifier("folder-dashboard-row")
@@ -460,8 +460,8 @@ final class DashboardRowView: NSTableRowView {
     private func content(_ column: String, _ r: DashboardRow) -> (text: String, symbol: String?, tint: NSColor?, after: Bool, label: String) {
         switch column {
         case "name":
-            let tint = r.hostColor.flatMap(HostColors.color(hex:)) ?? .secondaryLabelColor
-            return (r.name, r.isFolder ? "folder" : protocolSymbol(r.proto ?? ""), tint, false, r.isFolder ? "Folder \(r.name)" : r.name)
+            // The type tile is drawn by `draw` (nameTile), the same image as the sidebar row's.
+            return (r.name, nil, nil, false, r.isFolder ? "Folder \(r.name)" : r.name)
         case "login":
             let lock = locked && !r.isFolder && r.login != "None"
             return (r.login, lock ? "lock" : nil, .secondaryLabelColor, true, lock ? "\(r.login), credentials locked" : r.login)
@@ -481,7 +481,16 @@ final class DashboardRowView: NSTableRowView {
             let c = content(id, r)
             let inner = rect.insetBy(dx: DS.Space.xxs, dy: 0)
             var textRect = inner
-            if let name = c.symbol, let image = Self.symbol(name) {
+            if id == "name", let tile = Self.nameTile(r) {
+                // The sidebar's icon (owner 2026-11-27, WIN-MAIN-POLISH): the coloured type tile, the folder outline for a
+                // folder, at the sidebar's 16 px; no colour bar.
+                let side = Icons.tileSide(Self.tilePointSize)
+                let y = rect.minY + ((rect.height - side) / 2).rounded()
+                tile.draw(in: NSRect(x: inner.minX, y: y, width: side, height: side), from: .zero, operation: .sourceOver,
+                          fraction: 1, respectFlipped: true, hints: nil)
+                textRect.origin.x += side + DS.Space.xs
+                textRect.size.width -= side + DS.Space.xs
+            } else if let name = c.symbol, let image = Self.symbol(name) {
                 let size = image.size
                 let y = rect.minY + ((rect.height - size.height) / 2).rounded()
                 let tint = emphasized ? NSColor.alternateSelectedControlTextColor : (c.tint ?? .secondaryLabelColor)
@@ -555,6 +564,12 @@ final class DashboardRowView: NSTableRowView {
 
     private static func width(_ text: String, _ column: String) -> CGFloat {
         ceil((text as NSString).size(withAttributes: [.font: column == "address" ? mono : plain]).width)
+    }
+
+    /// The sidebar rows' icon size (a 13 pt symbol is a 16 px tile, `Icons.tileSide`).
+    private static let tilePointSize: CGFloat = 13
+    @MainActor private static func nameTile(_ r: DashboardRow) -> NSImage? {
+        Icons.image(r.isFolder ? "folder" : (r.proto ?? ""), pointSize: tilePointSize)
     }
 
     @MainActor private static var symbols: [String: NSImage] = [:]

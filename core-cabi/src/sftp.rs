@@ -124,6 +124,49 @@ pub unsafe extern "C" fn bastion_sftp_upload_progress(s: *const BastionSftp, loc
     })
 }
 
+/// The host's cancel byte as a flag (0 = run, 1 = stop); `None` for NULL.
+unsafe fn cancel_flag<'a>(cancel: *const u8) -> Option<&'a std::sync::atomic::AtomicBool> {
+    (!cancel.is_null()).then(|| &*(cancel as *const std::sync::atomic::AtomicBool))
+}
+
+static NO_CANCEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// `bastion_sftp_download_progress` that stops when the host sets `*cancel` to 1 (ER-C04): over
+/// SFTP between chunks and just before the commit. A cancelled download removes its partial
+/// file, leaves `local` as it was and fails with "cancelled". Once the commit has started it
+/// completes and returns the bytes. SCP and FTPS check `*cancel` only before they start.
+///
+/// # Safety
+/// As `bastion_sftp_download_progress`; `cancel` NULL or a byte holding 0 or 1 that outlives the
+/// call (the host writes it from another thread).
+#[no_mangle]
+pub unsafe extern "C" fn bastion_sftp_download_cancellable(s: *const BastionSftp, remote: *const c_char, local: *const c_char, overwrite: u8, progress: *mut u64, cancel: *const u8, err: *mut *mut c_char) -> i64 {
+    let cell = progress_cell(progress);
+    let flag = cancel_flag(cancel).unwrap_or(&NO_CANCEL);
+    guarded(err, -1, || {
+        let report = |n: u64| { if let Some(c) = cell { c.store(n, std::sync::atomic::Ordering::Relaxed) } };
+        let n = sftp(s)?.download_progress_cancellable(&required(remote, "remote")?, &required(local, "local")?, overwrite != 0, &report, flag).map_err(|e| e.to_string())?;
+        Ok(n as i64)
+    })
+}
+
+/// `bastion_sftp_upload_progress` that stops when the host sets `*cancel` to 1, as
+/// `bastion_sftp_download_cancellable`. A cancelled upload removes its remote temporary file and
+/// leaves `remote` as it was.
+///
+/// # Safety
+/// As `bastion_sftp_download_cancellable`.
+#[no_mangle]
+pub unsafe extern "C" fn bastion_sftp_upload_cancellable(s: *const BastionSftp, local: *const c_char, remote: *const c_char, overwrite: u8, progress: *mut u64, cancel: *const u8, err: *mut *mut c_char) -> i64 {
+    let cell = progress_cell(progress);
+    let flag = cancel_flag(cancel).unwrap_or(&NO_CANCEL);
+    guarded(err, -1, || {
+        let report = |n: u64| { if let Some(c) = cell { c.store(n, std::sync::atomic::Ordering::Relaxed) } };
+        let n = sftp(s)?.upload_progress_cancellable(&required(local, "local")?, &required(remote, "remote")?, overwrite != 0, &report, flag).map_err(|e| e.to_string())?;
+        Ok(n as i64)
+    })
+}
+
 /// Create the remote directory `path`. Returns 0, or -1 and sets `*err`.
 ///
 /// # Safety

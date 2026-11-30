@@ -50,11 +50,16 @@ public sealed partial class MainWindow
 
         var shown = _shownDocument;
         items.Add(new MenuFlyoutSeparator());
-        items.Add(DocItem("Save Document As…", (_, _) => _ = SaveDocumentAsAsync(shown!), enabled: shown is not null));
-        items.Add(DocItem("Document Properties…", (_, _) => _ = DocumentPropertiesAsync(shown!), enabled: shown is not null));
-        items.Add(DocItem("Lock Document", (_, _) => LockDocument(shown!), enabled: shown?.Info.Protected == true));
-        items.Add(DocItem("Close Document", (_, _) => _ = CloseDocumentAsync(shown!), enabled: shown is not null));
-        items.Add(new MenuFlyoutSeparator());
+        // Design audit U61: the document actions are listed only while a document is shown; with Personal they would
+        // be a row of disabled items.
+        if (shown is not null)
+        {
+            items.Add(DocItem("Save Document As…", (_, _) => _ = SaveDocumentAsAsync(shown), enabled: true));
+            items.Add(DocItem("Document Properties…", (_, _) => _ = DocumentPropertiesAsync(shown), enabled: true));
+            items.Add(DocItem("Lock Document", (_, _) => LockDocument(shown), enabled: shown.Info.Protected));
+            items.Add(DocItem("Close Document", (_, _) => _ = CloseDocumentAsync(shown), enabled: true));
+            items.Add(new MenuFlyoutSeparator());
+        }
         items.Add(DocItem($"Import Document into {PersonalName}…", (_, _) => _ = ImportDocumentAsync(), enabled: !_demo));
     }
 
@@ -63,7 +68,13 @@ public sealed partial class MainWindow
         items.Add(ShowItem(PersonalName, null, _shownDocument is null));
         foreach (var doc in _documents.Where(d => !IsPersonalPath(d.Info.Path))) items.Add(ShowItem(Label(doc), doc, doc == _shownDocument));
         if (_shownDocument is null && App.Personal is not null && !_demo)
+        {
+            items.Add(new MenuFlyoutSeparator());
+            items.Add(DocItem("Show in Explorer", (_, _) => ShowPersonalInExplorer(), tooltip: PersonalDocument.ChosenPath));
             items.Add(DocItem($"Rename {PersonalName}…", (_, _) => _ = RenamePersonalAsync()));
+            items.Add(DocItem("Change Password…", (_, _) => _ = ChangePersonalPasswordAsync()));
+            items.Add(DocItem("Back Up", (_, _) => BackUpPersonal()));
+        }
     }
 
     /// <summary>Owner point 33: Personal can be renamed (the name inside the document; the file keeps its name).</summary>
@@ -98,7 +109,7 @@ public sealed partial class MainWindow
     private static bool IsPersonalPath(string? path)
     {
         if (App.Personal is null || string.IsNullOrEmpty(path)) return false;
-        try { return string.Equals(Path.GetFullPath(path), Path.GetFullPath(PersonalDocument.DefaultPath), StringComparison.OrdinalIgnoreCase); }
+        try { return string.Equals(Path.GetFullPath(path), Path.GetFullPath(PersonalDocument.ChosenPath), StringComparison.OrdinalIgnoreCase); }
         catch (Exception e) when (e is ArgumentException or NotSupportedException or PathTooLongException) { return false; }
     }
 
@@ -114,11 +125,13 @@ public sealed partial class MainWindow
         return item;
     }
 
-    private RadioMenuFlyoutItem ShowItem(string text, DocumentClient? doc, bool current)
+    /// <summary>A library to show. U61: the shown one has a check mark, as in the app's other menus (a radio item drew
+    /// a bullet); the menu is rebuilt on every change, and a click on the shown one keeps it checked.</summary>
+    private ToggleMenuFlyoutItem ShowItem(string text, DocumentClient? doc, bool current)
     {
-        var item = new RadioMenuFlyoutItem { Text = text, GroupName = "shown-document", IsChecked = current };
+        var item = new ToggleMenuFlyoutItem { Text = text, IsChecked = current };
         AutomationProperties.SetName(item, "Show " + text);
-        item.Click += (_, _) => _ = ShowByHandAsync(doc);
+        item.Click += (_, _) => { item.IsChecked = true; _ = ShowByHandAsync(doc); };
         return item;
     }
 
@@ -458,6 +471,9 @@ public sealed partial class MainWindow
     {
         var box = new TextBox { Header = "File", Text = initial };
         AutomationProperties.SetName(box, "Document file");
+        // Design audit U55: a long path is cut inside the box; the whole path is in the tooltip and follows edits.
+        ToolTipService.SetToolTip(box, initial);
+        box.TextChanged += (_, _) => ToolTipService.SetToolTip(box, box.Text);
         var browse = new Button { Content = "Browse…", VerticalAlignment = VerticalAlignment.Bottom };
         browse.Click += async (_, _) =>
         {

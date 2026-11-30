@@ -15,8 +15,7 @@ final class TriggerRuntime {
     private(set) var loadError: String?
     private final class WeakTerminal { weak var terminal: Terminal?; init(_ t: Terminal) { terminal = t } }
     private var terminals: [WeakTerminal] = []
-    private var timer: Timer?
-    static let pollInterval: TimeInterval = 1
+    private let poller = MainPoller(interval: .seconds(1))
 
     private init() {
         let path = LibraryModel.dataDir.appendingPathComponent("triggers.json").path
@@ -46,19 +45,18 @@ final class TriggerRuntime {
     }
 
     private func startTimer() {
-        guard timer == nil else { return }
-        timer = Timer.scheduledTimer(withTimeInterval: Self.pollInterval, repeats: true) { _ in
-            MainActor.assumeIsolated { TriggerRuntime.shared.poll() }
-        }
+        poller.start { [weak self] in self?.poll() ?? false }
     }
 
-    private func poll() {
+    /// One pass over the open terminals. Returns false when none are left, which stops the poller.
+    private func poll() -> Bool {
         terminals.removeAll { $0.terminal == nil }
-        if terminals.isEmpty { timer?.invalidate(); timer = nil; return }
+        if terminals.isEmpty { return false }
         for w in terminals {
             guard let t = w.terminal else { continue }
             for e in t.takeTriggerEvents() { notify(e) }
         }
+        return true
     }
 
     private func notify(_ e: TriggerEventView) {
@@ -101,6 +99,7 @@ struct TriggerManagerView: View {
                     TableColumn("Pattern") { t in Text(verbatim: t.pattern).font(DS.Font.caption.monospaced()).lineLimit(1) }
                     TableColumn("Action") { t in Text(Self.actions(t)).font(DS.Font.caption).foregroundStyle(.secondary) }
                 }
+                .dsTable()
                 .contextMenu(forSelectionType: String.self) { ids in
                     if let t = triggers.first(where: { $0.id == ids.first }) {
                         Button("Edit…") { editing = t }
@@ -225,7 +224,7 @@ private struct TriggerEditSheet: View {
                 Toggle("Notify when a new line matches", isOn: $trigger.notify)
                 Toggle("Enabled", isOn: $trigger.enabled)
             }
-            .formStyle(.grouped)
+            .dsForm()
             Text("A regular expression, for example ERROR|FATAL. Matching is bounded, so a pattern can't slow the terminal down.")
                 .font(DS.Font.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             if let problem { Text(problem).font(DS.Font.caption).foregroundStyle(.red) }

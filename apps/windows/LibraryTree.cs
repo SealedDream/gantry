@@ -137,6 +137,9 @@ public sealed partial class LibraryTree : Grid
 
     internal int DepthOf(TreeItem item) => _index.TryGetValue(item, out var i) && i < _depths.Count ? _depths[i] : 0;
 
+    /// <summary>Whether the row's top-level ancestor is a section heading (its rows then start one level further left).</summary>
+    internal bool UnderHeading(TreeItem item) => _roots is { } roots && roots.Count > 0 && roots[0].IsHeading && DepthOf(item) > 0;
+
     /// <summary>
     /// The row's 1-based place among its siblings and their count (UIA PositionInSet / SizeOfSet), so a screen reader
     /// says "3 of 5" as it does in the TreeView. Siblings are the open rows at the same depth under the same parent.
@@ -340,7 +343,10 @@ public sealed partial class LibraryTree : Grid
     internal void RowInvoked(LibraryRow row)
     {
         if (_suppressInvoke) { _suppressInvoke = false; return; }
-        if (row.Item is { } item) ItemInvoked?.Invoke(this, new LibraryTreeInvokedEventArgs(item));
+        if (row.Item is not { } item) return;
+        // A click anywhere on a section heading (Favorites, Library, Other sessions) shows or hides it, as on the Mac.
+        if (item.IsHeading) { Toggle(item); return; }
+        ItemInvoked?.Invoke(this, new LibraryTreeInvokedEventArgs(item));
     }
 
     /// <summary>Select the row at <paramref name="index"/>, scroll it into view and focus it.</summary>

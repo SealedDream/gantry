@@ -7,31 +7,6 @@ import BastionCore
 // workspace menu names the current context), so the canvas segment holds its items at the
 // default window size instead of pushing them into the overflow menu.
 
-/// Leading edge, beside the library toggle: open sessions and +. In the root toolbar, not the
-/// sidebar column's: items leaving with the column made NSToolbar rebuild and re-lay out mid-slide,
-/// so hiding the library stuttered while the inspector slid smoothly (owner feedback 4, 2026-11-07).
-/// Everything that used to sit in the "More" menu lives in the menu bar (owner feedback 12).
-struct LibraryToolbar: ToolbarContent {
-    let addMenu: AddMenuState
-    let commands: Commands
-    let sel: LibrarySelection
-    let shortcuts: ShortcutsModel
-
-    var body: some ToolbarContent {
-        let _ = RenderCount.hit("LibraryToolbar")
-        // Read when an add action runs, so the toolbar does not re-render per selection.
-        let folder = { [sel, commands] in sel.id.flatMap { commands.model.folder(id: $0) != nil ? $0 : nil } }
-        ToolbarItemGroup(placement: .navigation) {
-            // Owner 2026-11-05 (c): open sessions on the far left, beside the sidebar toggle.
-            OpenSessionsMenu()
-            AddToolbarButton(state: addMenu, help: shortcuts.help("Add a connection or folder", "add"),
-                             addFolder: { [commands] in commands.run("new-subfolder", on: folder()) },
-                             addConnection: { [commands] in
-                                 if $0 == AddMenu.fromTemplate { commands.newFromTemplate = ParentTarget(id: folder()) }
-                                 else { commands.addConnection = ParentTarget(id: folder(), protocolName: $0) } })
-        }
-    }
-}
 
 /// Whether the + popover shows. An object, not a binding: the toolbar's inputs must stay the same
 /// value from one window update to the next (`MainWindowToolbar`), and a binding's captured value
@@ -165,48 +140,6 @@ final class AddPopoverButton: NSButton, NSPopoverDelegate {
     }
 }
 
-/// Over the session canvas: the tab strip on the leading edge, filling the width; actions on
-/// the trailing edge. Shortcuts live in the menu bar (`AppMenus`); tooltips name them.
-struct SessionToolbar: ToolbarContent {
-    let sel: LibrarySelection
-    let commands: Commands
-    let sessions: SessionsModel
-    let router: AppRouter
-    let shortcuts: ShortcutsModel
-
-    var body: some ToolbarContent {
-        let _ = RenderCount.hit("SessionToolbar")
-        // Tabs beside the traffic lights: the window has no separate tab row. The item is always
-        // there (no width without tabs): created for a burst of 40+ tabs, as a workspace opens
-        // them, NSToolbar measured it before layout and hid the strip in the » menu.
-        // Its own hosting view (no toolbar rebuild per tab switch). Its width follows the session
-        // area through the hosting view's intrinsic size; no new identity per width step: that
-        // rebuilt the toolbar 150 ms after every panel slide, the ~90 ms post-slide stall
-        // (MAC-LIBRARY-SLIDE). The width no longer depends on whether tabs are open (nm-22).
-        ToolbarItem(placement: .navigation) { HostedTabStrip().id(sessions.stripIdentity) }
-            // Flat tabs straight on the bar (owner 2026-11-17): no glass capsule around the strip.
-            .flatToolbarItem()
-        // Everything else sits on the trailing edge (owner UX spec 2026-11-04 §4): the tabs take the
-        // width between the library toggle and these items. Workspaces live in the library
-        // sidebar's header, the File and Window menus and the palette (`WorkspaceMenuItems`).
-        ToolbarItemGroup(placement: .primaryAction) {
-            FindToolbarButton(sessions: sessions, shortcuts: shortcuts)
-            // The route opens the popover (`ContentView.open`), as ⌘L and the menu do.
-            ToolbarSymbolButton(symbol: "bolt", label: "Quick Connect", help: shortcuts.help("Quick Connect to an address", "quick-connect")) { [router] in
-                router.open("quick-connect")
-            }
-            connectionMenu
-            SplitToolbarMenu(sessions: sessions, router: router, shortcuts: shortcuts)
-        }
-    }
-
-    /// Click runs the selection's default action (⌘↩); the arrow lists every registry action.
-    /// AppKit, observing the selection itself: as a SwiftUI Menu reading `sel.id` in this body,
-    /// every library click rebuilt the toolbar group (nm-22: the 280 ms first-select stall).
-    private var connectionMenu: some View {
-        ConnectToolbarControl(sel: sel, commands: commands, help: shortcuts.help("Default action for the selection", "default-action") + "; the arrow lists every action")
-    }
-}
 
 // Find and Split enable only while the selected tab has a terminal. They are AppKit controls
 // that observe that one fact themselves: as SwiftUI views their disabled state changing (the
@@ -465,12 +398,7 @@ struct MainWindowToolbar: ViewModifier {
         let ready = launch.isOpen && DocumentGate.shared.isOpen
         // Built after the first frame (LaunchGate): the toolbar bridge dominated launch time.
         content.background(InspectorAccessoryInstaller(router: router, shortcuts: shortcuts)).toolbar {
-            if ready && HeaderStyle.isCompact(settings) {
-                CompactToolbar(sessions: sessions)
-            } else if ready {
-                LibraryToolbar(addMenu: addMenu, commands: commands, sel: sel, shortcuts: shortcuts)
-                SessionToolbar(sel: sel, commands: commands, sessions: sessions, router: router, shortcuts: shortcuts)
-            }
+            if ready { CompactToolbar(sessions: sessions) }
         }
     }
 }

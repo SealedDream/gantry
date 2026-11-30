@@ -98,7 +98,7 @@ struct AnsibleRunView: View {
                 Stepper("Verbosity: \(verbosity)", value: $verbosity, in: 0...5)
                 preview
             }
-            .formStyle(.grouped)
+            .dsForm()
             if let message = problem {
                 HStack {
                     Text(message).font(DS.Font.caption).foregroundStyle(.red).lineLimit(2)

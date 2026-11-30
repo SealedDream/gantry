@@ -96,24 +96,51 @@ public sealed partial class MainWindow
             return;
         }
 
+        // List first, as on the Mac (parity row 19): the list or an empty state with a + − ✎ … bar; Add and Edit swap in
+        // the form with Cancel / Save, and Save goes back to the list.
         var editor = new TriggerEditor();
-        var list = new ListView { SelectionMode = ListViewSelectionMode.Single, MaxHeight = 200 };
+        var list = new ListView { SelectionMode = ListViewSelectionMode.Single, MaxHeight = 240 };
         AutomationProperties.SetName(list, "Trigger list");
-        var empty = new TextBlock { Text = "No triggers yet. Fill in the form to add one.", TextWrapping = TextWrapping.Wrap };
-        AutomationProperties.SetName(empty, empty.Text);
         var status = new TextBlock { TextWrapping = TextWrapping.Wrap };
         AutomationProperties.SetAutomationId(status, "TriggerStatus");
         var alerts = new TextBlock { TextWrapping = TextWrapping.Wrap, Style = Ui.Style("CaptionTextBlockStyle") };
         AutomationProperties.SetAutomationId(alerts, "TriggerAlerts");
+        var listView = new StackPanel { Spacing = Ui.Double("Space8") };
+        var editView = new StackPanel { Spacing = Ui.Double("Space8"), Visibility = Visibility.Collapsed };
 
         void SetStatus(string text) { status.Text = text; AutomationProperties.SetName(status, text); }
 
         void ShowAlerts()
         {
-            var text = _triggerAlerts.Count == 0 ? "No alerts yet." : "Recent alerts: " + string.Join(" · ", _triggerAlerts.Take(TriggerAlertsShown));
+            var text = _triggerAlerts.Count == 0 ? "" : "Recent alerts: " + string.Join(" · ", _triggerAlerts.Take(TriggerAlertsShown));
             alerts.Text = text;
+            alerts.Visibility = text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
             AutomationProperties.SetName(alerts, text);
         }
+
+        void ShowEdit(TriggerDto? t)
+        {
+            editor.Load(t);
+            SetStatus("");
+            listView.Visibility = Visibility.Collapsed;
+            editView.Visibility = Visibility.Visible;
+        }
+
+        void ShowList()
+        {
+            editView.Visibility = Visibility.Collapsed;
+            listView.Visibility = Visibility.Visible;
+        }
+
+        TriggerDto? Selected() => list.SelectedIndex >= 0 && list.SelectedIndex < all.Count ? all[list.SelectedIndex] : null;
+
+        var empty = SheetEmptyState("GlyphSearch", "No triggers", "Highlight terminal output that matches a pattern, or get a notification when it appears.",
+            "Add Trigger…", () => ShowEdit(null));
+        var remove = new Button { IsEnabled = false }.Quiet("GlyphDelete", "Delete");
+        AutomationProperties.SetName(remove, "Remove trigger");
+        var edit = new Button { IsEnabled = false }.Quiet("GlyphEdit", "Edit…");
+        AutomationProperties.SetName(edit, "Edit trigger");
+        var tools = new StackPanel { Orientation = Orientation.Horizontal, Spacing = Ui.Double("Space4") };
 
         void Refill(string? select)
         {
@@ -122,18 +149,19 @@ public sealed partial class MainWindow
             list.ItemsSource = all.Select(TriggerLine).ToList();
             list.Visibility = all.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
             empty.Visibility = all.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-            var i = select is null ? -1 : all.ToList().FindIndex(t => t.Id == select);
-            list.SelectedIndex = i;
-            if (i < 0) editor.Load(null);
+            tools.Visibility = all.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
+            list.SelectedIndex = select is null ? -1 : all.ToList().FindIndex(t => t.Id == select);
             ShowAlerts();
         }
 
-        list.SelectionChanged += (_, _) => { if (list.SelectedIndex >= 0 && list.SelectedIndex < all.Count) editor.Load(all[list.SelectedIndex]); };
+        list.SelectionChanged += (_, _) => remove.IsEnabled = edit.IsEnabled = Selected() is not null;
+        list.DoubleTapped += (_, _) => { if (Selected() is { } t) ShowEdit(t); };
+        edit.Click += (_, _) => { if (Selected() is { } t) ShowEdit(t); };
 
-        var add = new Button { Content = Ui.IconLabel(Ui.Icon("GlyphAdd"), "New trigger") };
-        AutomationProperties.SetName(add, "New trigger");
-        add.Click += (_, _) => { list.SelectedIndex = -1; editor.Load(null); SetStatus(""); };
-        var save = new Button { Content = "Save trigger", Style = Ui.Style("AccentButtonStyle") };
+        var add = new Button().Quiet("GlyphAdd", "Add Trigger…");
+        AutomationProperties.SetName(add, "Add trigger");
+        add.Click += (_, _) => { list.SelectedIndex = -1; ShowEdit(null); };
+        var save = new Button { Content = "Save", Style = Ui.Style("AccentButtonStyle") };
         AutomationProperties.SetName(save, "Save trigger");
         save.Click += (_, _) =>
         {
@@ -142,23 +170,22 @@ public sealed partial class MainWindow
             try { id = Triggers.Save(dto); }
             catch (BastionException ex) { SetStatus(Capitalised(ex.Message)); return; }
             Refill(id);
+            ShowList();
             SetStatus(ReapplyTriggers() is { } err ? Capitalised(err) : $"Saved {dto.Name}.");
         };
-        var remove = new Button { Content = "Remove" }.Quiet("GlyphDelete", "Remove trigger");
-        AutomationProperties.SetName(remove, "Remove trigger");
+        var cancel = new Button { Content = "Cancel" };
+        AutomationProperties.SetName(cancel, "Cancel trigger edit");
+        cancel.Click += (_, _) => { ShowList(); SetStatus(""); };
         remove.Click += (_, _) =>
         {
-            if (editor.EditingId is not { } id) { SetStatus("Pick a trigger to remove."); return; }
-            var name = editor.EditingName;
-            try { Triggers.Remove(id); }
+            if (Selected() is not { } t) return;
+            try { Triggers.Remove(t.Id); }
             catch (BastionException ex) { SetStatus(Capitalised(ex.Message)); return; }
             Refill(null);
-            SetStatus(ReapplyTriggers() is { } err ? Capitalised(err) : $"Removed {name}.");
+            SetStatus(ReapplyTriggers() is { } err ? Capitalised(err) : $"Removed {t.Name}.");
         };
 
-        var import = new Button { Content = "Import…" }.Quiet("GlyphImport", "Import triggers");
-        AutomationProperties.SetName(import, "Import triggers");
-        import.Click += async (_, _) =>
+        async Task ImportAsync()
         {
             if (await PickTriggersFile(save: false) is not { } file) return;
             try
@@ -168,35 +195,54 @@ public sealed partial class MainWindow
                 SetStatus(ReapplyTriggers() is { } err ? Capitalised(err) : $"Imported {n} trigger(s).");
             }
             catch (Exception ex) when (ex is BastionException or IOException or UnauthorizedAccessException) { SetStatus(Capitalised(ex.Message)); }
-        };
-        var export = new Button { Content = "Export…" }.Quiet("GlyphUpload", "Export triggers");
-        AutomationProperties.SetName(export, "Export triggers");
-        export.Click += async (_, _) =>
+        }
+
+        async Task ExportAsync()
         {
             if (all.Count == 0) { SetStatus("No triggers to export."); return; }
             if (await PickTriggersFile(save: true) is not { } file) return;
             try { await File.WriteAllTextAsync(file, Triggers.Export()); SetStatus($"Exported {all.Count} trigger(s)."); }
             catch (Exception ex) when (ex is BastionException or IOException or UnauthorizedAccessException) { SetStatus(Capitalised(ex.Message)); }
-        };
+        }
 
-        var intro = new TextBlock { Text = "Highlight terminal output or get notified when it matches a pattern (a regular expression). Rules apply to every terminal.", TextWrapping = TextWrapping.Wrap };
-        var body = new StackPanel { Spacing = 10 };
-        body.Children.Add(intro);
-        body.Children.Add(add);
-        body.Children.Add(empty);
-        body.Children.Add(list);
-        body.Children.Add(editor.Body);
-        body.Children.Add(new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { save, remove } });
-        body.Children.Add(new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { import, export } });
-        body.Children.Add(status);
-        body.Children.Add(alerts);
+        var import = new MenuFlyoutItem { Text = "Import…" };
+        AutomationProperties.SetName(import, "Import triggers");
+        import.Click += (_, _) => _ = ImportAsync();
+        var export = new MenuFlyoutItem { Text = "Export…" };
+        AutomationProperties.SetName(export, "Export triggers");
+        export.Click += (_, _) => _ = ExportAsync();
+        var more = new Button { Flyout = new MenuFlyout { Items = { import, export } } }.Quiet("GlyphMore", "More: Import, Export");
+        AutomationProperties.SetName(more, "More trigger actions");
+
+        // U37: with no triggers the empty state's Add Trigger… is the one add action; the list tools show only with a list.
+        // "…" (Import, Export) stays, so a set of triggers can be imported into an empty list.
+        tools.Children.Add(add);
+        tools.Children.Add(remove);
+        tools.Children.Add(edit);
+        var bar = new Grid();
+        bar.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        bar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        bar.Children.Add(tools);
+        Grid.SetColumn(more, 1);
+        bar.Children.Add(more);
+        listView.Children.Add(empty);
+        listView.Children.Add(list);
+        listView.Children.Add(bar);
+        listView.Children.Add(alerts);
+        editView.Children.Add(editor.Body);
+        editView.Children.Add(new StackPanel
+        {
+            Orientation = Orientation.Horizontal, Spacing = Ui.Double("Space8"), HorizontalAlignment = HorizontalAlignment.Right,
+            Children = { cancel, save },
+        });
+        var body = new StackPanel { Spacing = Ui.Double("Space8"), Children = { listView, editView, status } };
         Refill(null);
 
         // Alerts that arrive while the dialog is open show up without reopening it.
         var redraw = new DispatcherTimer { Interval = TriggerPollInterval };
         redraw.Tick += (_, _) => ShowAlerts();
         redraw.Start();
-        try { await ShowModal("Triggers", body, primary: "Close", cancel: null, wide: true); }
+        try { await ShowModal("Triggers", body, primary: "Done", cancel: null, wide: true); }
         finally { redraw.Stop(); }
     }
 

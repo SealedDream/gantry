@@ -43,6 +43,12 @@ final class Commands {
     var addConnection: ParentTarget?
     /// A manager dialog open as a panel in the main window (`InWindowPanel.swift`).
     var panel: WindowPanel?
+    /// The panel on screen: a connect form wins over a manager panel (it was a sheet over it before).
+    var shownPanel: WindowPanel? { connectRequest != nil ? .connect : panel }
+    /// Escape, Cancel or a finished connect: closes what `shownPanel` shows.
+    func closeShownPanel() {
+        if connectRequest != nil { connectSheetClosed() } else { panel = nil }
+    }
     /// Text the sidebar's "Search or connect" field hands to Quick Connect when nothing in the tree matches.
     var quickConnectPrefill: String?
     var editing: EditorTarget?
@@ -401,11 +407,8 @@ final class Commands {
     /// The connect sheet closed (connected or cancelled): present the next one.
     func connectSheetClosed() {
         connectRequest = nil
-        // Let the closing sheet finish before presenting the next one.
-        Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(350))
-            advance()
-        }
+        // The next queued request on the next turn (the form is a window panel: no closing animation to wait for).
+        Task { @MainActor in advance() }
     }
 
     private func advance() {
@@ -505,6 +508,8 @@ struct MoveRequest: Identifiable {
 /// One connect sheet to show. `library` is set for a Quick Connect target (an unsaved library);
 /// `layout` is the split tree to rebuild after a workspace's terminal tab connects.
 struct ConnectRequest {
+    /// Tells one request from the next for the same connection (the UI driver waits for this one to close).
+    let id = UUID()
     let connection: ConnectionView
     let mode: ConnectMode
     var library: Library? = nil

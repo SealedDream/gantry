@@ -803,9 +803,12 @@ impl SessionManager {
         cols: u16,
         rows: u16,
     ) -> FfiResult<Arc<Terminal>> {
-        let sink = self.activity_sink(&library, &connection_id, &login);
-        let mut prepared = self.prepare(&library, &connection_id, username, login, jump_trust, jump_logins)?;
-        let (session, record) = RUNTIME.block_on(self.dialer.dial_recorded(&prepared, trust_fingerprint.as_deref(), sink))?;
+        let (mut prepared, (session, record)) = self.with_fallback(&library, &connection_id, username, login, |username, login| {
+            let sink = self.activity_sink(&library, &connection_id, &login);
+            let prepared = self.prepare(&library, &connection_id, username, login, jump_trust.clone(), jump_logins.clone())?;
+            let dialled = RUNTIME.block_on(self.dialer.dial_recorded(&prepared, trust_fingerprint.as_deref(), sink))?;
+            Ok((prepared, dialled))
+        })?;
         // Trust given for this dial is now in known_hosts; reconnects verify strictly.
         prepared.hops.iter_mut().for_each(|h| h.trust = None);
         // A terminal that cannot be opened on the new connection ends the session it began.
@@ -823,9 +826,12 @@ impl SessionManager {
         jump_trust: HashMap<String, String>,
         jump_logins: HashMap<String, SshLogin>,
     ) -> FfiResult<Arc<crate::sftp::FilesBrowser>> {
-        let sink = self.activity_sink(&library, &connection_id, &login);
-        let mut prepared = self.prepare(&library, &connection_id, username, login, jump_trust, jump_logins)?;
-        let (session, record) = RUNTIME.block_on(self.dialer.dial_recorded(&prepared, trust_fingerprint.as_deref(), sink))?;
+        let (mut prepared, (session, record)) = self.with_fallback(&library, &connection_id, username, login, |username, login| {
+            let sink = self.activity_sink(&library, &connection_id, &login);
+            let prepared = self.prepare(&library, &connection_id, username, login, jump_trust.clone(), jump_logins.clone())?;
+            let dialled = RUNTIME.block_on(self.dialer.dial_recorded(&prepared, trust_fingerprint.as_deref(), sink))?;
+            Ok((prepared, dialled))
+        })?;
         // SCP connections (servers without the SFTP subsystem) browse over `scp` and POSIX commands.
         let (kind, protocol) = if prepared.conn.protocol == bastion_core::model::Protocol::Scp { (crate::sftp::SshFiles::Scp, "scp") } else { (crate::sftp::SshFiles::Sftp, "sftp") };
         // Same rules as a supervised terminal: opt-in, strict host keys, brokered leases only.
@@ -929,6 +935,21 @@ impl SessionManager {
     }
 }
 
+/// Most logins tried after the first fails, so a long list cannot run into the server's
+/// failed-attempt lockout (fail2ban, MaxAuthTries across connections).
+const MAX_FALLBACK_LOGINS: usize = 5;
+
+#[uniffi::export]
+impl SessionManager {
+    /// The imported key files of `connection_id` (its `IdentityFile`s in OpenSSH order, that
+    /// exist on this computer). An app with no saved login for an imported host connects with the
+    /// first; the others are tried after it (owner 2026-11-27).
+    pub fn identity_files(&self, library: Arc<Library>, connection_id: String) -> FfiResult<Vec<String>> {
+        let conn = library.resolve(parse_id(&connection_id)?)?;
+        Ok(bastion_core::sshworkflow::identity_files(&conn).into_iter().map(|p| p.to_string_lossy().into_owned()).collect())
+    }
+}
+
 impl SessionManager {
     /// Where a connect to `connection_id` with `login` is recorded; `None` while the history
     /// is off (or the id is not one, which the connect itself reports).
@@ -936,6 +957,48 @@ impl SessionManager {
         let connection = parse_id(connection_id).ok()?;
         let vault = self.vault.lock().unwrap_or_else(|e| e.into_inner()).clone();
         recording::sink(&self.data_dir, library, connection, recording::login_source(login, library, vault.as_deref(), connection))
+    }
+
+    /// The logins to try, in order, when `login` is refused (owner 2026-11-27, like OpenSSH trying
+    /// each IdentityFile): after a vault login the connection may use without asking, its other
+    /// such logins (a folder's backup keys); then, for an imported host, its key files. Only after
+    /// an automatic login: a login the user picked or typed is never swapped for another.
+    pub(crate) fn fallback_logins(&self, library: &Arc<Library>, connection_id: &str, login: &SshLogin) -> Vec<SshLogin> {
+        let Ok(conn) = parse_id(connection_id).and_then(|id| Ok(library.resolve(id)?)) else { return Vec::new() };
+        let files: Vec<String> = bastion_core::sshworkflow::identity_files(&conn).into_iter().map(|p| p.to_string_lossy().into_owned()).collect();
+        let key_files = |skip: Option<&str>| files.iter().filter(|f| Some(f.as_str()) != skip).map(|f| SshLogin::KeyFile { path: f.clone(), passphrase: None }).collect::<Vec<_>>();
+        match login {
+            SshLogin::Vault { credential_id } => {
+                let Some(vault) = self.vault.lock().unwrap_or_else(|e| e.into_inner()).clone() else { return Vec::new() };
+                let Ok(candidates) = vault.login_candidates(library.clone(), connection_id.to_string(), false) else { return Vec::new() };
+                if !candidates.iter().any(|c| c.auto_use && &c.credential_id == credential_id) {
+                    return Vec::new();
+                }
+                let vaults = candidates.into_iter().filter(|c| c.auto_use && &c.credential_id != credential_id).map(|c| SshLogin::Vault { credential_id: c.credential_id });
+                vaults.chain(key_files(None)).take(MAX_FALLBACK_LOGINS).collect()
+            }
+            // The app opened an imported host with its first key file and no passphrase.
+            SshLogin::KeyFile { path, passphrase: None } if files.first() == Some(path) => key_files(Some(path)).into_iter().take(MAX_FALLBACK_LOGINS).collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Run `attempt` with `login`, then with each fallback login while the server refuses the
+    /// sign-in. Any other failure (an unknown or changed host key, the network) stops at once. A
+    /// user name the user typed is kept; one that was the refused credential's own follows the
+    /// next login.
+    fn with_fallback<T>(&self, library: &Arc<Library>, connection_id: &str, username: String, login: SshLogin, mut attempt: impl FnMut(String, SshLogin) -> FfiResult<T>) -> FfiResult<T> {
+        let rest = self.fallback_logins(library, connection_id, &login);
+        let own = self.login_username(&login, String::new()).unwrap_or_default();
+        let follows = username.trim().is_empty() || username == own;
+        let mut result = attempt(username.clone(), login);
+        for next in rest {
+            if !matches!(result, Err(FfiError::AuthFailed)) {
+                break;
+            }
+            result = attempt(if follows { String::new() } else { username.clone() }, next);
+        }
+        result
     }
 
     /// Open the shell of a freshly dialled connection and supervise it.
@@ -1293,3 +1356,7 @@ impl From<MouseActionView> for termmouse::MouseAction {
 #[cfg(test)]
 #[path = "a1_fu2_tests.rs"]
 mod a1_fu2_tests;
+
+#[cfg(test)]
+#[path = "multikey_tests.rs"]
+mod multikey_tests;

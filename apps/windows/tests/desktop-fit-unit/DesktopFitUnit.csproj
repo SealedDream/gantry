@@ -15,5 +15,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="..\..\DesktopFit.cs" Link="DesktopFit.cs" />
+    <Compile Include="..\..\LibraryRecovery.cs" Link="LibraryRecovery.cs" />
+    <Compile Include="..\..\TabViewport.cs" Link="TabViewport.cs" />
   </ItemGroup>
 </Project>

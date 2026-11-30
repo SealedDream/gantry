@@ -20,5 +20,7 @@
     <Compile Include="..\..\ExternalProviders.cs" Link="ExternalProviders.cs" />
     <!-- Two small app files the interop sources name (test hooks are off in this build). -->
     <Compile Include="..\..\TestHooks.cs;..\..\SecretClipboardLifetime.cs;..\..\ItemExtrasEdits.cs;..\..\LoginReuseTimes.cs;..\..\DesktopFit.cs" />
+    <!-- Interop\PersonalNative.cs reads LibraryFile since #1533. -->
+    <Compile Include="..\activity-console\LibraryFileStub.cs" />
   </ItemGroup>
 </Project>

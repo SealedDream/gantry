@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text;
@@ -35,7 +35,7 @@ public sealed partial class MainWindow
     {
         [DashColumn.Name] = ("Name", 220), [DashColumn.Address] = ("Address", 180), [DashColumn.Type] = ("Type", 120),
         [DashColumn.Status] = ("Status", 100), [DashColumn.User] = ("User", 120), [DashColumn.Login] = ("Login", 170),
-        [DashColumn.LastConnected] = ("Last connected", 150), [DashColumn.LastResult] = ("Last result", 170),
+        [DashColumn.LastConnected] = ("Last Connected", 150), [DashColumn.LastResult] = ("Last Result", 170),
         [DashColumn.Folder] = ("Folder", 200), [DashColumn.Tags] = ("Tags", 140), [DashColumn.Port] = ("Port", 70),
     };
 
@@ -64,6 +64,7 @@ public sealed partial class MainWindow
     private List<DashRow> _dashVisible = [];
     private readonly HashSet<string> _dashSelected = new();
     private HashSet<string> _dashConnected = new();
+    private HashSet<string> _dashReconnecting = new();
     private DashColumn _dashSort = DashColumn.Name;
     private bool _dashDescending;
     private bool _dashSyncing;
@@ -75,14 +76,18 @@ public sealed partial class MainWindow
 
     private ListView _dashList = null!;
     private Grid _dashHeaderRow = null!;
-    private TextBlock _dashTitle = null!, _dashPath = null!, _dashCounts = null!;
+    private TextBlock _dashTitle = null!, _dashCounts = null!, _dashErrorText = null!;
+    private Button _dashHistory = null!, _dashLogs = null!;
+    private bool _dashError;
+    private static readonly FontFamily DashMonoFont = new("Cascadia Mono, Consolas");
     private TextBox _dashFilter = null!;
     private CheckBox _dashSubfoldersBox = null!;
+    private StackPanel _dashOptions = null!;
     private StackPanel _dashEmpty = null!, _dashWide = null!;
     private ScrollViewer _dashTable = null!;
     private Button _dashConnect = null!, _dashDisconnect = null!, _dashRunTask = null!, _dashMove = null!, _dashDelete = null!, _dashProperties = null!;
     private DropDownButton _dashMore = null!;
-    private MenuFlyoutItem _dashMoreRunTask = null!, _dashMoreMove = null!, _dashMoreDelete = null!, _dashMoreProperties = null!;
+    private MenuFlyoutItem _dashMoreRunTask = null!, _dashMoreMove = null!, _dashMoreDelete = null!, _dashMoreProperties = null!, _dashMoreDisconnect = null!;
 
     private bool DashboardShown => _dash is { Visibility: Visibility.Visible };
 
@@ -109,13 +114,16 @@ public sealed partial class MainWindow
         DashPhaseStart();
         EnsureDashboard();
         if (_dashFolderId != folderId) { _dashSelected.Clear(); _dashFolderId = folderId; }
+        _dashFilter.Visibility = Visibility.Visible; // collapsed by the start-up warm-up (WarmDashboardStep)
         _dash!.Visibility = Visibility.Visible;
+        StartPage.Visibility = Visibility.Collapsed; // hidden under the dashboard (ApplyHome)
         if (_dashShownOnce) { LoadDashboardRows(); return; }
         _dashShownOnce = true;
         // First show: the page's layout in this frame, the rows in the next one, so the click or key that opened it does
         // not pay for both at once. Its controls and templates are usually made at idle already (PrewarmDashboard). The
         // load is queued from the first layout pass, so it runs after that frame and not before it.
-        _dashTitle.Text = TreeItem.Find(_roots, folderId)?.Name ?? "Folder";
+        _dashTitle.Text = TreeItem.Find(_roots, folderId)?.Name ?? "Library";
+        ToolTipService.SetToolTip(_dashTitle, _dashTitle.Text); // the title trims with an ellipsis in a narrow workspace
         EventHandler<object>? laidOut = null;
         laidOut = (_, _) =>
         {
@@ -133,9 +141,11 @@ public sealed partial class MainWindow
     private void HideFolderDashboard()
     {
         if (_dash is null) return;
+        var wasShown = DashboardShown;
         _dash.Visibility = Visibility.Collapsed;
         _dashFolderId = null;
         _dashSelected.Clear();
+        if (wasShown) ApplyHome(); // the start page comes back where it belongs
     }
 
     /// <summary>The user picked a session (tab click, tab menu, Ctrl+Tab, Ctrl+number, Show Session): the session comes
@@ -155,6 +165,9 @@ public sealed partial class MainWindow
     {
         tab.ConnectionId = connectionId;
         RefreshFolderDashboard();
+        // Group tabs by folder: an SSH tab is tied only after it connects, so the grouping queued when the tab opened
+        // saw no connection and left it ungrouped (#1539 tabgroup3). Group again now that the folder is known.
+        if (connectionId is not null) QueueAutoGroup();
     }
 
     /// <summary>The library and the connected set the rows were last loaded from.</summary>
@@ -170,7 +183,8 @@ public sealed partial class MainWindow
     {
         if (!DashboardShown || _dashFolderId is null) return;
         if (TreeItem.Find(_roots, _dashFolderId) is null) { HideFolderDashboard(); return; }
-        if (ReferenceEquals(_dashLoadedRoots, _roots) && _dashConnected.SetEquals(LiveConnectionIds)) return;
+        if (ReferenceEquals(_dashLoadedRoots, _roots) && _dashConnected.SetEquals(LiveConnectionIds)
+            && _dashReconnecting.SetEquals(ReconnectingConnectionIds)) return;
         LoadDashboardRows();
     }
 
@@ -201,7 +215,8 @@ public sealed partial class MainWindow
         if (_dashList.Items.Count == 0 && _dashVisible.Count > DashRowsPerFrame) BindDashRowsInSteps(DashRowsPerFrame, fill);
         else BindDashRows();
         var empty = _dashSorted.Count == 0;
-        _dashEmpty.Visibility = empty ? Visibility.Visible : Visibility.Collapsed;
+        _dashErrorText.Visibility = _dashError ? Visibility.Visible : Visibility.Collapsed;
+        _dashEmpty.Visibility = empty && !_dashError ? Visibility.Visible : Visibility.Collapsed;
         _dashTable.Visibility = empty ? Visibility.Collapsed : Visibility.Visible;
         UpdateDashState();
     }
@@ -239,14 +254,16 @@ public sealed partial class MainWindow
     private void UpdateDashState()
     {
         var selection = DashSelection();
-        var connected = _dashSorted.Count(r => _dashConnected.Contains(r.Id));
+        var connected = _dashSorted.Count(r => _dashConnected.Contains(r.Id) && !_dashReconnecting.Contains(r.Id)); // Mac counts "Connected" rows only
         var shown = _dashVisible.Count == _dashSorted.Count ? Plural(_dashSorted.Count, "item") : $"{_dashVisible.Count} of {Plural(_dashSorted.Count, "item")}";
-        _dashCounts.Text = $"{shown} · {connected} connected · {selection.Count} selected";
+        // As the Mac: "N items · M connected", and "· K selected" only when something is selected.
+        _dashCounts.Text = $"{shown} · {connected} connected" + (selection.Count > 0 ? $" · {selection.Count} selected" : "");
+        ToolTipService.SetToolTip(_dashCounts, _dashCounts.Text);
         AutomationProperties.SetName(_dashCounts, _dashCounts.Text);
 
         var connections = selection.Where(r => !r.Dto.IsFolder).ToList();
         _dashConnect.IsEnabled = connections.Any(r => !_dashConnected.Contains(r.Id));
-        _dashDisconnect.IsEnabled = connections.Any(r => _dashConnected.Contains(r.Id));
+        _dashDisconnect.IsEnabled = _dashMoreDisconnect.IsEnabled = connections.Any(r => _dashConnected.Contains(r.Id));
         _dashRunTask.IsEnabled = _dashMoreRunTask.IsEnabled = connections.Count > 0;
         _dashMove.IsEnabled = _dashMoreMove.IsEnabled = selection.Count > 0;
         _dashDelete.IsEnabled = _dashMoreDelete.IsEnabled = selection.Count > 0;
@@ -337,7 +354,7 @@ public sealed partial class MainWindow
         AutomationProperties.SetAutomationId(names, "folder-dashboard-delete-names");
         body.Children.Add(new ScrollViewer { Content = names, MaxHeight = Ui.Double("DialogWidth") / 2 });
         var title = rows.Count == 1 ? (rows[0].Dto.IsFolder ? "Delete folder?" : "Delete connection?") : $"Delete {rows.Count} items?";
-        if (!await ShowModal(title, body, primary: "Delete", cancel: "Cancel", focusCancel: true)) return;
+        if (!await ShowModal(title, body, primary: "Delete", cancel: "Cancel", focusCancel: true, destructive: true)) return;
         var keep = _dashFolderId;
         var anyFolder = rows.Any(r => r.Dto.IsFolder);
         await Mutate(() =>
@@ -385,30 +402,23 @@ public sealed partial class MainWindow
         _dashFilterTimer.IsRepeating = false;
         _dashFilterTimer.Tick += (_, _) => ApplyDashFilter();
 
-        _dash = new Grid { Background = Ui.Brush(RootGrid, "LayerBackgroundBrush"), Padding = Ui.Thickness("DialogPadding"), RowSpacing = Ui.Double("Space8") };
+        // As the Mac: the header (title, counts, one toolbar) padded, a divider, then the table edge to edge.
+        _dash = new Grid { Background = Ui.Brush(RootGrid, "LayerBackgroundBrush") };
         AutomationProperties.SetName(_dash, "Folder dashboard");
         AutomationProperties.SetAutomationId(_dash, "folder-dashboard");
-        for (var i = 0; i < 3; i++) _dash.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        _dash.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        foreach (var h in new[] { GridLength.Auto, GridLength.Auto, new GridLength(1, GridUnitType.Star) })
+            _dash.RowDefinitions.Add(new RowDefinition { Height = h });
 
-        _dashTitle = Ui.Text("", "SubtitleTextStyle");
-        _dashTitle.TextTrimming = TextTrimming.CharacterEllipsis;
-        AutomationProperties.SetHeadingLevel(_dashTitle, AutomationHeadingLevel.Level1);
-        _dashPath = Ui.Text("", "CaptionSecondaryTextStyle");
-        _dashPath.TextTrimming = TextTrimming.CharacterEllipsis;
-        _dashCounts = Ui.Text("", "BodySecondaryTextStyle");
-        AutomationProperties.SetAutomationId(_dashCounts, "folder-dashboard-counts");
-        AutomationProperties.SetLiveSetting(_dashCounts, AutomationLiveSetting.Polite);
-        _dash.Children.Add(new StackPanel { Spacing = Ui.Double("Space4"), Children = { _dashTitle, _dashPath, _dashCounts } });
-
-        var controls = BuildDashControls();
-        Grid.SetRow(controls, 1);
-        _dash.Children.Add(controls);
-        var actions = BuildDashActions();
-        Grid.SetRow(actions, 2);
-        _dash.Children.Add(actions);
+        var header = new StackPanel { Padding = Ui.Thickness("DialogPadding"), Spacing = Ui.Double("Space8") };
+        header.Children.Add(BuildDashTitle());
+        header.Children.Add(BuildDashToolbar(BuildDashControls(), BuildDashActions()));
+        _dash.Children.Add(header);
+        var divider = new Border { Height = 1, Background = Ui.Brush(RootGrid, "DividerBrush") };
+        Grid.SetRow(divider, 1);
+        _dash.Children.Add(divider);
         var body = BuildDashBody();
-        Grid.SetRow(body, 3);
+        body.Padding = new Thickness(Ui.Double("Space8"), 0, Ui.Double("Space8"), 0);
+        Grid.SetRow(body, 2);
         _dash.Children.Add(body);
 
         Grid.SetRow(_dash, 1);
@@ -416,13 +426,97 @@ public sealed partial class MainWindow
         Workspace.Children.Add(_dash); // last child: it lies over the session area and the start page
     }
 
+    /// <summary>Title with History… on its right (Mac: folder name, then History and Logs), counts below.</summary>
+    private StackPanel BuildDashTitle()
+    {
+        _dashTitle = Ui.Text("", "SubtitleTextStyle");
+        _dashTitle.TextTrimming = TextTrimming.CharacterEllipsis;
+        _dashTitle.VerticalAlignment = VerticalAlignment.Center;
+        AutomationProperties.SetHeadingLevel(_dashTitle, AutomationHeadingLevel.Level1);
+        _dashHistory = new Button { Content = Ui.Icon("GlyphHistory"), Style = Ui.Style("SubtleButtonStyle") };
+        ToolTipService.SetToolTip(_dashHistory, "Sessions in this folder and its subfolders");
+        AutomationProperties.SetName(_dashHistory, "History");
+        AutomationProperties.SetAutomationId(_dashHistory, "folder-dashboard-history");
+        _dashHistory.Click += (_, _) =>
+        {
+            if (_dashFolderId is { } id) OpenActivityFor(("folder", id, TreeItem.Find(_roots, id)?.Name ?? "Folder"));
+        };
+        _dashLogs = new Button { Content = Ui.Icon("GlyphDocument"), Style = Ui.Style("SubtleButtonStyle") };
+        ToolTipService.SetToolTip(_dashLogs, "Session logs in this folder and its subfolders");
+        AutomationProperties.SetName(_dashLogs, "Logs");
+        AutomationProperties.SetAutomationId(_dashLogs, "folder-dashboard-logs");
+        _dashLogs.Click += (_, _) => { if (_dashFolderId is { } id) _ = ShowFolderLogsAsync(id); };
+        var line = new Grid { ColumnSpacing = Ui.Double("Space4") };
+        line.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        line.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        line.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        Grid.SetColumn(_dashHistory, 1);
+        Grid.SetColumn(_dashLogs, 2);
+        line.Children.Add(_dashTitle);
+        line.Children.Add(_dashHistory);
+        line.Children.Add(_dashLogs);
+        _dashCounts = Ui.Text("", "CaptionSecondaryTextStyle");
+        _dashCounts.TextTrimming = TextTrimming.CharacterEllipsis;
+        AutomationProperties.SetAutomationId(_dashCounts, "folder-dashboard-counts");
+        AutomationProperties.SetLiveSetting(_dashCounts, AutomationLiveSetting.Polite);
+        return new StackPanel { Spacing = Ui.Double("Space4"), Children = { line, _dashCounts } };
+    }
+
+    /// <summary>
+    /// Mac DashboardHeaderLayout: filter, subfolders, Columns and the actions on one line when they fit; otherwise the
+    /// actions go to a second line. Decided from the measured widths, not a fixed breakpoint.
+    /// </summary>
+    private Grid BuildDashToolbar(Grid controls, Grid actions)
+    {
+        var bar = new Grid { ColumnSpacing = Ui.Double("Space8"), RowSpacing = Ui.Double("Space8") };
+        bar.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        bar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        bar.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        bar.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        bar.Children.Add(controls);
+        bar.Children.Add(actions);
+        double Wanted(FrameworkElement e) { e.Measure(new Windows.Foundation.Size(double.PositiveInfinity, double.PositiveInfinity)); return e.DesiredSize.Width; }
+        void Place(double width)
+        {
+            var narrow = width < DashNarrowWidth;
+            _dashWide.Visibility = narrow ? Visibility.Collapsed : Visibility.Visible;
+            _dashMore.Visibility = narrow ? Visibility.Visible : Visibility.Collapsed;
+            // A very narrow workspace (800 px window with Library and inspector open): Disconnect joins the More menu
+            // rather than being cut by the edge (it measured 23 of 32 px), and the options go under the filter.
+            _dashDisconnect.Visibility = Visibility.Visible;
+            _dashMoreDisconnect.Visibility = Visibility.Collapsed;
+            if (narrow && Wanted(actions) > width)
+            {
+                _dashDisconnect.Visibility = Visibility.Collapsed;
+                _dashMoreDisconnect.Visibility = Visibility.Visible;
+            }
+            Grid.SetRow(_dashOptions, 0);
+            Grid.SetColumn(_dashOptions, 1);
+            if (Wanted(controls) > width)
+            {
+                Grid.SetRow(_dashOptions, 1);
+                Grid.SetColumn(_dashOptions, 0);
+            }
+            var oneLine = Wanted(controls) + bar.ColumnSpacing + Wanted(actions) <= width;
+            Grid.SetRow(actions, oneLine ? 0 : 1);
+            Grid.SetColumn(actions, oneLine ? 1 : 0);
+            Grid.SetColumnSpan(controls, oneLine ? 1 : 2);
+            actions.HorizontalAlignment = HorizontalAlignment.Left;
+        }
+        bar.SizeChanged += (_, e) => Place(e.NewSize.Width);
+        return bar;
+    }
+
     private Grid BuildDashControls()
     {
         var row = new Grid { ColumnSpacing = Ui.Double("Space8") };
-        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        // The filter column is capped, not the field: a capped field centred itself in the wider column, so it started
+        // well right of the title (audit row 42). Now it starts flush under the title, as on the Mac.
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star), MaxWidth = Ui.Double("DialogWidth") * 1.5 });
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        _dashFilter = new TextBox { PlaceholderText = "Filter", MinWidth = Ui.Double("Space32") * 4 };
+        row.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        row.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        _dashFilter = Ui.QuietField(new TextBox { PlaceholderText = "Filter", MinWidth = Ui.Double("Space32") * 4 });
         AutomationProperties.SetName(_dashFilter, "Filter this folder");
         AutomationProperties.SetAutomationId(_dashFilter, "folder-dashboard-filter");
         ToolTipService.SetToolTip(_dashFilter, "Name, address, user or tag. tag:name keeps only connections with that tag.");
@@ -436,22 +530,29 @@ public sealed partial class MainWindow
 
         _dashSubfoldersBox = new CheckBox { Content = "Include subfolders", MinWidth = 0 };
         AutomationProperties.SetName(_dashSubfoldersBox, "Include subfolders");
+        ToolTipService.SetToolTip(_dashSubfoldersBox, "Include subfolders");
         _dashSubfoldersBox.Click += (_, _) =>
         {
             if (_dashFolderId is not { } id) return;
             _dashSubfolders[id] = _dashSubfoldersBox.IsChecked == true; // per folder, for this run
             LoadDashboardRows();
         };
-        Grid.SetColumn(_dashSubfoldersBox, 1);
-        row.Children.Add(_dashSubfoldersBox);
 
-        var columns = new DropDownButton { Content = "Columns", Style = Ui.Style("SubtleButtonStyle") };
+        // U31: the subtle style has no chevron of its own; the label carries one, so it reads as a menu.
+        var columns = new DropDownButton
+        {
+            Style = Ui.Style("SubtleButtonStyle"),
+            Content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = Ui.Double("Space4"), Children = { Ui.Text("Columns", "BodyTextStyle"), Ui.Icon("GlyphChevronDown", "SmallIconSize") } },
+        };
         AutomationProperties.SetName(columns, "Choose columns");
         AutomationProperties.SetAutomationId(columns, "folder-dashboard-columns");
         ToolTipService.SetToolTip(columns, "Show or hide columns");
         columns.Flyout = DashColumnsFlyout(FlyoutPlacementMode.BottomEdgeAlignedRight);
-        Grid.SetColumn(columns, 2);
-        row.Children.Add(columns);
+        // Subfolders and Columns move under the filter when the line is too narrow (BuildDashToolbar), instead of the
+        // grid clipping the last column (Choose columns measured 18 px wide at 150 %, 1280 px).
+        _dashOptions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = Ui.Double("Space8"), Children = { _dashSubfoldersBox, columns } };
+        Grid.SetColumn(_dashOptions, 1);
+        row.Children.Add(_dashOptions);
         return row;
     }
 
@@ -468,11 +569,11 @@ public sealed partial class MainWindow
             return b;
         }
         _dashConnect = Action("Connect", "connect", () => _ = DashConnectAsync());
-        _dashDisconnect = Action("Disconnect", "disconnect", DashDisconnect, Ui.Icon("GlyphClose"));
-        _dashRunTask = Action("Run Task…", "run-task", () => ShowDashTaskMenu(_dashRunTask), Ui.Icon("GlyphTerminal"));
+        _dashDisconnect = Action("Disconnect", "disconnect", DashDisconnect, Ui.Icon("GlyphDisconnect"));
+        _dashRunTask = Action("Run Task…", "run-task", () => ShowDashTaskMenu(_dashRunTask), Ui.Icon("GlyphPlay"));
         _dashMove = Action("Move…", "move", () => _ = DashMoveAsync(), new AppIcon { Kind = "Folder" });
         _dashDelete = Action("Delete", "delete", () => _ = DashDeleteAsync(), Ui.Icon("GlyphDelete"));
-        _dashProperties = Action("Properties", "properties", () => _ = DashPropertiesAsync(), Ui.Icon("GlyphSettings"));
+        _dashProperties = Action("Properties", "properties", () => _ = DashPropertiesAsync(), Ui.Icon("GlyphSliders"));
 
         // A narrow workspace keeps Connect and Disconnect and moves the rest into one menu, so nothing is clipped.
         MenuFlyoutItem MoreItem(string label, Action click)
@@ -486,24 +587,21 @@ public sealed partial class MainWindow
         _dashMoreMove = MoreItem("Move…", () => _ = DashMoveAsync());
         _dashMoreDelete = MoreItem("Delete", () => _ = DashDeleteAsync());
         _dashMoreProperties = MoreItem("Properties", () => _ = DashPropertiesAsync());
+        _dashMoreDisconnect = MoreItem("Disconnect", DashDisconnect);
+        _dashMoreDisconnect.Visibility = Visibility.Collapsed;
         _dashMore = new DropDownButton
         {
             Content = Ui.Icon("GlyphMore"), Style = Ui.Style("SubtleButtonStyle"), Visibility = Visibility.Collapsed,
-            Flyout = new MenuFlyout { Items = { _dashMoreRunTask, _dashMoreMove, _dashMoreDelete, _dashMoreProperties } },
+            Flyout = new MenuFlyout { Items = { _dashMoreDisconnect, _dashMoreRunTask, _dashMoreMove, _dashMoreDelete, _dashMoreProperties } },
         };
         AutomationProperties.SetName(_dashMore, "More actions");
         ToolTipService.SetToolTip(_dashMore, "More actions");
 
         _dashWide = new StackPanel { Orientation = Orientation.Horizontal, Spacing = Ui.Double("Space4"), Children = { _dashRunTask, _dashMove, _dashDelete, _dashProperties } };
         var strip = new StackPanel { Orientation = Orientation.Horizontal, Spacing = Ui.Double("Space4"), Children = { _dashConnect, _dashDisconnect, _dashWide, _dashMore } };
-        var host = new Grid { Children = { strip } };
-        host.SizeChanged += (_, e) =>
-        {
-            var narrow = e.NewSize.Width < DashNarrowWidth;
-            _dashWide.Visibility = narrow ? Visibility.Collapsed : Visibility.Visible;
-            _dashMore.Visibility = narrow ? Visibility.Visible : Visibility.Collapsed;
-        };
-        return host;
+        // The fold is decided by the toolbar's width (BuildDashToolbar), not this strip's: the strip sizes to its own
+        // content, so it measured under DashNarrowWidth once folded and never unfolded (WIN-PARITY-B56, audit row 42).
+        return new Grid { Children = { strip } };
     }
 
     private Grid BuildDashBody()
@@ -511,11 +609,16 @@ public sealed partial class MainWindow
         var body = new Grid();
         _dashEmpty = new StackPanel { Spacing = Ui.Double("Space8"), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, Visibility = Visibility.Collapsed };
         _dashEmpty.Children.Add(Ui.Text("This folder is empty.", "BodySecondaryTextStyle"));
-        var add = new Button { Content = "Add connection", Style = Ui.Style("TextButtonStyle"), HorizontalAlignment = HorizontalAlignment.Center };
+        var add = new Button { Content = "Add Connection", HorizontalAlignment = HorizontalAlignment.Center };
         AutomationProperties.SetName(add, "Add connection to this folder");
         add.Click += NewConnection_Click; // the folder is the tree selection, so it becomes the parent
         _dashEmpty.Children.Add(add);
         body.Children.Add(_dashEmpty);
+        _dashErrorText = Ui.Text("Could not list this folder.", "BodySecondaryTextStyle");
+        _dashErrorText.Margin = Ui.Thickness("DialogPadding");
+        _dashErrorText.Visibility = Visibility.Collapsed;
+        AutomationProperties.SetAutomationId(_dashErrorText, "folder-dashboard-error");
+        body.Children.Add(_dashErrorText);
 
         // Header and rows scroll sideways together when the columns are wider than the page; the list scrolls itself.
         var table = new Grid();
@@ -531,6 +634,10 @@ public sealed partial class MainWindow
             ItemContainerTransitions = new Microsoft.UI.Xaml.Media.Animation.TransitionCollection(),
             ItemTemplate = (DataTemplate)XamlReader.Load("<DataTemplate xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation'><Grid /></DataTemplate>"),
         };
+        // U31: rows stretch to the list's width, so the last column fills the page as the header's does.
+        var dashRowStyle = new Style(typeof(ListViewItem)) { BasedOn = (Style)Application.Current.Resources["DefaultListViewItemStyle"] };
+        dashRowStyle.Setters.Add(new Setter(Control.HorizontalContentAlignmentProperty, HorizontalAlignment.Stretch));
+        _dashList.ItemContainerStyle = dashRowStyle;
         AutomationProperties.SetName(_dashList, "Folder contents");
         AutomationProperties.SetAutomationId(_dashList, "folder-dashboard-table");
         _dashList.ContainerContentChanging += DashList_ContainerContentChanging;
@@ -616,7 +723,7 @@ public sealed partial class MainWindow
         foreach (var c in _dashLayoutColumns)
         {
             var (title, width) = DashColumns[c];
-            _dashHeaderRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(width) });
+            _dashHeaderRow.ColumnDefinitions.Add(DashColumnDefinition(c, width, _dashLayoutColumns));
             var arrow = c == _dashSort ? (_dashDescending ? " ▼" : " ▲") : "";
             var label = Ui.Text(title + arrow, "BodyStrongTextStyle");
             label.TextTrimming = TextTrimming.CharacterEllipsis;
@@ -673,7 +780,15 @@ public sealed partial class MainWindow
         var nameCell = (Grid)grid.Children[0];
         SetDashText((TextBlock)nameCell.Children[0], row, DashColumn.Name);
         FillDashName(nameCell, row);
-        for (var i = 1; i < columns.Count; i++) SetDashText((TextBlock)grid.Children[i], row, columns[i]);
+        for (var i = 1; i < columns.Count; i++)
+        {
+            var cell = (TextBlock)grid.Children[i];
+            // Mac draws the address in the monospaced system font.
+            // U31: at a lighter weight, so the mono address does not read as bold beside the other columns.
+            if (columns[i] == DashColumn.Address) { cell.FontFamily = DashMonoFont; cell.FontWeight = Microsoft.UI.Text.FontWeights.SemiLight; }
+            else { cell.ClearValue(TextBlock.FontFamilyProperty); cell.ClearValue(TextBlock.FontWeightProperty); }
+            SetDashText(cell, row, columns[i]);
+        }
     }
 
     /// <summary>One cell's text. Plain Text where it can be (TextBlock's fast path); Runs only for the lock glyph.</summary>
@@ -716,7 +831,7 @@ public sealed partial class MainWindow
         grid.Children.Clear();
         grid.ColumnDefinitions.Clear();
         grid.Height = DashRowHeight;
-        foreach (var c in columns) grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(DashColumns[c].Width) });
+        foreach (var c in columns) grid.ColumnDefinitions.Add(DashColumnDefinition(c, DashColumns[c].Width, columns));
         var text = DashCellText();
         var nameGrid = new Grid { ColumnSpacing = Ui.Double("Space8") };
         nameGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(Ui.Double("Space4")) });
@@ -734,7 +849,10 @@ public sealed partial class MainWindow
     {
         var nameGrid = (Grid)grid.Children[0];
         var stripe = new Border { Width = Ui.Double("Space4"), Height = Ui.Double("IconSize"), VerticalAlignment = VerticalAlignment.Center };
-        var icon = new FontIcon { FontFamily = (FontFamily)Application.Current.Resources["SymbolFontFamily"], FontSize = Ui.Double("IconSize"), VerticalAlignment = VerticalAlignment.Center };
+        // The type icon: the sidebar's coloured tile (ConnectionIcon, docs/design/icons), or a font glyph for a type outside
+        // the set (FillDashName picks one).
+        var icon = new Grid { Width = Ui.Double("IconSize"), Height = Ui.Double("IconSize"), VerticalAlignment = VerticalAlignment.Center };
+        icon.Children.Add(new FontIcon { FontFamily = (FontFamily)Application.Current.Resources["SymbolFontFamily"], FontSize = Ui.Double("IconSize") });
         Grid.SetColumn(icon, 1);
         nameGrid.Children.Add(stripe);
         nameGrid.Children.Add(icon);
@@ -747,19 +865,48 @@ public sealed partial class MainWindow
         cells.Complete = true;
     }
 
+    /// <summary>
+    /// Design audit U31: every column keeps its width, and the last one also takes what is left of the page, so the
+    /// table fills the width; when the columns are wider than the page they keep their widths and the table scrolls.
+    /// </summary>
+    private static ColumnDefinition DashColumnDefinition(DashColumn column, double width, List<DashColumn> columns) =>
+        column == columns[^1]
+            ? new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star), MinWidth = width }
+            : new ColumnDefinition { Width = new GridLength(width) };
+
     private static TextBlock DashCellText() => new()
     {
         Style = Ui.Style("BodyTextStyle"), VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis,
         Padding = new Thickness(0, 0, Ui.Double("Space8"), 0),
     };
 
-    /// <summary>Protocol icon in the core's tint, and the host colour as a thin bar before it.</summary>
+    /// <summary>
+    /// The type icon, the same element as the sidebar row's (owner 2026-11-27, WIN-MAIN-POLISH): the coloured type tile
+    /// (ConnectionIcon) with the host colour as its tint, the folder art for a folder, else the row's font glyph. No colour
+    /// bar: drawn alone it read as a plain block where the icon belongs. Theme changes rebuild the rows.
+    /// </summary>
     private void FillDashName(Grid cell, DashRow row)
     {
         var stripe = (Border)cell.Children[1]; // [0] is the name text (phase 0)
-        var icon = (FontIcon)cell.Children[2];
-        icon.Glyph = row.Dto.IsFolder ? FluentIcons.Object("folder") : row.Item?.Glyph ?? FluentIcons.Object(row.Dto.Icon?.Id ?? "");
-        icon.Foreground = row.Item?.IconBrush ?? Ui.Brush(RootGrid, "TextSecondaryBrush");
-        stripe.Background = row.Dto.IsFolder ? null : row.Item?.HostColorBrush;
+        stripe.Background = null;
+        var host = (Grid)cell.Children[2];
+        var glyph = (FontIcon)host.Children[0];
+        while (host.Children.Count > 1) host.Children.RemoveAt(1);
+        if (row.Dto.IsFolder)
+        {
+            host.Children.Add(new AppIcon { Kind = "Folder" });
+            glyph.Visibility = Visibility.Collapsed;
+            return;
+        }
+        var art = row.Item?.ArtId ?? ConnectionIcon.Art(row.Dto.Icon?.Id);
+        if (art is not null)
+        {
+            host.Children.Add(new ConnectionIcon { IconId = art, Tint = row.Item?.HostColorBrush });
+            glyph.Visibility = Visibility.Collapsed;
+            return;
+        }
+        glyph.Visibility = Visibility.Visible;
+        glyph.Glyph = row.Item?.Glyph ?? FluentIcons.Object(row.Dto.Icon?.Id ?? "");
+        glyph.Foreground = row.Item?.IconBrush ?? Ui.Brush(RootGrid, "TextSecondaryBrush");
     }
 }

@@ -43,6 +43,19 @@ enum PluginsText {
         }
     }
 
+    /// The core's refusal when an entry's view has no login to use (core/src/plugin/host/view.rs).
+    static let noLoginRefusal = "the entry has no saved login, or saved logins are locked"
+
+    /// A core or plugin message as the view shows it (U77): sentence case, one closing full stop, and the
+    /// no-login refusal in words that say what to do. The raw text stays in the model for matching.
+    static func refusal(_ text: String) -> String {
+        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if t.contains(noLoginRefusal) { return "No saved login for this connection, or saved logins are locked." }
+        guard let first = t.first else { return t }
+        let cased = first.uppercased() + t.dropFirst()
+        return cased.hasSuffix(".") || cased.hasSuffix("?") || cased.hasSuffix("!") || cased.hasSuffix("…") ? cased : cased + "."
+    }
+
     /// Why a plugin view stopped (PLUG-06a part 2), from the core's `ended` reason.
     static func ended(_ reason: String) -> String {
         switch reason {

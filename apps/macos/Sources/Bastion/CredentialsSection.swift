@@ -103,6 +103,8 @@ enum CredentialTreeActions {
 /// The Credentials section under the connection tree (Royal TS style): user folders and named
 /// credentials from the one vault. Names and usernames only; secrets never reach this view.
 struct CredentialsSection: View {
+    /// How much a short window takes from the list so the Library outline keeps its minimum (LibrarySidebar).
+    var squeeze: CGFloat = 0
     @Environment(CredentialsModel.self) private var credentials
     @Environment(LibraryModel.self) private var library
     @Environment(SessionsModel.self) private var sessions
@@ -131,7 +133,7 @@ struct CredentialsSection: View {
                 // Locked (UI-03): one row, not an empty resizable block.
                 lockedRow
             } else if expanded {
-                content.frame(height: height)
+                content.frame(height: max(0, height - squeeze))
                     .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
             }
         }

@@ -26,22 +26,62 @@ public sealed partial class MainWindow
     {
         if (_pageKind != "tunnels") return;
         var content = new StackPanel { Spacing = Ui.Double("Space8") };
-        var note = Ui.Text("Saved port forwards through an SSH connection. Local and SOCKS listen on this PC only (127.0.0.1). Gantry asks for the sign-in each time a tunnel starts.", "CaptionSecondaryTextStyle");
-        note.TextWrapping = TextWrapping.Wrap;
-        content.Children.Add(note);
+        // As the Mac sheet (parity rows 50, 52): the filter sits in the title row; the explanation is its tooltip.
+        FrameworkElement? filter = null;
+        // As the Mac (PARITY-B12, audit row 73): select a tunnel, then + − ✎ in the footer add, delete and edit it.
+        ListView? list = null;
+        var tunnels = new List<TunnelDefDto>();
         try
         {
-            var all = _library.Tunnels();
-            if (all.Count == 0) content.Children.Add(Ui.Text("No tunnels yet.", "BodySecondaryTextStyle"));
-            var rows = all.Select(t => ((UIElement)TunnelRow(t), new[] { t.Name, t.Kind, t.ViaName, $"{t.Host}:{t.Port}", t.LocalPort.ToString(System.Globalization.CultureInfo.InvariantCulture) })).ToList();
-            if (all.Count > 0) content.Children.Add(ListFilterBox(_tunnelFilter, "Name, connection or address", f => { _tunnelFilter = f; ApplyRowFilter(rows, f); }));
-            foreach (var (row, _) in rows) content.Children.Add(row);
-            ApplyRowFilter(rows, _tunnelFilter);
+            tunnels = _library.Tunnels().ToList();
+            if (tunnels.Count == 0)
+                content.Children.Add(SheetEmptyState("GlyphConnect", "No tunnels", "Save a port forward or SOCKS proxy over one of your SSH connections.",
+                    "Add Tunnel…", () => _ = EditTunnelAsync(null)));
+            else
+            {
+                list = new ListView { SelectionMode = ListViewSelectionMode.Single };
+                AutomationProperties.SetName(list, "Tunnels");
+                var rows = new List<(UIElement, string[])>();
+                foreach (var t in tunnels)
+                {
+                    var item = new ListViewItem { Content = TunnelRow(t), Tag = t, HorizontalContentAlignment = HorizontalAlignment.Stretch };
+                    AutomationProperties.SetName(item, t.Name);
+                    list.Items.Add(item);
+                    rows.Add((item, new[] { t.Name, t.Kind, t.ViaName, $"{t.Host}:{t.Port}", t.LocalPort.ToString(System.Globalization.CultureInfo.InvariantCulture) }));
+                }
+                filter = ListFilterBox(_tunnelFilter, "Name, connection or address", f => { _tunnelFilter = f; ApplyRowFilter(rows, f); });
+                ApplyRowFilter(rows, _tunnelFilter);
+                content.Children.Add(list);
+            }
+            if (filter is null) filter = ListFilterBox(_tunnelFilter, "Name, connection or address", f => _tunnelFilter = f);
+            ToolTipService.SetToolTip(filter, "Saved port forwards through an SSH connection. Local and SOCKS listen on this PC only (127.0.0.1). Gantry asks for the sign-in each time a tunnel starts.");
         }
         catch (BastionException ex) { content.Children.Add(CodedErrorText("NET", ex.Message)); }
-        var add = new Button { Content = "Add Tunnel…" }.Quiet("GlyphAdd", "Add tunnel");
-        add.Click += (_, _) => _ = EditTunnelAsync(null);
-        ShowPage(null, "Tunnels", content, add);
+        var add = FooterIcon("GlyphAdd", "Add Tunnel", "Add Tunnel…", () => _ = EditTunnelAsync(null));
+        var remove = FooterIcon("GlyphRemove", "Delete the selected tunnel", "Delete", () => { if (SelectedTunnel(list) is { } t) _ = RemoveTunnelAsync(t); });
+        var edit = FooterIcon("GlyphEdit", "Edit the selected tunnel", "Edit…", () => { if (SelectedTunnel(list) is { } t) _ = EditTunnelAsync(t); });
+        void UpdateFooter()
+        {
+            var t = SelectedTunnel(list);
+            remove.IsEnabled = t is not null;
+            edit.IsEnabled = t is not null && RunningStatus(t.Id)?.Running != true && TabForward(t)?.Status.Running != true;
+        }
+        if (list is not null) list.SelectionChanged += (_, _) => UpdateFooter();
+        UpdateFooter();
+        // U41: with no tunnels the empty state's Add Tunnel… is the one add action; + − ✎ show with a list.
+        ShowSheet("Tunnels", content, meta: filter, leading: list is not null ? [add, remove, edit] : []);
+    }
+
+    private static TunnelDefDto? SelectedTunnel(ListView? list) => (list?.SelectedItem as ListViewItem)?.Tag as TunnelDefDto;
+
+    /// <summary>A footer icon button (the Mac's + − ✎): its name for tests and screen readers, its tooltip as the Mac's help.</summary>
+    private static Button FooterIcon(string glyph, string name, string tip, Action click)
+    {
+        var b = new Button { Content = Ui.Icon(glyph, "IconSize"), Style = Ui.Style("SubtleButtonStyle"), MinWidth = Ui.Double("ControlHeight"), MinHeight = Ui.Double("ControlHeight") };
+        AutomationProperties.SetName(b, name);
+        ToolTipService.SetToolTip(b, tip);
+        b.Click += (_, _) => click();
+        return b;
     }
 
     /// <summary>The running tunnel's status, or null when it is not running here or cannot report.</summary>
@@ -84,25 +124,61 @@ public sealed partial class MainWindow
         var onTab = RunningStatus(t.Id) is null ? TabForward(t) : null;
         var status = RunningStatus(t.Id) ?? onTab?.Status;
         var running = status?.Running == true;
-        var row = new Grid { ColumnSpacing = Ui.Double("Space8"), MinHeight = Ui.Double("ControlHeight") };
-        foreach (var w in new[] { new GridLength(1, GridUnitType.Star), GridLength.Auto, GridLength.Auto, GridLength.Auto })
+        // U99: status chip | name and route | Start/Stop icon button. The state is said once, in the chip; the detail's
+        // automation name still carries it for screen readers and tests.
+        var row = new Grid { ColumnSpacing = Ui.Double("Space12"), MinHeight = Ui.Double("ControlHeight") };
+        foreach (var w in new[] { GridLength.Auto, new GridLength(1, GridUnitType.Star), GridLength.Auto })
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = w });
         var where = onTab is { Status.Running: true } ? " with the connection" : "";
-        var detail = Ui.Text($"{t.Summary} · via {t.ViaName} · {TunnelState(status)}{where}", "CaptionSecondaryTextStyle");
+        var detail = Ui.Text($"{t.Summary} · via {t.ViaName}{TunnelConnections(status)}{where}", "CaptionSecondaryTextStyle");
         AutomationProperties.SetName(detail, $"{t.Name} status: {TunnelState(status)}{where}");
         detail.TextWrapping = TextWrapping.Wrap;
         detail.IsTextSelectionEnabled = true;
-        row.Children.Add(new StackPanel { VerticalAlignment = VerticalAlignment.Center, Children = { Ui.Text(t.Name, "BodyTextStyle"), detail } });
-        AddRowButton(row, 1, new Button { Content = running ? "Stop" : "Start", Style = Ui.Style("SubtleButtonStyle") },
+        if (status?.LastError is { Length: > 0 } err && !running) ToolTipService.SetToolTip(detail, err);
+        var chip = TunnelChip(status);
+        row.Children.Add(chip);
+        var text = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Children = { Ui.Text(t.Name, "BodyTextStyle"), detail } };
+        Grid.SetColumn(text, 1);
+        row.Children.Add(text);
+        var toggle = new Button { Content = Ui.Icon(running ? "GlyphStop" : "GlyphPlay"), Style = Ui.Style("SubtleButtonStyle"), MinWidth = Ui.Double("MinHitTarget"), MinHeight = Ui.Double("MinHitTarget"), VerticalAlignment = VerticalAlignment.Center };
+        ToolTipService.SetToolTip(toggle, running ? "Stop" : "Start");
+        AddRowButton(row, 2, toggle,
             (running ? "Stop tunnel " : "Start tunnel ") + t.Name,
             () => _ = !running ? StartTunnelAsync(t) : onTab is { } tab ? StopTabTunnelAsync(t, tab.Session) : StopTunnelAsync(t));
-        AddRowButton(row, 2, new Button { Content = "Edit…", IsEnabled = !running }.Quiet("GlyphEdit", "Edit"),
-            "Edit " + t.Name, () => _ = EditTunnelAsync(t));
-        var remove = new Button { Style = Ui.Style("SubtleButtonStyle"), Content = Ui.Icon("GlyphDelete", "IconSize") };
-        ToolTipService.SetToolTip(remove, "Delete");
-        AddRowButton(row, 3, remove, "Delete tunnel " + t.Name, () => _ = RemoveTunnelAsync(t));
         return row;
     }
+
+    /// <summary>U99: Running (green), Error (red, a stop with a reason) or Stopped (quiet), as a small rounded chip.</summary>
+    private Border TunnelChip(TunnelStatusDto? status)
+    {
+        var (word, brush) = status switch
+        {
+            { Running: true } => ("Running", "SessionConnectedBrush"),
+            { LastError: { Length: > 0 } } => ("Error", "CriticalBrush"),
+            _ => ("Stopped", "TextSecondaryBrush"),
+        };
+        var label = Ui.Text(word, "CaptionTextStyle");
+        label.Foreground = Ui.Brush(RootGrid, brush);
+        var chip = new Border
+        {
+            Child = label,
+            BorderBrush = Ui.Brush(RootGrid, brush),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(Ui.Double("Space8")),
+            Padding = new Thickness(Ui.Double("Space8"), 1, Ui.Double("Space8"), 1),
+            MinWidth = TunnelChipMinWidth,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        label.HorizontalAlignment = HorizontalAlignment.Center;
+        AutomationProperties.SetAccessibilityView(chip, Microsoft.UI.Xaml.Automation.Peers.AccessibilityView.Raw); // the detail's name says it
+        return chip;
+    }
+
+    private const double TunnelChipMinWidth = 64;
+
+    /// <summary>" · 1 connection" / " · 3 connections" while running; empty otherwise (the chip says the state).</summary>
+    private static string TunnelConnections(TunnelStatusDto? s) =>
+        s is { Running: true } ? $" · {s.Connections} connection{(s.Connections == 1 ? "" : "s")}" : "";
 
     private static void AddRowButton(Grid row, int column, Button button, string name, Action click)
     {
@@ -254,8 +330,8 @@ public sealed partial class MainWindow
         switch (result.Outcome)
         {
             case ConnectOutcome.HostKeyUnknown when result.Fingerprint is { } fingerprint:
-                if (!await ShowModal("Trust this host key?", HostKeyPrompt.Body(result.Hop ?? t.ViaName, fingerprint, result.Hop is not null),
-                        primary: "Connect and trust", cancel: "Cancel", focusCancel: true)) return false;
+                if (!await ShowModal(HostKeyPrompt.Title(), HostKeyPrompt.Body(result.Hop ?? t.ViaName, fingerprint, result.Hop is not null),
+                        primary: HostKeyPrompt.TrustAndConnect, cancel: "Cancel", focusCancel: true)) return false;
                 if (result.Hop is { } hop) a.JumpTrust[hop] = fingerprint; else a.Trust = fingerprint;
                 a.AskForLogin = false; // the login is still in the form; retry with the key now trusted
                 return true;

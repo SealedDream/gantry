@@ -4,10 +4,11 @@ using Bastion.Shell;
 // PLUG-VIEW-WIN: checks PluginViewModel against the update and event JSON of core-ffi's plugin view (the same
 // shapes Native Mac's PluginViewModel handles). Exit code = number of failures.
 var failures = 0;
+var passes = 0;
 void Check(string name, bool ok)
 {
     Console.WriteLine($"{(ok ? "PASS" : "FAIL")} {name}");
-    if (!ok) failures++;
+    if (ok) passes++; else failures++;
 }
 
 var sent = new List<JsonObject>();
@@ -135,4 +136,5 @@ Check("open failure shown", m2.Ended == "Plugin not opened: policy: forbidden");
 Check("Changed raised", changed > 5);
 
 Console.WriteLine(failures == 0 ? "ALL PASS" : $"{failures} FAILED");
+Console.WriteLine($"{passes} passed, {failures} failed");
 return failures;

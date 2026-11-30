@@ -28,6 +28,8 @@ russh-sftp = "3"
 vnc-rs = "0.6"
 pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
 hmac = "0.12"
+# known_hosts hashed names (|1|salt|hash, HMAC-SHA1), read in knownhosts.rs.
+sha1 = "0.10"
 hkdf = "0.12"
 aes = "0.8"
 cbc = { version = "0.1", features = ["block-padding", "alloc"] }
@@ -59,7 +61,6 @@ keepass = { version = "0.17", features = ["save_kdbx4"] }
 tokio = { version = "1.54.1", features = ["full", "test-util"] }
 tempfile = "3"
 rcgen = "0.13"
-sha1 = "0.10"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 security-framework = "3"

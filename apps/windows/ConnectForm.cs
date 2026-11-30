@@ -499,43 +499,55 @@ public sealed class OneTimeCodeForm
 /// </summary>
 public static class HostKeyPrompt
 {
+    /// <summary>The Mac's title for the prompt (Sessions.swift HostKeyPrompt): "Unknown host key", "Changed certificate"…</summary>
+    public static string Title(bool certificate = false, bool changed = false) =>
+        $"{(changed ? "Changed" : "Unknown")} {(certificate ? "certificate" : "host key")}";
+
+    /// <summary>The Mac's trust button (PARITY-B12, audit row 74).</summary>
+    public const string TrustAndConnect = "Trust and Connect";
+
+    /// <summary>
+    /// The text, as the Mac's HostKeyPrompt (PARITY-B12, audit row 74): what Gantry has not seen, the fingerprint in a
+    /// monospaced font on one line (selectable, wraps only when the dialog is narrower), and for Test Connection a note
+    /// that nothing is remembered. <paramref name="isJumpHost"/> is kept for callers; the target already names the hop.
+    /// </summary>
     /// <param name="testOnly">Test Connection (SEC-07): the same question, but the key is trusted for that
     /// one test and not remembered.</param>
-    public static StackPanel Body(string target, string fingerprint, bool isJumpHost, bool certificate = false, bool testOnly = false)
+    public static StackPanel Body(string target, string fingerprint, bool isJumpHost, bool certificate = false, bool testOnly = false, bool changed = false)
     {
+        var subject = certificate ? "certificate" : "host key";
         var lead = Ui.Text(
-            isJumpHost
-                ? $"The jump host {target} has not been trusted before. Its key fingerprint is:"
-                : certificate
-                    ? $"{target} presents a certificate that has not been trusted before. Its SHA-256 fingerprint is:"
-                    : $"{target} has not been trusted before. Its key fingerprint is:",
+            changed
+                ? $"The {subject} of {target} differs from the one you trusted before. This can mean the server was reinstalled, or that someone is intercepting the connection. Compare this fingerprint with one you obtained independently before trusting it."
+                : $"Gantry has not seen {target} before. Compare this fingerprint with one you obtained independently (for example from the server's administrator or console) before trusting it.",
             "BodyTextStyle");
         lead.TextWrapping = TextWrapping.Wrap;
 
+        // Monospaced on one line with no box, as the Mac's. Still a read-only text box: selectable, copyable, and read by
+        // the suites through its value; out of the tab order so Enter never trusts by accident.
         var fp = new TextBox
         {
             Text = fingerprint,
             IsReadOnly = true,
-            FontFamily = (Microsoft.UI.Xaml.Media.FontFamily)Application.Current.Resources["BastionFontFamily"],
-            TextWrapping = TextWrapping.Wrap,
+            FontFamily = new Microsoft.UI.Xaml.Media.FontFamily("Cascadia Mono, Consolas, Courier New"),
+            TextWrapping = TextWrapping.NoWrap,
             IsSpellCheckEnabled = false,
-            // Selectable and copyable, but out of the tab order: Enter in a focused text box submits the
-            // modal, and trusting a host key should take a deliberate press of the button.
             IsTabStop = false,
+            BorderThickness = new Thickness(0),
+            Background = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Transparent),
+            Padding = new Thickness(0),
+            MinHeight = 0,
         };
+        ScrollViewer.SetHorizontalScrollBarVisibility(fp, ScrollBarVisibility.Auto);
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(fp, "Host key fingerprint");
 
-        var tail = Ui.Text(
-            (certificate
-                ? "Compare it with the SHA-256 fingerprint of the server's certificate, read on the server itself, "
-                : "Compare it with the fingerprint from the server itself (for example `ssh-keygen -lf` on its host key), ")
-            + "not with anything this connection told you. "
-            + (testOnly
-                ? "Continue only if they match. This trusts the key for this test only: nothing is saved to known_hosts, and the first real connect asks again."
-                : "Continue only if they match; the key is then remembered."),
-            "BodySecondaryTextStyle");
-        tail.TextWrapping = TextWrapping.Wrap;
-
-        return new StackPanel { Spacing = Ui.Double("Space12"), Children = { lead, fp, tail } };
+        var panel = new StackPanel { Spacing = Ui.Double("Space12"), Children = { lead, fp } };
+        if (testOnly)
+        {
+            var note = Ui.Text("Trusted for this test only: nothing is saved to known_hosts, and the first real connect asks again.", "CaptionSecondaryTextStyle");
+            note.TextWrapping = TextWrapping.Wrap;
+            panel.Children.Add(note);
+        }
+        return panel;
     }
 }

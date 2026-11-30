@@ -694,6 +694,10 @@ impl ResolvedHost {
         if let Some(f) = self.identity_files.first() {
             md.insert("IdentityFile".into(), f.clone());
         }
+        // Every IdentityFile in OpenSSH order, one per line: tried in turn at connect time.
+        if self.identity_files.len() > 1 {
+            md.insert("IdentityFiles".into(), self.identity_files.join("\n"));
+        }
         c
     }
 }

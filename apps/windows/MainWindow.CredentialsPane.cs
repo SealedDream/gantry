@@ -16,6 +16,7 @@ public sealed partial class MainWindow
         if (_credentialsPane is not { } pane) return; // built after the first frame, then drawn (WIN-COLD-LIGHT)
         if (!_credentialsPaneWired) WireCredentialsPane(pane);
         pane.Show(CredentialsSection());
+        RefreshApplicationPane();
     }
 
     private void WireCredentialsPane(CredentialsPane pane)
@@ -24,6 +25,7 @@ public sealed partial class MainWindow
         pane.MenuFor = target => CredentialMenuEntries(target is { Id: not LockedRowId } ? target : CredentialsHeading());
         pane.ExpandedChanged = (id, open) => { if (open) _credentialsExpanded.Add(id); else _credentialsExpanded.Remove(id); };
         pane.DragStart = StartCredentialDrag;
+        pane.NewCredential = OpenCredentialManager;
         pane.DragEnded = () => { _dragId = null; _dragCredential = null; };
         pane.DragOverRow = (target, e) =>
         {
@@ -47,6 +49,7 @@ public sealed partial class MainWindow
     {
         TraceDrag($"start {item.Name} [{item.Id}] credential={item.Credential is not null} vaultOpen={_credentials is not null}");
         if (item.Credential is not { } cred || _credentials is null) return false;
+        if (DragBlockedByElevation(args)) return false;
         _dragCredential = cred;
         args.Data.SetData(DragFormat, item.Id);
         args.Data.RequestedOperation = DataPackageOperation.Move;

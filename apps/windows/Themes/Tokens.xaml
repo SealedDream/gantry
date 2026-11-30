@@ -32,10 +32,19 @@
 
     <!-- Paddings and margins built from the scale -->
     <Thickness x:Key="ToolbarPadding">8,4,8,4</Thickness>
+    <!-- The main title bar: no left or vertical padding, so the sidebar tone behind the library pop-up reaches the window edges. -->
+    <!-- Home | tabs | +: the tab area keeps the three groups apart, also with no tab open (layout-fit groups icons by gap). -->
+    <Thickness x:Key="TabAreaMargin">8,0,8,0</Thickness>
+    <Thickness x:Key="TitleBarPadding">0,0,8,0</Thickness>
+    <Thickness x:Key="TitleBarSidebarPadding">8,4,0,4</Thickness>
+    <Thickness x:Key="TitleBarLeadMargin">8,0,0,0</Thickness>
     <!-- The toolbar is the title bar (MainWindow.TitleBar.cs): at least the height of the tall system caption buttons. -->
     <x:Double x:Key="TitleBarHeight">48</x:Double>
     <Thickness x:Key="ToolbarButtonPadding">8,0,10,0</Thickness>
     <Thickness x:Key="IconButtonPadding">8,0,8,0</Thickness>
+    <Thickness x:Key="FilledButtonPadding">16,0,16,0</Thickness>
+    <!-- The library pop-up in the title bar: icon, name, chevron. -->
+    <Thickness x:Key="LibraryPopupPadding">10,0,8,0</Thickness>
     <Thickness x:Key="ToolbarSeparatorMargin">4,8,4,8</Thickness>
     <Thickness x:Key="NavSearchMargin">8,4,8,8</Thickness>
     <Thickness x:Key="NavBottomBarPadding">8,4,8,4</Thickness>
@@ -46,11 +55,18 @@
     <!-- Compact header: the library switcher's inset from the divider line on its right. -->
     <Thickness x:Key="CompactLibraryMargin">0,0,8,0</Thickness>
     <Thickness x:Key="TabStripPadding">8,0,8,0</Thickness>
+    <!-- The tabs in the title-bar row start right after the switcher's gap (or "Show sidebar", one ColumnSpacing away, as
+         the other icons); TabStripPadding stays for the second row of a narrow window. -->
+    <Thickness x:Key="TitleBarTabsPadding">0,0,8,0</Thickness>
+    <!-- After the library switcher (the sidebar's divider) to the tab group: 20 + the 4 px ColumnSpacing = 24, as before. -->
+    <Thickness x:Key="TitleBarSwitcherGap">0,0,20,0</Thickness>
     <Thickness x:Key="TabSelectPadding">12,0,6,0</Thickness>
     <Thickness x:Key="TabClosePadding">0</Thickness>
     <Thickness x:Key="TabCloseMargin">0,0,6,0</Thickness>
     <Thickness x:Key="SessionPadding">8,6,8,6</Thickness>
     <Thickness x:Key="EmptyStatePadding">24</Thickness>
+    <!-- Recent sessions under the start page's hairline. -->
+    <Thickness x:Key="RecentsPadding">24,16,24,24</Thickness>
     <Thickness x:Key="InspectorHeaderPadding">16,12,8,12</Thickness>
     <Thickness x:Key="InspectorBodyPadding">16,12,16,16</Thickness>
     <Thickness x:Key="InspectorActionsMargin">-8,8,0,0</Thickness>
@@ -70,22 +86,36 @@
 
     <!-- Strokes -->
     <Thickness x:Key="HairlineThickness">1</Thickness>
-    <Thickness x:Key="LayerBorderThickness">1,1,0,1</Thickness>
+    <!-- WIN-MAIN-POLISH: the workspace is flush with the window, as on the Mac: one hairline where it meets the sidebar. -->
+    <Thickness x:Key="LayerBorderThickness">1,0,0,0</Thickness>
     <Thickness x:Key="TopDividerThickness">0,1,0,0</Thickness>
     <Thickness x:Key="BottomDividerThickness">0,0,0,1</Thickness>
     <Thickness x:Key="LeftDividerThickness">1,0,0,0</Thickness>
+    <Thickness x:Key="RightDividerThickness">0,0,1,0</Thickness>
     <x:Double x:Key="HairlineWidth">1</x:Double>
 
     <!-- Radii -->
     <CornerRadius x:Key="RadiusSmall">4</CornerRadius>
     <CornerRadius x:Key="RadiusLarge">8</CornerRadius>
-    <CornerRadius x:Key="LayerCornerRadius">8,0,0,8</CornerRadius>
+    <!-- Tab group chip: a rounded rectangle, never a capsule (Mac TabStrip GroupChip, radius 6). -->
+    <CornerRadius x:Key="TabGroupChipCornerRadius">6</CornerRadius>
+    <Thickness x:Key="TabGroupChipPadding">7,0,7,0</Thickness>
+    <x:Double x:Key="TabGroupChipMaxWidth">160</x:Double>
+    <!-- Filled push buttons (FilledButtonStyle): half the ControlHeight, a capsule as on the Mac. -->
+    <CornerRadius x:Key="RadiusCapsule">16</CornerRadius>
+    <CornerRadius x:Key="LayerCornerRadius">0</CornerRadius>
     <CornerRadius x:Key="TabCornerRadius">4,4,0,0</CornerRadius>
     <CornerRadius x:Key="DialogTopCornerRadius">7,7,0,0</CornerRadius>
     <CornerRadius x:Key="DialogBottomCornerRadius">0,0,7,7</CornerRadius>
 
     <!-- Sizes -->
     <x:Double x:Key="IconSize">16</x:Double>
+    <!-- Command palette (B08), as on the Mac: 26 pt rows, a title-sized search field. -->
+    <x:Double x:Key="PaletteRowHeight">26</x:Double>
+    <x:Double x:Key="PaletteFontSize">18</x:Double>
+    <!-- Run Command on Hosts (H03): the host list pane, as on the Mac (260 pt wide). -->
+    <x:Double x:Key="MultiExecHostsWidth">180</x:Double>
+    <x:Double x:Key="MultiExecHostsHeight">360</x:Double>
     <x:Double x:Key="SmallIconSize">12</x:Double>
     <x:Double x:Key="TabCloseGlyphSize">10</x:Double>
     <x:Double x:Key="EmptyStateIconSize">32</x:Double>
@@ -107,12 +137,19 @@
     <!-- Text boxes (and NumberBox, whose inline spin buttons take the box's inner height) are MinHitTarget plus border
          and padding (9 px) tall, so those buttons are at least 24 px. The stock value is 32 (23 px buttons). -->
     <x:Double x:Key="TextControlThemeMinHeight">33</x:Double>
+    <!-- A ComboBox is the same height as a text box, so a picker beside a field (New connection: Type and Host) lines up
+         on its box, not 2-4 px lower. Stock ComboBoxPadding (12,5,0,7) made it taller than TextControlThemeMinHeight. -->
+    <x:Double x:Key="ComboBoxMinHeight">33</x:Double>
+    <Thickness x:Key="ComboBoxPadding">12,4,0,4</Thickness>
     <x:Double x:Key="SplitterWidth">5</x:Double>
     <Thickness x:Key="StatusButtonPadding">4,2,4,2</Thickness>
     <x:Double x:Key="SplitterLineWidth">2</x:Double>
     <GridLength x:Key="NavPaneWidth">260</GridLength>
     <x:Double x:Key="NavPaneWidthValue">260</x:Double>
     <x:Double x:Key="NavPaneMinWidth">200</x:Double>
+    <!-- The Library tree keeps four of its rows (TreeViewItem's 32 px minimum) when the window is short; Application and
+         Credentials give way first and scroll (MainWindow.SidebarFit.cs). -->
+    <x:Double x:Key="NavTreeMinHeight">128</x:Double>
     <x:Double x:Key="NavPaneMaxWidth">480</x:Double>
     <GridLength x:Key="InspectorWidth">300</GridLength>
     <x:Double x:Key="InspectorWidthValue">300</x:Double>
@@ -121,7 +158,21 @@
     <GridLength x:Key="InspectorLabelColumnWidth">88</GridLength>
     <x:Double x:Key="EmptyStateMaxWidth">480</x:Double>
     <x:Double x:Key="DialogWidth">400</x:Double>
+    <!-- Room for WinUI's overlay scroll bar at a scrolling form's right edge, so it never covers a field. -->
+    <x:Double x:Key="ScrollBarGutter">16</x:Double>
+    <!-- Manager sheets (Recently Deleted, Workspaces, Tunnels…), sized like the Mac sheets they mirror. -->
+    <x:Double x:Key="SheetWidth">560</x:Double>
+    <x:Double x:Key="SheetWideWidth">900</x:Double>
+    <x:Double x:Key="ActivitySheetBodyHeight">420</x:Double>
+    <!-- The inline New Connection panel (Mac NewConnectionOverlay): wide enough for the two-column form. -->
+    <x:Double x:Key="NewConnectionPanelWidth">360</x:Double>
+    <x:Double x:Key="SheetMinHeight">360</x:Double>
+    <Thickness x:Key="SheetOuterMargin">32</Thickness>
+    <!-- Settings › Plugins: the manager inline (a bounded height so its list virtualises). -->
+    <x:Double x:Key="SettingsPluginsHeight">480</x:Double>
     <x:Double x:Key="DialogWideWidth">480</x:Double>
+    <!-- A dialog holding a table (task results): the Mac sheet's ideal width (TaskResultsGrid.swift, 760), never wider than the window. -->
+    <x:Double x:Key="DialogTableWidth">760</x:Double>
     <x:Double x:Key="DialogMinWidth">320</x:Double>
     <x:Double x:Key="DialogMaxWidth">548</x:Double>
     <x:Double x:Key="DialogButtonMinWidth">96</x:Double>
@@ -188,4 +239,9 @@
         <Setter Property="FontWeight" Value="SemiBold" />
         <Setter Property="Foreground" Value="{ThemeResource TextPrimaryBrush}" />
     </Style>
+
+    <!-- WIN-PROPS-REDESIGN: the Properties sheet's horizontal tab strip panel. -->
+    <ItemsPanelTemplate x:Key="HorizontalItemsPanel">
+        <ItemsStackPanel Orientation="Horizontal" />
+    </ItemsPanelTemplate>
 </ResourceDictionary>

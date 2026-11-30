@@ -10,7 +10,9 @@ public sealed partial class MainWindow
     private void FollowProgramTitle(WorkspaceTab tab, string? programTitle)
     {
         if (tab.ConnectionId is not null || !_tabs.Contains(tab)) return; // saved connections keep their name
-        var title = ProgramTitle.Marked(programTitle) ?? tab.DefaultTitle;
+        var title = SettingValue("terminal.program-title") == "false" ? tab.DefaultTitle // TAB-TITLE: setting off
+            : ProgramTitle.IsShellPath(programTitle) ? tab.DefaultTitle // a shell naming its own .exe: keep "cmd"
+            : ProgramTitle.Marked(programTitle) ?? tab.DefaultTitle;
         if (tab.CustomTitle is not null) { tab.AutoTitle = title; return; } // a renamed tab keeps its name (TABBAR-WIN)
         if (title == tab.Title) return;
         tab.Title = title;

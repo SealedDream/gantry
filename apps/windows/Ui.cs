@@ -1,6 +1,7 @@
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Media;
 
 namespace Bastion.Shell;
@@ -67,6 +68,21 @@ internal static class Ui
             if (value is SolidColorBrush brush) return brush.Color;
         }
         return null;
+    }
+
+    /// <summary>Make a text box a quiet field (Themes/QuietField.xaml): soft fill, no border at rest, stock focus look.</summary>
+    public static TextBox QuietField(TextBox box)
+    {
+        box.Resources.MergedDictionaries.Add(new ResourceDictionary { Source = new Uri("ms-appx:///Themes/QuietField.xaml") });
+        return box;
+    }
+
+    /// <summary>Make a toggle look like the subtle icon buttons beside it (Themes/SubtleToggle.xaml): no fill at rest,
+    /// a soft fill and an accent glyph when checked.</summary>
+    public static ToggleButton SubtleToggle(ToggleButton toggle)
+    {
+        toggle.Resources.MergedDictionaries.Add(new ResourceDictionary { Source = new Uri("ms-appx:///Themes/SubtleToggle.xaml") });
+        return toggle;
     }
 
     /// <summary>A symbol-font icon (Segoe Fluent Icons, falling back to Segoe MDL2 Assets on Windows 10).</summary>

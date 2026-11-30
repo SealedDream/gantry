@@ -15,7 +15,9 @@
   <ItemGroup>
     <Compile Include="Program.cs" />
     <Compile Include="..\..\PluginViewModel.cs" Link="PluginViewModel.cs" />
+    <Compile Include="..\..\ConfirmWording.cs" Link="ConfirmWording.cs" />
     <Compile Include="..\..\Interop\HighlightNative.cs" Link="Interop\HighlightNative.cs" />
     <Compile Include="..\sql-editor-console\LibraryClientStub.cs" Link="LibraryClientStub.cs" />
+    <Compile Include="AppLogStub.cs" />
   </ItemGroup>
 </Project>

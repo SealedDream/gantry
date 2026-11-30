@@ -1,4 +1,4 @@
-using System.Text;
+﻿using System.Text;
 
 namespace Bastion.Shell;
 
@@ -31,6 +31,19 @@ internal static class ProgramTitle
         var cut = Max - 1;
         if (char.IsHighSurrogate(sb[cut - 1])) cut--; // never split a surrogate pair
         return sb.ToString(0, cut) + "\u2026";
+    }
+
+    /// <summary>True when the title is only a shell's own program path, e.g. "C:\WINDOWS\system32\cmd.exe" (cmd sets this,
+    /// with " - command" while one runs). The tab then keeps the shell's short name (owner: cmd / PowerShell / WSL).</summary>
+    public static bool IsShellPath(string? raw)
+    {
+        var clean = Clean(raw);
+        if (clean is null) return false;
+        var dash = clean.IndexOf(" - ", StringComparison.Ordinal);
+        var head = (dash < 0 ? clean : clean[..dash]).Trim();
+        if (head.StartsWith("Administrator: ", StringComparison.Ordinal)) head = head["Administrator: ".Length..];
+        return head.Length > 7 && head[1] == ':' && head[2] == '\\'
+            && head.EndsWith(".exe", StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>SEC-7: marks a name a terminal program set, so it never passes as a Bastion label.</summary>

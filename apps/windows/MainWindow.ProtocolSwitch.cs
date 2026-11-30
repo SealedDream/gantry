@@ -3,6 +3,7 @@ using System.Linq;
 using Bastion.Shell.Interop;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
 
 namespace Bastion.Shell;
 
@@ -20,11 +21,11 @@ public sealed partial class MainWindow
         var current = c.Protocol.ToLowerInvariant();
         if (!SwitchableProtocols.Any(p => p.Id == current)) return null;
         var label = SwitchableProtocols.First(p => p.Id == current).Label.Split(' ')[0];
-        var sub = new MenuFlyoutSubItem { Text = $"Protocol: {label}", Icon = MenuIcon(FluentIcons.Object(current)) };
+        var sub = new MenuFlyoutSubItem { Text = $"Protocol: {label}", Icon = ProtocolIcon(current) };
         AutomationProperties.SetName(sub, $"Change protocol, now {label}");
         foreach (var (id, text) in SwitchableProtocols)
         {
-            var item = new ToggleMenuFlyoutItem { Text = text, IsChecked = id == current, Icon = MenuIcon(FluentIcons.Object(id)) };
+            var item = new ToggleMenuFlyoutItem { Text = text, IsChecked = id == current, Icon = ProtocolIcon(id) };
             AutomationProperties.SetName(item, text);
             if (id == current) item.IsEnabled = false;
             else item.Click += (_, _) => _ = Mutate(() => { _library.SetProperty(c.Id, "protocol", id); return c.Id; }, "Could not change the protocol");
@@ -32,4 +33,14 @@ public sealed partial class MainWindow
         }
         return sub;
     }
+
+    /// <summary>The protocol's art, as the tree row and the plugin Connect menu draw it. The Nerd Font glyph drew as an
+    /// empty box in menus (audit U50, as U28).</summary>
+    private IconElement ProtocolIcon(string id)
+    {
+        var ink = Ui.Brush(Tree, "TextFillColorPrimaryBrush") is SolidColorBrush b ? ConnectionIcon.Hex(b.Color) : "#808080";
+        return ConnectionIcon.Mono(id, ink, MenuIconPx, Tree)?.Source is { } src ? new ImageIcon { Source = src } : MenuIcon(FluentIcons.Object(id));
+    }
+
+    private const int MenuIconPx = 16;
 }

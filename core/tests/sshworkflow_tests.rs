@@ -349,3 +349,161 @@ fn reimport_updates_in_place_without_duplicates() {
     assert_eq!((r.added, r.updated), (0, 1));
     assert_eq!(doc.connections().len(), total);
 }
+
+/// Owner setup (2026-11-27), names made up: global defaults at the top, an Include of config.d,
+/// a second identity, a typo'd key, and a ProxyCommand `ssh -qAW %h:%p <jump>` on wildcard
+/// patterns with a negation.
+fn owner_shaped_tree() -> tempfile::TempDir {
+    let d = tempfile::tempdir().unwrap();
+    write(
+        d.path(),
+        "config",
+        "User user1\nIdentityFile ~/.ssh/id_rsa\nForwardAgent yes\nAddKeysToAgent yes\nIdentitiesOnly yes\nStrictHostKeyChecking no\n\n\
+         Include config.d/*\n\n\
+         Host jump-box1\n  HostName 10.1.0.1\n\n\
+         Host app-c db.c web-t tt1-t server-2\n  HostName %h.lab.example\n\n\
+         Host backup\n  HostName 10.1.0.9\n  User user2\n  IdentitiesFile ~/.ssh/ansible_rsa\n\n\
+         Host *-c *.c *-t *.t !tt*-t server-2\n  ProxyCommand ssh -qAW %h:%p jump-box1\n",
+    );
+    write(d.path(), "config.d/team", "Host team-1\n  HostName 10.2.0.1\n  User user2\n  IdentityFile ~/.ssh/ansible_rsa\n");
+    d
+}
+
+#[test]
+fn owner_shaped_config_resolves_globals_includes_and_negated_patterns() {
+    let t = owner_shaped_tree();
+    let cfg = SshConfig::discover(t.path(), &Limits::default());
+    let hosts = cfg.hosts();
+    let names: Vec<&str> = hosts.iter().map(|h| h.alias.as_str()).collect();
+    assert!(names.contains(&"team-1"), "the Include of config.d is read: {names:?}");
+    // Global defaults apply to every host; the first value wins (OpenSSH), so a later User overrides only when it comes first.
+    let app = host(&hosts, "app-c");
+    assert_eq!(app.user.as_deref(), Some("user1"));
+    assert_eq!(app.identity_files, ["~/.ssh/id_rsa"]);
+    // A file read before the global lines' end would differ; team-1 is included after them, so user1 wins there too.
+    assert_eq!(host(&hosts, "team-1").user.as_deref(), Some("user1"), "globals above the Include win, as in OpenSSH");
+    assert_eq!(host(&hosts, "team-1").identity_files, ["~/.ssh/id_rsa", "~/.ssh/ansible_rsa"]);
+    // The typo `IdentitiesFile` is not an OpenSSH key: it adds nothing.
+    assert_eq!(host(&hosts, "backup").identity_files, ["~/.ssh/id_rsa"]);
+    // Negation: tt1-t matches `*-t` but `!tt*-t` excludes it; server-2 is listed by name.
+    assert!(app.proxy_command.is_some() && host(&hosts, "db.c").proxy_command.is_some() && host(&hosts, "web-t").proxy_command.is_some());
+    assert!(host(&hosts, "server-2").proxy_command.is_some());
+    assert!(host(&hosts, "tt1-t").proxy_command.is_none(), "!tt*-t excludes it");
+    assert!(host(&hosts, "jump-box1").proxy_command.is_none());
+    // StrictHostKeyChecking is recorded, never acted on: host keys are always checked.
+    assert_eq!(app.strict_host_key_checking.as_deref(), Some("no"));
+}
+
+#[test]
+fn an_ssh_w_proxy_command_goes_through_its_jump_host_like_a_proxy_jump() {
+    let t = owner_shaped_tree();
+    let data = tempfile::tempdir().unwrap();
+    let s = store(&data);
+    let hosts = s.scan(t.path()).hosts();
+    let mut doc = Document::new("Library");
+    import_hosts(&mut doc, &hosts).unwrap();
+    let imported = imported_by_alias(&doc);
+    let mut conn = imported["app-c"].clone();
+    let mut user = String::new();
+    let jumps = prepare_connection(&s, &imported, &mut conn, &mut user).unwrap();
+    assert_eq!(jumps.len(), 1);
+    assert_eq!(jumps[0].conn.host, "10.1.0.1", "jump-box1 from the config");
+    assert_eq!(jumps[0].username, "user1", "the jump host's own resolved user");
+    assert_eq!(conn.host, "app-c.lab.example");
+    // A host the negation excludes connects directly.
+    let mut tt = imported["tt1-t"].clone();
+    assert!(prepare_connection(&s, &imported, &mut tt, &mut String::new()).unwrap().is_empty());
+}
+
+#[test]
+fn only_a_plain_ssh_w_proxy_command_is_read_as_a_jump() {
+    for (cmd, want) in [
+        ("ssh -qAW %h:%p jump-box1", Some("jump-box1")),
+        ("ssh -W %h:%p ops@gw", Some("ops@gw")),
+        ("/usr/bin/ssh -q -W [%h]:%p -p 2200 -l ops gw", Some("ops@gw:2200")),
+        ("ssh -W %h:%p gw ; touch /tmp/x", None),
+        ("ssh -W %h:%p gw && id", None),
+        ("ssh -o ProxyCommand=x -W %h:%p gw", None),
+        ("ssh -i key -W %h:%p gw", None),
+        ("ssh -W 10.0.0.1:22 gw", None),
+        ("ssh gw", None),
+        ("nc -X connect -x proxy:3128 %h %p", None),
+        ("ssh -W %h:%p", None),
+        ("ssh -W %h:%p -p 0 gw", None),
+        ("ssh -W %h:%p $(id)", None),
+    ] {
+        assert_eq!(proxy_command_jump(cmd).as_deref(), want, "{cmd}");
+    }
+}
+
+/// Import matrix (owner 2026-11-27): every jump form maps onto the core's own jump chain; no
+/// local ssh is ever started. Names are made up.
+#[test]
+fn import_matrix_of_jump_forms() {
+    let d = tempfile::tempdir().unwrap();
+    write(
+        d.path(),
+        "config",
+        "User user1\n\nInclude config.d/*\n\n\
+         Host jump-box1\n  HostName 10.1.0.1\n\n\
+         Host jump-box2\n  HostName 10.1.0.2\n  ProxyCommand ssh -W %h:%p jump-box1\n\n\
+         Host pj\n  HostName 10.3.0.1\n  ProxyJump jump-box1\n\n\
+         Host pj-chain\n  HostName 10.3.0.2\n  ProxyJump jump-box1,ops@10.1.0.3:2200\n\n\
+         Host nested\n  HostName 10.3.0.3\n  ProxyCommand ssh -qAW %h:%p jump-box2\n\n\
+         Host jump-c\n  HostName 10.1.0.4\n\n\
+         Host loop-c\n  HostName 10.3.0.4\n\n\
+         Host nc\n  HostName 10.3.0.5\n  ProxyCommand nc -X connect -x proxy:3128 %h %p\n\n\
+         Host fixed\n  HostName 10.3.0.6\n  ProxyCommand ssh -W 10.9.9.9:22 jump-box1\n\n\
+         Match host matched\n  User someone\n\
+         Host matched\n  HostName 10.3.0.7\n\n\
+         Host *-c !jump-*\n  ProxyCommand ssh -W %h:%p jump-c\n\
+         Host loopy\n  HostName 10.3.0.8\n  ProxyCommand ssh -W %h:%p loopy\n",
+    );
+    write(d.path(), "config.d/team", "Host inc\n  HostName 10.4.0.1\n  ProxyJump jump-box1\n");
+    let data = tempfile::tempdir().unwrap();
+    let s = store(&data);
+    let hosts = s.scan(d.path()).hosts();
+    let mut doc = Document::new("Library");
+    import_hosts(&mut doc, &hosts).unwrap();
+    let imported = imported_by_alias(&doc);
+    let hops = |alias: &str| {
+        let mut c = imported[alias].clone();
+        prepare_connection(&s, &imported, &mut c, &mut String::new()).map(|j| j.iter().map(|h| (h.conn.host.clone(), h.username.clone())).collect::<Vec<_>>())
+    };
+    let u = |h: &str, user: &str| (h.to_string(), user.to_string());
+    assert_eq!(hops("pj").unwrap(), [u("10.1.0.1", "user1")], "ProxyJump to a host from the config");
+    assert_eq!(hops("pj-chain").unwrap(), [u("10.1.0.1", "user1"), u("10.1.0.3", "ops")], "a ProxyJump chain with a literal hop");
+    assert_eq!(hops("jump-box2").unwrap(), [u("10.1.0.1", "user1")], "ProxyCommand ssh -W");
+    assert_eq!(hops("nested").unwrap(), [u("10.1.0.1", "user1"), u("10.1.0.2", "user1")], "-qAW through a jump host that has its own ProxyCommand");
+    assert_eq!(hops("inc").unwrap(), [u("10.1.0.1", "user1")], "a host from an included file jumps through a host in config");
+    assert_eq!(hops("loop-c").unwrap(), [u("10.1.0.4", "user1")], "a pattern ProxyCommand; the jump host is excluded by !jump-*");
+    // A host whose ProxyCommand sends it through itself is a loop: refused, as ssh would never finish.
+    let err = hops("loopy").unwrap_err().to_string();
+    assert!(err.contains("loop"), "{err}");
+    // ProxyCommand forms that are not a plain ssh -W %h:%p stay refused; nothing is run.
+    for alias in ["nc", "fixed"] {
+        let err = hops(alias).unwrap_err().to_string();
+        assert!(err.contains("does not run"), "{alias}: {err}");
+    }
+    // Match blocks are not evaluated (flagged on import); the host imports with its plain settings.
+    let m = hosts.iter().find(|h| h.alias == "matched").unwrap();
+    assert_eq!(m.user.as_deref(), Some("user1"));
+    assert!(m.flags.contains(&bastion_core::sshconfig::HostFlag::MatchBlocksIgnored));
+}
+
+#[test]
+fn every_identity_file_is_kept_in_order_and_only_existing_files_are_tried() {
+    let home = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(home.path().join(".ssh")).unwrap();
+    std::fs::write(home.path().join(".ssh/id_rsa"), "k").unwrap();
+    std::fs::write(home.path().join(".ssh/ansible_rsa"), "k").unwrap();
+    let cfg = SshConfig::parse_str(
+        "IdentityFile ~/.ssh/id_rsa\n\nHost h\n  HostName 10.0.0.1\n  IdentityFile ~/.ssh/missing\n  IdentityFile ~/.ssh/ansible_rsa\n  IdentityFile %d/.ssh/id_rsa\n  IdentityFile ~/.ssh/%r_key\n",
+        "config",
+    );
+    let c = cfg.resolve("h").to_connection();
+    assert_eq!(c.metadata.get("IdentityFile").map(String::as_str), Some("~/.ssh/id_rsa"), "the first, as before");
+    assert_eq!(c.metadata.get("IdentityFiles").map(|v| v.lines().count()), Some(5));
+    let files = identity_files_in(&c, Some(home.path().to_path_buf()));
+    assert_eq!(files, vec![home.path().join(".ssh/id_rsa"), home.path().join(".ssh/ansible_rsa")], "missing, duplicate and %r files are skipped");
+}

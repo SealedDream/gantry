@@ -27,6 +27,17 @@ public static class StartupProbe
         if (Active) lock (Marks) Marks.Add(what + " " + SinceStart.ToString("F0", CultureInfo.InvariantCulture));
     }
 
+    /// <summary>
+    /// WIN-SPEED-STARTUP: the collector's work so far, as the mark <c>gc@&lt;where&gt;=&lt;gen0&gt;/&lt;gen1&gt;/&lt;gen2&gt;/&lt;pause ms&gt;</c>
+    /// (collections since process start, and the total time managed threads were stopped for them).
+    /// </summary>
+    public static void MarkGc(string where)
+    {
+        if (!Active) return;
+        Mark(string.Create(CultureInfo.InvariantCulture,
+            $"gc@{where}={GC.CollectionCount(0)}/{GC.CollectionCount(1)}/{GC.CollectionCount(2)}/{GC.GetTotalPauseDuration().TotalMilliseconds:F0}"));
+    }
+
     /// <summary>Record why start-up failed, as &lt;file&gt;.err, so the budget script can show it.</summary>
     public static void Fail(Exception e)
     {
@@ -47,6 +58,7 @@ public static class StartupProbe
             if (++frames < FramesToWait) return;
             CompositionTarget.Rendering -= onFrame;
             var ms = SinceStart;
+            MarkGc("painted");
             try
             {
                 string[] marks;

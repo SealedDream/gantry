@@ -71,6 +71,7 @@ internal static class PluginDashboardParts
     internal static FrameworkElement Cell(FrameworkElement scope, JsonNode? c)
     {
         var text = new TextBlock { Text = PluginViewModel.CellText(c), TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center };
+        TipWhenTrimmed(text);
         if (c is null) text.Foreground = Ui.Brush(scope, "TextFillColorSecondaryBrush");
         if (PluginViewModel.CellTone(c) is { } tone)
         {
@@ -85,6 +86,16 @@ internal static class PluginDashboardParts
         }
         return text;
     }
+
+    /// <summary>The width a cell draws before its text: a status dot or a meter bar and the gap after it (U79).</summary>
+    internal static double LeadWidth(JsonNode? c) =>
+        PluginViewModel.CellTone(c) is not null ? DotSize + LeadGap : PluginViewModel.CellFraction(c) is not null ? MeterWidth + LeadGap : 0;
+
+    private const double LeadGap = 6;
+
+    /// <summary>A cut text shows its whole text in a tooltip (design audit U75); an uncut one has none.</summary>
+    internal static void TipWhenTrimmed(TextBlock text) =>
+        text.IsTextTrimmedChanged += (t, _) => ToolTipService.SetToolTip(t, t.IsTextTrimmed ? t.Text : null);
 
     private static Grid Row(FrameworkElement lead, TextBlock text)
     {

@@ -98,7 +98,18 @@ fn prop_set(kind: &str, paths: &[&str]) -> String {
     format!("<propSet><type>{kind}</type>{paths}</propSet>")
 }
 
-const VM_PATHS: [&str; 4] = ["name", "runtime.powerState", "config.hardware.numCPU", "config.hardware.memoryMB"];
+const VM_PATHS: [&str; 7] = [
+    "name",
+    "runtime.powerState",
+    "config.hardware.numCPU",
+    "config.hardware.memoryMB",
+    // Design audit U89: shown in the VM table; all three are in the same inventory call.
+    "config.guestFullName",
+    "guest.ipAddress",
+    "summary.quickStats.uptimeSeconds",
+];
+/// Longest guest OS name kept; a server's longer text is cut.
+const MAX_GUEST_OS: usize = 64;
 
 /// The host and, through its `vm` list, every VM on it.
 fn inventory() -> String {
@@ -133,6 +144,9 @@ fn vm_of(o: &Object<'_>) -> Option<Vm> {
         power_state: power_word(o.text("runtime.powerState")).to_string(),
         cpu_count: o.text("config.hardware.numCPU").parse().ok(),
         memory_mib: o.text("config.hardware.memoryMB").parse().ok(),
+        guest_os: Some(o.text("config.guestFullName").trim().chars().take(MAX_GUEST_OS).collect::<String>()).filter(|s| !s.is_empty()),
+        ip: o.text("guest.ipAddress").trim().parse().ok(),
+        uptime_secs: o.text("summary.quickStats.uptimeSeconds").parse().ok(),
     })
 }
 
@@ -222,7 +236,7 @@ pub fn snapshots(vm: &str) -> Result<Call<Vec<Snapshot>>, Error> {
         info.descendants("childSnapshotList", &mut trees);
         Ok(trees
             .into_iter()
-            .filter_map(|t| Some(Snapshot { snapshot: key("snapshot", t.text_of("snapshot")?)?, name: t.text_of("name").unwrap_or("").to_string(), description: t.text_of("description").unwrap_or("").to_string() }))
+            .filter_map(|t| Some(Snapshot { snapshot: key("snapshot", t.text_of("snapshot")?)?, name: t.text_of("name").unwrap_or("").to_string(), description: t.text_of("description").unwrap_or("").to_string(), created: t.text_of("createTime").unwrap_or("").to_string() }))
             .collect())
     }))
 }

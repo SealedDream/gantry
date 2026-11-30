@@ -78,6 +78,7 @@ fn state_name(s: JobState) -> &'static str {
     match s {
         JobState::Queued => "queued",
         JobState::Running => "running",
+        JobState::Cancelling => "cancelling",
         JobState::Paused => "paused",
         JobState::Conflict => "conflict",
         JobState::Done => "done",

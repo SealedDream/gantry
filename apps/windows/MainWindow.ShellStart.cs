@@ -1,4 +1,4 @@
-using Bastion.Shell.Interop;
+﻿using Bastion.Shell.Interop;
 using Microsoft.UI.Xaml;
 
 namespace Bastion.Shell;
@@ -24,10 +24,12 @@ public sealed partial class MainWindow
     private static (string Title, Func<int, int, TerminalSession> Start) LocalShellStart(string kind) => kind switch
     {
         "powershell" => ("PowerShell", (c, r) => TerminalSession.Spawn("powershell.exe", ["-NoLogo"], c, r)),
-        "cmd" => ("Command Prompt", (c, r) => TerminalSession.Spawn("cmd.exe", [], c, r)),
+        "cmd" => ("cmd", (c, r) => TerminalSession.Spawn("cmd.exe", [], c, r)),
+        "pwsh" => ("PowerShell 7", (c, r) => TerminalSession.Spawn("pwsh.exe", ["-NoLogo"], c, r)),
         "wsl" => ("WSL", (c, r) => TerminalSession.Spawn("wsl.exe", [], c, r)),
         _ when LocalShellDistro(kind) is { } distro => (distro, (c, r) => TerminalSession.Wsl(distro, c, r)),
-        _ => ("Local shell", (c, r) => TerminalSession.LocalShell(c, r)),
+        // The default shell is %ComSpec% (cmd.exe): the tab names the shell ("cmd"), owner 2026-11-28.
+        _ => ("cmd", (c, r) => TerminalSession.LocalShell(c, r)),
     };
 
     /// <summary>The distribution of a "wsl:&lt;distro&gt;" kind; null for every other kind.</summary>

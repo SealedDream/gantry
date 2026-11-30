@@ -276,8 +276,8 @@ internal static class SnapshotRunner
                 window.SeedCredentialsForSnapshot();
                 window.OpenCredentialManager();
                 await Task.Delay(500);
-                await CaptureBoth(root, themes, options, "credential-manager-");
-                window.ClosePage();
+                await CaptureBoth(window.ToolRootForSnapshot(MainWindow.CredentialsWindowId) ?? root, themes, options, "credential-manager-");
+                window.CloseToolWindow(MainWindow.CredentialsWindowId);
 
                 // Appearance on Windows: accent, density and terminal font size from settings.json, applied at once to the
                 // shell and to an open terminal (its program is told the new grid size).
@@ -421,16 +421,15 @@ internal static class SnapshotRunner
             if (Environment.GetEnvironmentVariable("BASTION_SNAPSHOT_HOST_CAS") == "1")
             {
                 window.SeedHostCaForSnapshot();
-                window.OpenCredentialManager();
+                window.OpenHostCas();
                 await Task.Delay(500);
+                // Parity row 53: an in-window sheet with the add form inline (no window of its own).
                 await CaptureBoth(root, themes, options, "host-cas-");
-                _ = window.AddHostCaForSnapshot();
-                await CaptureBoth(root, themes, options, "host-cas-add-");
+                await window.AddHostCaForSnapshot();
                 window.FillHostCaForSnapshot("*.lab", "-----BEGIN OPENSSH PRIVATE KEY-----");
                 await Task.Delay(300); // TextChanged (which hides the message) is raised after the fill
-                window.PressModalPrimaryForSnapshot();
+                await window.PressAddHostCaForSnapshot();
                 await CaptureBoth(root, themes, options, "host-cas-add-error-");
-                window.CancelModalForSnapshot();
                 window.ClosePage();
             }
 
@@ -548,14 +547,16 @@ internal static class SnapshotRunner
                 window.SeedCredentialsForSnapshot();
                 window.OpenCredentialManager();
                 await Task.Delay(500);
-                await CaptureBoth(root, themes, options, "credentials-edit-page-");
+                var credRoot = window.ToolRootForSnapshot(MainWindow.CredentialsWindowId) ?? root;
+                await CaptureBoth(credRoot, themes, options, "credentials-edit-page-");
                 _ = window.EditKeyCredentialForSnapshot(keyFile);
-                await CaptureBoth(root, themes, options, "credentials-edit-");
+                await CaptureBoth(credRoot, themes, options, "credentials-edit-");
                 window.PressModalPrimaryForSnapshot();
                 await Task.Delay(300);
-                await CaptureBoth(root, themes, options, "credentials-edit-error-");
+                await CaptureBoth(credRoot, themes, options, "credentials-edit-error-");
                 window.CancelModalForSnapshot();
-                window.ClosePage();
+                await Task.Delay(300);
+                window.CloseToolWindow(MainWindow.CredentialsWindowId);
             }
 
             // BASTION_SNAPSHOT_VAULTWARDEN=url,email,password (a throwaway local Vaultwarden whose account has the login
@@ -603,7 +604,7 @@ internal static class SnapshotRunner
                     var until = DateTime.UtcNow.AddSeconds(30);
                     while (DateTime.UtcNow < until && window.ActiveTerminalForSnapshot is null)
                     {
-                        if (window.ModalTitleForSnapshot == "Trust this host key?") window.PressModalPrimaryForSnapshot();
+                        if (window.ModalTitleForSnapshot == HostKeyPrompt.Title()) window.PressModalPrimaryForSnapshot();
                         await Task.Delay(300);
                     }
                     if (connect.IsFaulted) await connect;
@@ -967,7 +968,7 @@ internal static class SnapshotRunner
             {
                 window.CloseAllTabsForSnapshot();
                 window.SelectByName("web-1");
-                var first = window.OpenTerminal("Local shell", () => TerminalSession.LocalShell(100, 30)) ?? throw new InvalidOperationException("could not start the shell");
+                var first = window.OpenTerminal("cmd", () => TerminalSession.LocalShell(100, 30)) ?? throw new InvalidOperationException("could not start the shell");
                 await Task.Delay(800);
                 var right = window.SplitActive(SplitAxis.Right) ?? throw new InvalidOperationException("split right failed");
                 await Task.Delay(800);

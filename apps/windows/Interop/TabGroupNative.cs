@@ -30,8 +30,9 @@ public static class TabGroups
         Parse(LibraryClient.TakeString(TabGroupNative.bastion_tab_strip_apply_json(strip.ToJsonString(), op.ToJsonString(), out var err), err));
 
     /// <summary>Groups tabs of one folder (two or more) under the folder's name and inherited tab group colour.</summary>
-    public static JsonObject AutoGroup(LibraryClient library, JsonObject strip) =>
-        Parse(LibraryClient.TakeString(TabGroupNative.bastion_tab_strip_auto_group_json(library.NativeHandle, strip.ToJsonString(), 1, out var err), err));
+    /// <param name="enabled">False dissolves the automatic groups and leaves the user's own (setting <c>tabs.auto-group</c> off).</param>
+    public static JsonObject AutoGroup(LibraryClient library, JsonObject strip, bool enabled = true) =>
+        Parse(LibraryClient.TakeString(TabGroupNative.bastion_tab_strip_auto_group_json(library.NativeHandle, strip.ToJsonString(), enabled ? 1 : 0, out var err), err));
 
     /// <summary>The eight group colours as (id, label).</summary>
     public static IReadOnlyList<(string Id, string Label)> Colors()

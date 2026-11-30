@@ -18,6 +18,21 @@ internal static class LocalShells
         ("powershell", "Windows PowerShell"), ("pwsh", "PowerShell 7"), ("cmd", "Command Prompt"), ("custom", "Custom program"),
     ];
 
+    private static readonly Lazy<bool> Pwsh = new(() =>
+    {
+        var dirs = (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries)
+            .Append(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "PowerShell", "7"));
+        foreach (var dir in dirs)
+        {
+            try { if (File.Exists(Path.Combine(dir.Trim('"'), "pwsh.exe"))) return true; }
+            catch (ArgumentException) { /* a malformed PATH entry */ }
+        }
+        return false;
+    });
+
+    /// <summary>True when PowerShell 7 (pwsh.exe) is on PATH or in its default folder. Read once per run.</summary>
+    public static bool PwshInstalled => Pwsh.Value;
+
     /// <summary>Installed distributions, or none when WSL is missing or cannot be read (the picker then offers only built-in shells).</summary>
     public static IReadOnlyList<WslDistro> Distros()
     {

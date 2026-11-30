@@ -12,29 +12,27 @@ import BastionCore
 @MainActor
 final class TermEventsRuntime {
     static let shared = TermEventsRuntime()
-    static let pollInterval: TimeInterval = 1
 
     /// Set by `SessionsModel` when it is made.
     weak var sessions: SessionsModel?
     /// `terminal.program-notifications`, kept current by the terminal views (which read settings).
     var programNotifications = true
-    private var timer: Timer?
+    private let poller = MainPoller(interval: .seconds(1))
 
     /// Called for every new pane: make sure the poll runs.
     func start() {
-        guard timer == nil else { return }
-        timer = Timer.scheduledTimer(withTimeInterval: Self.pollInterval, repeats: true) { _ in
-            MainActor.assumeIsolated { TermEventsRuntime.shared.poll() }
-        }
+        poller.start { [weak self] in self?.poll() ?? false }
     }
 
-    func poll() {
-        guard let sessions, !sessions.tabs.isEmpty else { timer?.invalidate(); timer = nil; return }
+    /// One pass over every open pane. Returns false when no tab is left, which stops the poller.
+    @discardableResult func poll() -> Bool {
+        guard let sessions, !sessions.tabs.isEmpty else { return false }
         for tab in sessions.tabs {
             for pane in tab.panes where !pane.ended {
                 handle(pane.terminal.takeEvents(), tab: tab, pane: pane, sessions: sessions)
             }
         }
+        return true
     }
 
     private func handle(_ ev: TerminalEventsView, tab: TerminalTab, pane: TerminalPane, sessions: SessionsModel) {

@@ -40,9 +40,10 @@ struct StartWindow: View {
     }
 
     /// Which right-half view shows; drives the transition.
-    enum Pane: Hashable { case create, unlock(String), open(String), missing(String), welcome }
+    enum Pane: Hashable { case create, unlock(String), open(String), missing(String), welcome, firstLaunch }
 
     private var pane: Pane {
+        if gate.model?.firstLaunchPending == true && !gate.creating && gate.unlockingDocument == nil && gate.selectedPath == nil { return .firstLaunch }
         if gate.creating { return .create }
         if let d = gate.unlockingDocument { return .unlock(d.info.path ?? d.id) }
         if let p = gate.selectedPath, let r = gate.row(p) { return r.present ? .open(p) : .missing(p) }
@@ -58,6 +59,7 @@ struct StartWindow: View {
             case .open(let p): scrolled(StartOpenPane(gate: gate, recent: gate.row(p)!))
             case .missing(let p): scrolled(StartMissingPane(gate: gate, recent: gate.row(p)!))
             case .welcome: scrolled(StartWelcomePane(gate: gate))
+            case .firstLaunch: StartFirstLaunchPane(gate: gate)
             }
         }
         .transition(.opacity)
@@ -66,6 +68,13 @@ struct StartWindow: View {
 }
 
 extension DocumentGate {
+    /// First launch "Open document…": the picked file becomes the library.
+    func openFirstLaunchFile() {
+        guard let model, let url = DocumentDialogs.chooseOpen(title: "Open Library File") else { return }
+        problem = model.openExistingLibrary(url)
+        if problem == nil { openPersonal() }
+    }
+
     /// A Recents row, or the missing notice's document (dropped from Recents already).
     func row(_ path: String) -> Recent? {
         recents.first { $0.path == path } ?? (missing?.path == path ? missing : nil)
@@ -149,7 +158,9 @@ private struct StartSidebar: View {
         VStack(alignment: .leading, spacing: 0) {
             StartAction(title: "New document", symbol: "doc.badge.plus", shortcut: "⌥⌘N", id: "start-new") { gate.showCreate() }
             StartAction(title: "Open document…", symbol: "folder", shortcut: "⌘O", id: "start-open") { gate.openAnother() }
-            StartAction(title: "Personal library", symbol: "person.crop.square", shortcut: "no password", id: "start-personal") { gate.openPersonal() }
+            if gate.model?.firstLaunchPending != true {
+                StartAction(title: "Personal library", symbol: "person.crop.square", shortcut: "no password", id: "start-personal") { gate.openPersonal() }
+            }
         }
     }
 }

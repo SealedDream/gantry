@@ -95,6 +95,7 @@ struct AgentKeysView: View {
                         Text("\(k.algorithm) \(k.fingerprint)").font(DS.Font.style(.body, design: .monospaced)).foregroundStyle(.secondary)
                     }
                 }
+                .dsTable()
                 .frame(minHeight: 140)
             }
             Divider()
@@ -116,7 +117,7 @@ struct AgentKeysView: View {
                 }
                 if let e = agent.error { Text(e).foregroundStyle(.red) }
             }
-            .formStyle(.grouped)
+            .dsForm()
             .scrollDisabled(true)
             .fixedSize(horizontal: false, vertical: true)
             Divider()

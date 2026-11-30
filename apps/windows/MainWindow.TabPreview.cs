@@ -18,9 +18,13 @@ namespace Bastion.Shell;
 // Tab hover previews and the tab overview (B11, docs/plans/B11-PREVIEWS.md); rules and cache in TabPreviewRules.cs.
 // Previews live in memory only: never written to disk, the clipboard or a log. Nothing is captured while no preview
 // and no overview is shown, so idle CPU is unchanged.
+// Colours are the app's own tokens (Themes/Colors.xaml) through Ui.Brush: Fluent's keys are not in a theme dictionary
+// Ui.Brush reads and fall back to Light in dark (seen on the #1588 transcript).
 public sealed partial class MainWindow
 {
     private const double PreviewCardWidth = 320;
+    /// <summary>Terminal text in a preview before scaling to the picture (U71).</summary>
+    private const double PreviewTextSize = 11;
     /// <summary>Overview tile: border plus padding on each side, and the two border widths.</summary>
     private const double TileInset = 9;
     private const double TileBorder = 1;
@@ -137,8 +141,8 @@ public sealed partial class MainWindow
             Padding = new Thickness(8),
             CornerRadius = new CornerRadius(6),
             BorderThickness = new Thickness(1),
-            BorderBrush = (Brush)Application.Current.Resources["CardStrokeColorDefaultBrush"],
-            Background = (Brush)Application.Current.Resources["SolidBackgroundFillColorTertiaryBrush"],
+            BorderBrush = Ui.Brush(RootGrid, "DividerBrush"),
+            Background = Ui.Brush(RootGrid, "DialogBackgroundBrush"),
             Child = new StackPanel { Spacing = 6, Children = { PreviewTitle(tab), body } },
         };
         // Decoration only: the tab's own accessible name is unchanged.
@@ -146,8 +150,15 @@ public sealed partial class MainWindow
         return card;
     }
 
-    private static TextBlock PreviewTitle(WorkspaceTab tab) =>
-        new() { Text = tab.Title, TextTrimming = TextTrimming.CharacterEllipsis, MaxLines = 1 };
+    private TextBlock PreviewTitle(WorkspaceTab tab) =>
+        new() { Text = DistinctTitle(tab), TextTrimming = TextTrimming.CharacterEllipsis, MaxLines = 1 };
+
+    /// <summary>U71: tabs that share a title ("cmd" x12) get their place among them ("cmd 3"); a unique title stays as is.</summary>
+    private string DistinctTitle(WorkspaceTab tab)
+    {
+        var same = _tabs.Where(t => t.Title == tab.Title).ToList();
+        return same.Count < 2 ? tab.Title : $"{tab.Title} {same.IndexOf(tab) + 1}";
+    }
 
     /// <summary>The picture: a small copy of the remote desktop, the terminal's last lines, or nothing remote.</summary>
     private FrameworkElement PreviewBody(WorkspaceTab tab)
@@ -161,14 +172,23 @@ public sealed partial class MainWindow
                 var s = view.Session.Screen();
                 return new Border
                 {
-                    Background = (Brush)Application.Current.Resources["SessionBackgroundBrush"],
-                    Padding = new Thickness(4),
-                    Child = new TextBlock
+                    Background = Ui.Brush(RootGrid, "SessionBackgroundBrush"),
+                    Padding = new Thickness(6),
+                    // U71: the last lines scaled to the picture's width from the top (was 7 pt text at the bottom of a
+                    // mostly blank card). Scaled down only: a short line never grows past the readable size.
+                    Child = new Viewbox
                     {
-                        Text = TabPreviewRules.LastLines(s.CellText, s.Cols, TabPreviewRules.TextLines),
-                        FontFamily = new FontFamily("Cascadia Mono, Consolas"),
-                        FontSize = 7,
-                        VerticalAlignment = VerticalAlignment.Bottom,
+                        Stretch = Stretch.Uniform,
+                        StretchDirection = StretchDirection.DownOnly,
+                        HorizontalAlignment = HorizontalAlignment.Left,
+                        VerticalAlignment = VerticalAlignment.Top,
+                        Child = new TextBlock
+                        {
+                            Text = TabPreviewRules.LastLines(s.CellText, s.Cols, TabPreviewRules.TextLines),
+                            FontFamily = new FontFamily("Cascadia Mono, Consolas"),
+                            FontSize = PreviewTextSize,
+                            Foreground = Ui.Brush(RootGrid, "SessionForegroundBrush"),
+                        },
                     },
                 };
             }
@@ -179,7 +199,7 @@ public sealed partial class MainWindow
         }
         return new Border
         {
-            Background = (Brush)Application.Current.Resources["CardBackgroundFillColorSecondaryBrush"],
+            Background = Ui.Brush(RootGrid, "QuietFillBrush"),
             Child = new FontIcon { Glyph = "", FontSize = 32, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, Opacity = 0.6 },
         };
     }
@@ -208,7 +228,7 @@ public sealed partial class MainWindow
         _overviewIndex = _active is { } current ? Math.Max(0, _tabs.ToList().IndexOf(current)) : 0;
         _overview = new Grid
         {
-            Background = (Brush)Application.Current.Resources["SolidBackgroundFillColorBaseBrush"],
+            Background = Ui.Brush(RootGrid, "ShellBackgroundBrush"),
             Padding = new Thickness(16),
             RowSpacing = 12,
             IsTabStop = true,
@@ -289,7 +309,7 @@ public sealed partial class MainWindow
         _overview.Children.Add(body);
     }
 
-    private Button OverviewTile(WorkspaceTab tab, bool selected)
+    private Grid OverviewTile(WorkspaceTab tab, bool selected)
     {
         var picture = PreviewBody(tab);
         picture.Height = (TabPreviewRules.TileWidth - 16) * 10 / 16;
@@ -301,13 +321,29 @@ public sealed partial class MainWindow
             // taller than its neighbours (WIN-EVEN-01, Tab overview row).
             Padding = new Thickness(TileInset - (selected ? SelectedTileBorder : TileBorder)),
             BorderThickness = new Thickness(selected ? SelectedTileBorder : TileBorder),
-            BorderBrush = selected ? (Brush)Application.Current.Resources["AccentFillColorDefaultBrush"] : (Brush)Application.Current.Resources["CardStrokeColorDefaultBrush"],
+            BorderBrush = selected ? Ui.Brush(RootGrid, "AccentBrush") : Ui.Brush(RootGrid, "DividerBrush"),
             IsTabStop = false,
             Content = new StackPanel { Spacing = 6, Children = { PreviewTitle(tab), picture } },
         };
         AutomationProperties.SetName(tile, tab.Title);
         tile.Click += (_, _) => CloseTabOverview(tab);
-        return tile;
+        // U71: × on hover, as on the Mac. Collapsed otherwise (so it is not a tile; Delete closes the selected tile).
+        var close = new Button
+        {
+            Content = Ui.Icon("GlyphClose", "SmallIconSize"),
+            Style = Ui.Style("SubtleButtonStyle"),
+            HorizontalAlignment = HorizontalAlignment.Right,
+            VerticalAlignment = VerticalAlignment.Top,
+            Margin = new Thickness(TileInset / 2),
+            Visibility = Visibility.Collapsed,
+        };
+        AutomationProperties.SetName(close, "Close " + tab.Title);
+        ToolTipService.SetToolTip(close, "Close tab");
+        close.Click += (_, _) => _ = RequestCloseTab(tab, FocusState.Programmatic);
+        var host = new Grid { Children = { tile, close } };
+        host.PointerEntered += (_, _) => close.Visibility = Visibility.Visible;
+        host.PointerExited += (_, _) => close.Visibility = Visibility.Collapsed;
+        return host;
     }
 
     private void OverviewKeyDown(object sender, KeyRoutedEventArgs e)
@@ -322,6 +358,7 @@ public sealed partial class MainWindow
             case VirtualKey.Down: _overviewIndex = TabPreviewRules.Move(_overviewIndex, 0, 1, count, columns); break;
             case VirtualKey.Enter when count > 0: e.Handled = true; CloseTabOverview(_overviewTabs[_overviewIndex]); return;
             case VirtualKey.Escape: e.Handled = true; CloseTabOverview(); return;
+            case VirtualKey.Delete when count > 0: e.Handled = true; _ = RequestCloseTab(_overviewTabs[_overviewIndex], FocusState.Programmatic); return;
             case VirtualKey.Back when _overviewFilter.Length > 0: _overviewFilter = _overviewFilter[..^1]; _overviewIndex = 0; break;
             default: return;
         }

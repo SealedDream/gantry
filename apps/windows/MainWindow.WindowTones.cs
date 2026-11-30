@@ -62,7 +62,8 @@ public sealed partial class MainWindow
         NavPane.RequestedTheme = theme;
         if (_titleBar is { } bar)
         {
-            Paint(bar, Microsoft.UI.Xaml.Controls.Panel.BackgroundProperty, t?.Toolbar);
+            Paint(RootGrid, Microsoft.UI.Xaml.Controls.Panel.BackgroundProperty, t?.Toolbar);
+            Paint(SidebarBackdrop, Microsoft.UI.Xaml.Controls.Border.BackgroundProperty, t?.Sidebar);
             bar.RequestedTheme = theme;
         }
         // Accent under 3:1 on the sidebar tone: the selection bar takes the tones' text colour.
@@ -105,7 +106,7 @@ public sealed partial class MainWindow
             var background = ColorOf(t.Toolbar);
             var text = ColorOf(t.Text);
             bar.BackgroundColor = bar.InactiveBackgroundColor = background;
-            bar.ButtonBackgroundColor = bar.ButtonInactiveBackgroundColor = background;
+            bar.ButtonBackgroundColor = bar.ButtonInactiveBackgroundColor = IsGated ? Microsoft.UI.Colors.Transparent : background;
             bar.ForegroundColor = bar.ButtonForegroundColor = bar.ButtonHoverForegroundColor = bar.ButtonPressedForegroundColor = text;
             bar.InactiveForegroundColor = bar.ButtonInactiveForegroundColor = ColorOf(t.SecondaryText);
             bar.ButtonHoverBackgroundColor = ColorOf(t.Separator);

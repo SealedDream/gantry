@@ -25,12 +25,13 @@ struct PluginCodeEditor: View {
             .frame(minHeight: 120)
             .overlay(Rectangle().strokeBorder(Color(nsColor: .separatorColor)))
             if !readOnly {
-                HStack(spacing: 8) {
-                    Button("Run") { editor.run() }
-                        .keyboardShortcut(.return, modifiers: .command)
-                        .help("Run the selection, or all (⌘↩)")
-                    Text("⌃Space completions · ⌘/ comment").font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                }
+                // One Run: the toolbar's (#1578). ⌘↩ still runs the selection, or all, from here.
+                Text("⌘↩ runs the selection · ⌃Space completions · ⌘/ comment").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    .background {
+                        Button("Run Selection") { editor.run() }
+                            .keyboardShortcut(.return, modifiers: .command)
+                            .opacity(0).allowsHitTesting(false).accessibilityHidden(true)
+                    }
             }
         }
         .onAppear {
@@ -192,6 +193,20 @@ final class SqlEditorController: NSObject, ObservableObject, NSTextStorageDelega
         configured = true
         lastPluginText = text
         textView.string = text // colours through the storage delegate
+        if readOnly { showAsDocument() }
+    }
+
+    /// Read-only text (Docker's Logs, PostgreSQL's DDL): lines are not wrapped, so it scrolls sideways
+    /// (docker logs).
+    private func showAsDocument() {
+        textView.isHorizontallyResizable = true
+        textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+        textView.autoresizingMask = [.width, .height]
+        textView.textContainer?.widthTracksTextView = false
+        textView.textContainer?.containerSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+        scrollView.hasHorizontalScroller = true
+        // A plain-text log opens at its end, where its newest lines are; code (PostgreSQL's DDL) at its top.
+        if language == "text" { DispatchQueue.main.async { [weak self] in self?.textView.scrollToEndOfDocument(nil) } }
     }
 
     /// The plugin sent new text: take it unless the user has changed the text since the last one.

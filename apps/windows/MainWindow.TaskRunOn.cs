@@ -68,6 +68,24 @@ public sealed partial class MainWindow
         return Walk(_roots, "");
     }
 
+    /// <summary>
+    /// This library's saved scope for <paramref name="t"/>. An entry saved before the stores were per library (keyed by
+    /// task id alone) is taken once, rewritten under the library key, when everything it names is in this library:
+    /// upgrading users are not asked again, and another library's folder is never shown as "(deleted)".
+    /// </summary>
+    private TaskTargetChoice? LoadTaskScope(TaskDto t)
+    {
+        var key = TaskStoreKey.For(_library, t.Id);
+        if (TaskTargetStore.Load(key) is { } scope) return scope;
+        if (TaskTargetStore.Load(t.Id) is not { } legacy) return null;
+        var fits = legacy.FolderId is { } f ? FindFolder(f) is not null
+            : legacy.Tag is not null ? true // a tag is a name, not an id: it means the same in any library
+            : legacy.ConnectionIds.Count > 0 && legacy.ConnectionIds.All(id => FindItem(_roots, id) is not null);
+        if (!fits) return null;
+        TaskTargetStore.Save(key, legacy);
+        return legacy;
+    }
+
     private TreeItem? FindFolder(string id)
     {
         TreeItem? Find(IEnumerable<TreeItem> items) => items.Select(i => i.Id == id && i.IsFolder ? i : Find(i.Children)).FirstOrDefault(i => i is not null);
@@ -91,10 +109,10 @@ public sealed partial class MainWindow
         var picker = new TaskRunOnPicker(TaskFolders().ToList(), TreeItem.AllTags(_roots),
             AllConnections().Where(i => i.Connection is not null).OrderBy(i => i.Name, StringComparer.CurrentCultureIgnoreCase)
                 .Select(i => (i.Id, HostLabel(i))).ToList(),
-            TaskTargetStore.Load(t.Id));
+            LoadTaskScope(t));
         if (!await ShowModal("Run " + t.Name + " on…", picker.Body, primary: "Run", cancel: "Cancel", validate: picker.Validate, focus: picker.FirstField)) return;
         var choice = picker.Choice;
-        TaskTargetStore.Save(t.Id, choice);
+        TaskTargetStore.Save(TaskStoreKey.For(_library, t.Id), choice);
         var targets = TaskTargets(choice);
         if (targets.Count == 0)
         {
@@ -168,7 +186,7 @@ public sealed partial class MainWindow
             AutomationProperties.SetName(summary, summary.Text);
             if (done < model.Count) return;
             timer.Stop();
-            TaskLastResultStore.Save(t.Id, TaskGrid.Tally(model));
+            TaskLastResultStore.Save(TaskStoreKey.For(_library, t.Id), TaskGrid.Tally(model));
             Announce($"{t.Name}: {summary.Text}");
         }
         // CLOSE-01: each host's run still going counts as a live session if the window is closed meanwhile.
@@ -181,7 +199,7 @@ public sealed partial class MainWindow
         Refresh();
         Recount();
         if (rows.Any(r => !r.Finished)) timer.Start();
-        try { await ShowModal($"{t.Name} · {Plural(rows.Count, "host")}", body, primary: "Close", cancel: null, wide: true); }
+        try { await ShowModal($"{t.Name} · {Plural(rows.Count, "host")}", body, primary: "Close", cancel: null, table: true); }
         finally
         {
             closed = true;
@@ -325,7 +343,9 @@ internal sealed class TaskRunOnPicker
     }
 }
 
-/// <summary>Each task's last Run on… choice, in %LOCALAPPDATA%\Gantry\task-targets.json (ids only, no secrets).</summary>
+/// <summary>Each task's last Run on… choice, in %LOCALAPPDATA%\Gantry\task-targets.json (ids only, no secrets), per library:
+/// keyed by <see cref="TaskStoreKey.For"/>. By task id alone, a library seeded with a task id another library had used
+/// showed that library's folder as "Scope: folder (deleted)" (lab suites, 1.1 regression).</summary>
 internal static class TaskTargetStore
 {
     private static string Path => System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Gantry", "task-targets.json");
@@ -336,11 +356,11 @@ internal static class TaskTargetStore
         catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException) { return []; }
     }
 
-    internal static TaskTargetChoice? Load(string taskId) => Read().GetValueOrDefault(taskId);
+    internal static TaskTargetChoice? Load(string key) => Read().GetValueOrDefault(key);
 
-    internal static void Save(string taskId, TaskTargetChoice choice)
+    internal static void Save(string key, TaskTargetChoice choice)
     {
-        var all = new Dictionary<string, TaskTargetChoice>(Read()) { [taskId] = choice };
+        var all = new Dictionary<string, TaskTargetChoice>(Read()) { [key] = choice };
         try
         {
             Directory.CreateDirectory(System.IO.Path.GetDirectoryName(Path)!);

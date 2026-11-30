@@ -120,7 +120,8 @@ impl SessionManager {
         let timeout = Duration::from_millis(timeout_ms).min(MAX_TIMEOUT);
         let session = match self.dial_ssh_to(&library, conn, username, login, None) {
             Ok(s) => s,
-            Err(e) => return failed(category(&e.to_string())),
+            // "dial:" in the app log only (category() keeps the plugin's text fixed).
+            Err(e) => return failed(category(&format!("dial: {e}"))),
         };
         let result = RUNTIME.block_on(async {
             let watch = async {
@@ -164,7 +165,7 @@ impl Library {
             r.push((c.id, command));
         }
         out.insert(None, Node::Connection(c))?;
-        Ok(Arc::new(Library { store: None, doc: Mutex::new(out), document: None, counts_dir: None, revoked: Default::default() }))
+        Ok(Arc::new(Library { store: None, doc: Mutex::new(out), document: None, counts_dir: None, revoked: Default::default(), save_lock: Default::default() }))
     }
 }
 

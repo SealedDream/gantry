@@ -8,16 +8,19 @@ import BastionCore
 /// Settings → Security → Allow Telnet under the managed policy.
 @MainActor enum TelnetPolicy {
     static let settingId = "security.allow-telnet"
-    /// Set by `SettingsModel.init`; the Add menu lives in an AppKit popover without the environment.
-    static weak var settings: SettingsModel?
+    /// The app's own settings model, set once by `BastionApp.init`; the Add menu lives in an AppKit popover without
+    /// the environment. U107: this used to be a weak reference that every `SettingsModel()` overwrote, so a short-lived
+    /// model (the Touch ID read while opening Personal) replaced the app's and was freed, and Telnet read as off.
+    private(set) static var settings: SettingsModel?
+
+    static func use(_ appSettings: SettingsModel) { settings = appSettings }
 
     /// The administrator's reason when managed policy forbids Telnet, else nil.
     static var lock: String? { telnetPolicyLock() }
 
     /// Read through the settings model so SwiftUI redraws when the switch changes.
     static var allowedNow: Bool {
-        guard let settings else { return false }
-        return lock == nil && settings.value(settingId) == "true"
+        TelnetPolicyRule.allowed(lock: lock, value: settings?.value(settingId))
     }
 
     /// Short, one line: why Telnet is greyed out.

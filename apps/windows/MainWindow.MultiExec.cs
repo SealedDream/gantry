@@ -44,7 +44,8 @@ public sealed partial class MainWindow
         var form = new MultiExecForm(hosts, ticked) { SaveTask = SaveAsTask };
         try
         {
-            while (await ShowModal("Run on several hosts", form.Body, primary: "Run", cancel: "Cancel", validate: form.Validate, focus: form.FirstField, wide: true))
+            while (await ShowModal("Run Command on Hosts", form.Body, primary: "Run…", cancel: "Done", validate: form.Validate, focus: form.FirstField, wide: true,
+                       extra: form.SaveAsTaskButton))
             {
                 if (await StartExecAsync(form)) return;
             }
@@ -190,7 +191,7 @@ public sealed partial class MainWindow
         var log = new List<string>();
         var (hosts, ticked) = ExecHosts();
         var form = new MultiExecForm(hosts, ticked);
-        _ = ShowModal("Run on several hosts", form.Body, primary: "Run", cancel: "Cancel", validate: form.Validate, focus: form.FirstField, wide: true);
+        _ = ShowModal("Run Command on Hosts", form.Body, primary: "Run…", cancel: "Done", validate: form.Validate, focus: form.FirstField, wide: true, extra: form.SaveAsTaskButton);
         await Task.Delay(400);
         PressModalPrimaryForSnapshot(); // empty command: inline validation
         await Task.Delay(300);

@@ -69,7 +69,7 @@ final class RemoteDesktopCanvas: NSView {
     private var image: CGImage?
     private var size = CGSize.zero
     private var serial: UInt64 = 0
-    private var timer: Timer?
+    private let poller = MainPoller(interval: .seconds(1 / RemoteDesktopCanvas.framesPerSecond))
     private var reportedClose = false
     var isActive = true
     var onClosed: (String?) -> Void = { _ in }
@@ -107,11 +107,13 @@ final class RemoteDesktopCanvas: NSView {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        timer?.invalidate()
+        poller.stop()
         guard window != nil else { return }
         PreviewFrames.register(self, key: desktop.previewKey)
-        timer = Timer.scheduledTimer(withTimeInterval: 1 / Self.framesPerSecond, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.poll() }
+        poller.start { [weak self] in
+            guard let self else { return false }
+            poll()
+            return true
         }
         trackingAreas.forEach(removeTrackingArea)
         addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseMoved, .activeInKeyWindow, .inVisibleRect], owner: self))

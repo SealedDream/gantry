@@ -30,6 +30,12 @@ internal static class SftpNative
     internal static extern long bastion_sftp_upload_progress(IntPtr s, [MarshalAs(UnmanagedType.LPUTF8Str)] string local, [MarshalAs(UnmanagedType.LPUTF8Str)] string remote, byte overwrite, IntPtr progress, out IntPtr err);
 
     [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern long bastion_sftp_download_cancellable(IntPtr s, [MarshalAs(UnmanagedType.LPUTF8Str)] string remote, [MarshalAs(UnmanagedType.LPUTF8Str)] string local, byte overwrite, IntPtr progress, IntPtr cancel, out IntPtr err);
+
+    [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern long bastion_sftp_upload_cancellable(IntPtr s, [MarshalAs(UnmanagedType.LPUTF8Str)] string local, [MarshalAs(UnmanagedType.LPUTF8Str)] string remote, byte overwrite, IntPtr progress, IntPtr cancel, out IntPtr err);
+
+    [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
     internal static extern int bastion_sftp_mkdir(IntPtr s, [MarshalAs(UnmanagedType.LPUTF8Str)] string path, out IntPtr err);
 
     [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
@@ -73,7 +79,10 @@ public sealed partial class SftpSession : IDisposable
     /// <summary>Open SFTP on <paramref name="terminal"/>'s SSH connection. Throws for a local terminal.</summary>
     public static SftpSession Open(TerminalSession terminal)
     {
-        var h = SftpNative.bastion_terminal_open_sftp(terminal.NativeHandle, out var err);
+        // ER-C01: runs on a worker; the lease keeps the terminal allocated for the whole (blocking) open even if the tab
+        // closes meanwhile. Throws ObjectDisposedException when the tab already closed.
+        IntPtr h, err;
+        using (var lease = terminal.Lease()) h = SftpNative.bastion_terminal_open_sftp(lease.Handle, out err);
         if (h == IntPtr.Zero) throw new BastionException(Take(err) ?? "could not open SFTP");
         return new SftpSession(h);
     }
@@ -118,6 +127,22 @@ public sealed partial class SftpSession : IDisposable
     public long Upload(string local, string remote, bool overwrite, IntPtr progress)
     {
         lock (_gate) return Count(SftpNative.bastion_sftp_upload_progress(H, local, remote, overwrite ? (byte)1 : (byte)0, progress, out var err), err);
+    }
+
+    /// <summary>
+    /// Download with progress that stops when the host writes 1 into the <paramref name="cancel"/> byte (ER-C04): the
+    /// partial file is removed, <paramref name="local"/> is left as it was, and a "cancelled" error is thrown. Once the
+    /// core has started the commit the copy completes and returns normally. Both cells must outlive the call.
+    /// </summary>
+    public long Download(string remote, string local, bool overwrite, IntPtr progress, IntPtr cancel)
+    {
+        lock (_gate) return Count(SftpNative.bastion_sftp_download_cancellable(H, remote, local, overwrite ? (byte)1 : (byte)0, progress, cancel, out var err), err);
+    }
+
+    /// <summary>Upload as the cancellable <see cref="Download(string, string, bool, IntPtr, IntPtr)"/>; a cancel removes the remote temporary file.</summary>
+    public long Upload(string local, string remote, bool overwrite, IntPtr progress, IntPtr cancel)
+    {
+        lock (_gate) return Count(SftpNative.bastion_sftp_upload_cancellable(H, local, remote, overwrite ? (byte)1 : (byte)0, progress, cancel, out var err), err);
     }
 
     public void Mkdir(string path)

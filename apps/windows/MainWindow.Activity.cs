@@ -21,10 +21,11 @@ public sealed partial class MainWindow
         public string Started { get; } = FormatWhen(DateTimeOffset.FromUnixTimeMilliseconds(s.StartedAt).ToLocalTime(), DateTimeOffset.Now);
         public string Connection { get; } = s.ConnectionName;
         public string Protocol { get; } = ActivityFormat.Protocol(s.Protocol);
-        public string Target { get; } = ActivityFormat.Target(s) + (s.Username is { Length: > 0 } u ? " as " + u : "");
+        public string Target { get; } = ActivityFormat.Target(s);
+        public string User { get; } = s.Username ?? "";
         public string Duration { get; } = ActivityFormat.Duration(s.DurationMs);
         public string Result { get; } = ActivityFormat.Result(s);
-        public string Name => $"{Started}, {Connection}, {Protocol}, {Target}, {Duration}, {Result}";
+        public string Name => $"{Started}, {Connection}, {Protocol}, {Target}, {(User.Length > 0 ? "as " + User + ", " : "")}{Duration}, {Result}";
     }
 
     private static readonly (string Label, string? Value)[] ActivityProtocols =
@@ -37,8 +38,10 @@ public sealed partial class MainWindow
     private bool _activityMore;
     private string _activitySort = "Started";
     private bool _activityDescending = true;
-    private int _activityProtocol, _activityResult, _activityRange = 1;
+    // All time by default, as the Mac (ActivityRecords.swift range = .all, parity row 49).
+    private int _activityProtocol, _activityResult, _activityRange = ActivityRanges.Length - 1;
     private string _activityText = "";
+    private string _activityUser = "";
     private TextBlock? _activityStatus;
     private Button? _activityMoreButton;
     /// <summary>"Show all…" from a connection's or folder's History: only that one ("connection" or "folder").</summary>
@@ -72,7 +75,8 @@ public sealed partial class MainWindow
     private void ShowActivityPage()
     {
         if (_pageKind != "activity") return;
-        var content = new Grid { RowSpacing = Ui.Double("Space8") };
+        // A fixed height: the sheet body scrolls, and the list must get a bounded row to virtualise its rows.
+        var content = new Grid { RowSpacing = Ui.Double("Space8"), Height = Ui.Double("ActivitySheetBodyHeight") };
         foreach (var h in new[] { GridLength.Auto, GridLength.Auto, new GridLength(1, GridUnitType.Star), GridLength.Auto })
             content.RowDefinitions.Add(new RowDefinition { Height = h });
 
@@ -80,11 +84,15 @@ public sealed partial class MainWindow
         filters.Children.Add(ActivityChoice("Range", ActivityRanges.Select(r => r.Label), _activityRange, i => { _activityRange = i; _ = ReloadActivityAsync(); }));
         filters.Children.Add(ActivityChoice("Protocol", ActivityProtocols.Select(r => r.Label), _activityProtocol, i => { _activityProtocol = i; _ = ReloadActivityAsync(); }));
         filters.Children.Add(ActivityChoice("Result", ActivityResults.Select(r => r.Label), _activityResult, i => { _activityResult = i; _ = ReloadActivityAsync(); }));
-        var search = new TextBox { PlaceholderText = "Filter", Text = _activityText, MinWidth = 160 };
+        var user = new TextBox { PlaceholderText = "User", Text = _activityUser, Width = 110 };
+        AutomationProperties.SetName(user, "User");
+        ToolTipService.SetToolTip(user, "Exact user name");
+        user.TextChanged += (_, _) => { _activityUser = user.Text.Trim(); ShowActivityRows(); };
+        filters.Children.Add(user);
+        var search = new TextBox { PlaceholderText = "Search", Text = _activityText, MinWidth = 160, HorizontalAlignment = HorizontalAlignment.Stretch };
         AutomationProperties.SetName(search, "Filter by connection, host or user");
-        ToolTipService.SetToolTip(search, "Connection, host or user");
+        ToolTipService.SetToolTip(search, "Connection, host, user or result");
         search.TextChanged += (_, _) => { _activityText = search.Text.Trim(); ShowActivityRows(); };
-        filters.Children.Add(search);
         if (_activityScope is { } scope)
         {
             var clear = new Button { Content = "Show all sessions", Style = Ui.Style("SubtleButtonStyle") };
@@ -95,12 +103,22 @@ public sealed partial class MainWindow
             filters.Children.Insert(0, clear);
             filters.Children.Insert(0, only);
         }
-        content.Children.Add(new ScrollViewer { Content = filters, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled });
+        // Design audit U32: the choices keep their width and Search takes the rest of the row.
+        var filterRow = new Grid { ColumnSpacing = Ui.Double("Space8") };
+        filterRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        filterRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        Grid.SetColumn(search, 1);
+        filterRow.Children.Add(filters);
+        filterRow.Children.Add(search);
+        content.Children.Add(new ScrollViewer { Content = filterRow, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled });
 
         var header = ActivityColumns();
-        foreach (var (col, key) in new[] { (0, "Started"), (1, "Connection"), (2, "Protocol"), (3, "Host"), (4, "Duration"), (5, "Result") })
+        // Design audit U32: the header sits exactly over the rows' content (the row container's padding, below), so the
+        // shared star columns get the same widths and every heading is over its values.
+        header.Margin = ActivityRowPadding;
+        foreach (var (col, key) in new[] { (0, "Started"), (1, "Connection"), (2, "Protocol"), (3, "Host"), (4, "User"), (5, "Duration"), (6, "Result") })
         {
-            var b = new Button { Content = key + (key == _activitySort ? (_activityDescending ? " ↓" : " ↑") : ""), Style = Ui.Style("SubtleButtonStyle"), Padding = new Thickness(4, 2, 4, 2) };
+            var b = new Button { Content = key + (key == _activitySort ? (_activityDescending ? " ↓" : " ↑") : ""), Style = Ui.Style("SubtleButtonStyle"), Padding = ActivityHeaderPadding };
             AutomationProperties.SetName(b, "Sort by " + key);
             b.Click += (_, _) => { _activityDescending = _activitySort == key ? !_activityDescending : key == "Started"; _activitySort = key; ShowActivityPage(); ShowActivityRows(); };
             Grid.SetColumn(b, col);
@@ -109,35 +127,37 @@ public sealed partial class MainWindow
         Grid.SetRow(header, 1);
         content.Children.Add(header);
 
-        var list = new ListView { ItemsSource = _activityShown, SelectionMode = ListViewSelectionMode.Single, ItemTemplate = ActivityTemplate.Value };
+        var rowStyle = new Style(typeof(ListViewItem)) { BasedOn = (Style)Application.Current.Resources["DefaultListViewItemStyle"] };
+        rowStyle.Setters.Add(new Setter(Control.PaddingProperty, ActivityRowPadding));
+        rowStyle.Setters.Add(new Setter(Control.HorizontalContentAlignmentProperty, HorizontalAlignment.Stretch));
+        var list = new ListView { ItemsSource = _activityShown, SelectionMode = ListViewSelectionMode.Single, ItemTemplate = ActivityTemplate.Value, ItemContainerStyle = rowStyle };
         AutomationProperties.SetName(list, "Sessions");
         WireTranscriptOpen(list);
         Grid.SetRow(list, 2);
         content.Children.Add(list);
 
-        var footer = new StackPanel { Orientation = Orientation.Horizontal, Spacing = Ui.Double("Space8") };
         _activityStatus = Ui.Text("", "CaptionSecondaryTextStyle");
         _activityStatus.VerticalAlignment = VerticalAlignment.Center;
         _activityMoreButton = new Button { Content = "Show more", Style = Ui.Style("SubtleButtonStyle"), Visibility = _activityMore ? Visibility.Visible : Visibility.Collapsed };
         _activityMoreButton.Click += (_, _) => _ = LoadMoreActivityAsync();
-        footer.Children.Add(_activityStatus);
-        footer.Children.Add(_activityMoreButton);
+
         // LOG-NATIVE-01 item 4: the selected session's transcript, when it has one (also double-click, Enter, right-click).
         var open = new Button { Content = Ui.Icon("GlyphDocument"), Style = Ui.Style("SubtleButtonStyle"), IsEnabled = false };
         AutomationProperties.SetName(open, "Open Transcript");
         ToolTipService.SetToolTip(open, "Open the selected session's transcript");
         open.Click += (_, _) => { if (list.SelectedItem is ActivityRow { Session.TranscriptPath: { Length: > 0 } } r) OpenTranscript(r.Session); };
         list.SelectionChanged += (_, _) => open.IsEnabled = list.SelectedItem is ActivityRow { Session.TranscriptPath: { Length: > 0 } };
-        footer.Children.Add(open);
-        Grid.SetRow(footer, 3);
-        content.Children.Add(footer);
 
-        var export = new Button { Content = Ui.Icon("GlyphImport"), Style = Ui.Style("SubtleButtonStyle") };
+        // As the Mac (ActivityView footer): count, Show More, Export… (CSV…, JSON…) and Done.
+        var csv = new MenuFlyoutItem { Text = "CSV…" };
+        csv.Click += (_, _) => _ = ExportActivityAsync(".csv");
+        var json = new MenuFlyoutItem { Text = "JSON…" };
+        json.Click += (_, _) => _ = ExportActivityAsync(".json");
+        var export = new DropDownButton { Content = "Export…", Flyout = new MenuFlyout { Items = { csv, json } } };
         AutomationProperties.SetName(export, "Export the sessions shown");
-        ToolTipService.SetToolTip(export, "Export the sessions shown");
-        export.Click += (_, _) => _ = ExportActivityAsync();
-        AddPageNote(content, "What happened in your sessions: connects, disconnects, task runs.", "Audit log", OpenAuditLog);
-        ShowPage(null, "Activity", content, export);
+        ToolTipService.SetToolTip(export, "Save the rows shown");
+        AddPageNote(content, "What happened in your sessions: connects, disconnects, task runs.", "Audit Log", OpenAuditLog);
+        ShowSheet("Activity", content, leading: [_activityStatus, _activityMoreButton, open], trailing: [export], wide: true);
         UpdateActivityStatus();
     }
 
@@ -171,11 +191,17 @@ public sealed partial class MainWindow
         };
     }
 
+    /// <summary>The rows' container padding; the header takes the same margin (U32).</summary>
+    private static readonly Thickness ActivityRowPadding = new(12, 0, 12, 0);
+
+    /// <summary>The sort buttons' padding; the row cells take the same left inset, so text starts at one x (U32).</summary>
+    private static readonly Thickness ActivityHeaderPadding = new(4, 2, 4, 2);
+
     /// <summary>Fixed column widths shared by the header and the rows (the template repeats them), so they line up.</summary>
     private static Grid ActivityColumns()
     {
         var g = new Grid { ColumnSpacing = 8 };
-        foreach (var w in new[] { new GridLength(130), new GridLength(1, GridUnitType.Star), new GridLength(60), new GridLength(1, GridUnitType.Star), new GridLength(80), new GridLength(120) })
+        foreach (var w in new[] { new GridLength(130), new GridLength(1, GridUnitType.Star), new GridLength(60), new GridLength(1, GridUnitType.Star), new GridLength(90), new GridLength(80), new GridLength(120) })
             g.ColumnDefinitions.Add(new ColumnDefinition { Width = w });
         return g;
     }
@@ -186,14 +212,15 @@ public sealed partial class MainWindow
           <Grid ColumnSpacing="8" MinHeight="28" AutomationProperties.Name="{Binding Name}">
             <Grid.ColumnDefinitions>
               <ColumnDefinition Width="130"/><ColumnDefinition Width="*"/><ColumnDefinition Width="60"/>
-              <ColumnDefinition Width="*"/><ColumnDefinition Width="80"/><ColumnDefinition Width="120"/>
+              <ColumnDefinition Width="*"/><ColumnDefinition Width="90"/><ColumnDefinition Width="80"/><ColumnDefinition Width="120"/>
             </Grid.ColumnDefinitions>
-            <TextBlock Grid.Column="0" Text="{Binding Started}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
-            <TextBlock Grid.Column="1" Text="{Binding Connection}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
-            <TextBlock Grid.Column="2" Text="{Binding Protocol}" VerticalAlignment="Center"/>
-            <TextBlock Grid.Column="3" Text="{Binding Target}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
-            <TextBlock Grid.Column="4" Text="{Binding Duration}" VerticalAlignment="Center"/>
-            <TextBlock Grid.Column="5" Text="{Binding Result}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+            <TextBlock Grid.Column="0" Text="{Binding Started}" VerticalAlignment="Center" Margin="4,0,4,0" TextTrimming="CharacterEllipsis"/>
+            <TextBlock Grid.Column="1" Text="{Binding Connection}" VerticalAlignment="Center" Margin="4,0,4,0" TextTrimming="CharacterEllipsis"/>
+            <TextBlock Grid.Column="2" Text="{Binding Protocol}" VerticalAlignment="Center" Margin="4,0,4,0"/>
+            <TextBlock Grid.Column="3" Text="{Binding Target}" VerticalAlignment="Center" Margin="4,0,4,0" TextTrimming="CharacterEllipsis"/>
+            <TextBlock Grid.Column="4" Text="{Binding User}" VerticalAlignment="Center" Margin="4,0,4,0" TextTrimming="CharacterEllipsis"/>
+            <TextBlock Grid.Column="5" Text="{Binding Duration}" VerticalAlignment="Center" Margin="4,0,4,0"/>
+            <TextBlock Grid.Column="6" Text="{Binding Result}" VerticalAlignment="Center" Margin="4,0,4,0" TextTrimming="CharacterEllipsis"/>
           </Grid>
         </DataTemplate>
         """));
@@ -245,12 +272,14 @@ public sealed partial class MainWindow
 
     private IEnumerable<ActivitySessionDto> SortedActivity()
     {
-        var rows = _activityLoaded.Where(s => ActivityFormat.Matches(s, _activityText));
+        var rows = _activityLoaded.Where(s => ActivityFormat.Matches(s, _activityText)
+            && (_activityUser.Length == 0 || string.Equals(s.Username, _activityUser, StringComparison.CurrentCultureIgnoreCase)));
         Func<ActivitySessionDto, object> key = _activitySort switch
         {
             "Connection" => s => s.ConnectionName.ToLower(CultureInfo.CurrentCulture),
             "Protocol" => s => s.Protocol,
             "Host" => s => ActivityFormat.Target(s).ToLower(CultureInfo.CurrentCulture),
+            "User" => s => (s.Username ?? "").ToLower(CultureInfo.CurrentCulture),
             "Duration" => s => s.DurationMs ?? -1,
             "Result" => s => ActivityFormat.Result(s),
             _ => s => s.StartedAt,
@@ -268,17 +297,17 @@ public sealed partial class MainWindow
     private void UpdateActivityStatus()
     {
         if (_activityStatus is { } st)
-            st.Text = _activityLoaded.Count == 0 ? "No sessions." : Plural(_activityShown.Count, "session");
+            st.Text = Plural(_activityShown.Count, "session");
         if (_activityMoreButton is { } more) more.Visibility = _activityMore ? Visibility.Visible : Visibility.Collapsed;
     }
 
     /// <summary>Export… writes exactly the rows shown, as CSV or JSON.</summary>
-    private async Task ExportActivityAsync()
+    private async Task ExportActivityAsync(string extension)
     {
         var rows = _activityShown.Select(r => r.Session).ToList();
         if (rows.Count == 0) { Announce("No sessions to export"); return; }
         // UI tests give the file (TestHooks.ExportPath, test builds only); its extension picks CSV or JSON as the picker's would.
-        var path = TestHooks.ExportPath is { } fixedPath ? fixedPath : await PickActivityExportFile();
+        var path = TestHooks.ExportPath is { } fixedPath ? fixedPath : await PickActivityExportFile(extension);
         if (path is null) return;
         var text = path.EndsWith(".json", StringComparison.OrdinalIgnoreCase) ? ActivityFormat.JsonExport(rows) : ActivityFormat.Csv(rows);
         try
@@ -292,11 +321,10 @@ public sealed partial class MainWindow
         }
     }
 
-    private async Task<string?> PickActivityExportFile()
+    private async Task<string?> PickActivityExportFile(string extension)
     {
         var picker = new Windows.Storage.Pickers.FileSavePicker { SuggestedFileName = "bastion-activity" };
-        picker.FileTypeChoices.Add("CSV", new List<string> { ".csv" });
-        picker.FileTypeChoices.Add("JSON", new List<string> { ".json" });
+        picker.FileTypeChoices.Add(extension == ".json" ? "JSON" : "CSV", new List<string> { extension });
         WinRT.Interop.InitializeWithWindow.Initialize(picker, WinRT.Interop.WindowNative.GetWindowHandle(this));
         return (await picker.PickSaveFileAsync())?.Path;
     }

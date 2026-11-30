@@ -88,12 +88,49 @@ public sealed partial class MainWindow
         }
     }
 
+    /// <summary>Replace $Variables$ (Mac: snippets.substitute-variables); kept for this run.</summary>
+    private bool _snippetVariables;
+
+    /// <summary>
+    /// As the Mac sheet (TerminalTools.swift, parity row 33): Search at the top; the list, or the empty state with
+    /// Add Snippet…; Add/Edit swap in the form; a bar with Replace $Variables$, + ✎ 🗑 and "Sends to the focused session";
+    /// Done and Send.
+    /// </summary>
     private async Task ShowSnippetsAsync(WorkspaceTab tab)
     {
         var list = new ListView { SelectionMode = ListViewSelectionMode.Single, MaxHeight = Ui.Double("DialogWidth") / 2 };
         AutomationProperties.SetName(list, "Snippet list");
         var error = Ui.Text("", "CaptionTextStyle");
+        error.TextWrapping = TextWrapping.Wrap;
         var filterText = "";
+        var emptyTitle = Ui.Text("No snippets", "BodyStrongTextStyle");
+        var empty = new StackPanel { Spacing = Ui.Double("Space8"), HorizontalAlignment = HorizontalAlignment.Center };
+        var listView = new StackPanel { Spacing = Ui.Double("Space8") };
+        var editView = new StackPanel { Spacing = Ui.Double("Space8"), Visibility = Visibility.Collapsed };
+        SnippetDto? editing = null;
+
+        var name = new TextBox { Header = "Name" };
+        AutomationProperties.SetName(name, "New snippet name");
+        var text = new TextBox { Header = "Command", AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, MinHeight = 64 };
+        AutomationProperties.SetName(text, "New snippet command");
+
+        void ShowEdit(SnippetDto? s)
+        {
+            editing = s;
+            name.Text = s?.Name ?? "";
+            text.Text = s?.Text ?? "";
+            error.Text = "";
+            listView.Visibility = Visibility.Collapsed;
+            editView.Visibility = Visibility.Visible;
+            name.Focus(FocusState.Programmatic);
+        }
+
+        void ShowList()
+        {
+            editView.Visibility = Visibility.Collapsed;
+            listView.Visibility = Visibility.Visible;
+        }
+
         void Reload()
         {
             list.Items.Clear();
@@ -103,49 +140,125 @@ public sealed partial class MainWindow
                 {
                     var item = new ListViewItem { Content = s.Name, Tag = s };
                     AutomationProperties.SetName(item, s.Name);
+                    ToolTipService.SetToolTip(item, s.Text);
                     list.Items.Add(item);
                 }
-                error.Text = list.Items.Count == 0 ? "No snippets yet. Add one, or save a terminal selection as a snippet." : "";
+                error.Text = "";
             }
             catch (BastionException ex) { error.Text = ex.Message; }
+            emptyTitle.Text = filterText.Length == 0 ? "No snippets" : "No matches";
+            empty.Visibility = list.Items.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+            list.Visibility = list.Items.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
             if (list.Items.Count > 0) list.SelectedIndex = 0;
         }
-        var name = new TextBox { Header = "Name" };
-        AutomationProperties.SetName(name, "New snippet name");
-        var text = new TextBox { Header = "Command", AcceptsReturn = true, TextWrapping = TextWrapping.Wrap };
-        AutomationProperties.SetName(text, "New snippet command");
-        var add = new Button { Content = "Add" }.Quiet("GlyphAdd", "Add snippet");
-        AutomationProperties.SetName(add, "Add snippet");
-        var delete = new Button { Content = "Delete" }.Quiet("GlyphDelete", "Delete snippet");
+
+        SnippetDto? Selected() => list.SelectedItem is ListViewItem { Tag: SnippetDto s } ? s : null;
+
+        var emptyIcon = Ui.Icon("GlyphDocument", "EmptyStateIconSize");
+        emptyIcon.HorizontalAlignment = emptyTitle.HorizontalAlignment = HorizontalAlignment.Center;
+        var emptyLine = Ui.Text("Save commands you type often and send them to a session.", "BodySecondaryTextStyle");
+        emptyLine.TextWrapping = TextWrapping.Wrap;
+        emptyLine.TextAlignment = TextAlignment.Center;
+        var addFirst = new Button { Content = "Add Snippet…", HorizontalAlignment = HorizontalAlignment.Center, Style = Ui.Style("AccentButtonStyle") };
+        addFirst.Click += (_, _) => ShowEdit(null);
+        empty.Children.Add(emptyIcon);
+        empty.Children.Add(emptyTitle);
+        empty.Children.Add(emptyLine);
+        empty.Children.Add(addFirst);
+
+        var add = new Button().Quiet("GlyphAdd", "Add Snippet…");
+        AutomationProperties.SetName(add, "New snippet");
+        add.Click += (_, _) => ShowEdit(null);
+        var edit = new Button().Quiet("GlyphEdit", "Edit…");
+        AutomationProperties.SetName(edit, "Edit snippet");
+        edit.Click += (_, _) => { if (Selected() is { } s) ShowEdit(s); };
+        var delete = new Button().Quiet("GlyphDelete", "Delete");
         AutomationProperties.SetName(delete, "Delete snippet");
-        add.Click += (_, _) =>
-        {
-            if (string.IsNullOrWhiteSpace(name.Text) || string.IsNullOrEmpty(text.Text)) { error.Text = "Enter a name and a command."; return; }
-            try { Snippets.Put(name.Text.Trim(), NormalizeNewlines(text.Text)); name.Text = text.Text = ""; Reload(); }
-            catch (BastionException ex) { error.Text = ex.Message; }
-        };
         delete.Click += (_, _) =>
         {
-            if (list.SelectedItem is not ListViewItem { Tag: SnippetDto s }) return;
+            if (Selected() is not { } s) return;
             try { Snippets.Remove(s.Id); Reload(); }
             catch (BastionException ex) { error.Text = ex.Message; }
         };
-        Reload();
-        var filter = ListFilterBox("", "Name or command", f => { filterText = f; Reload(); }); // TABBAR-WIN
-        var body = new StackPanel
+        list.SelectionChanged += (_, _) => edit.IsEnabled = delete.IsEnabled = Selected() is not null;
+
+        var save = new Button { Content = "Save", Style = Ui.Style("AccentButtonStyle") };
+        AutomationProperties.SetName(save, "Add snippet");
+        save.Click += (_, _) =>
         {
-            Spacing = Ui.Double("Space8"),
-            Children = { filter, list, error, name, text, new StackPanel { Orientation = Orientation.Horizontal, Spacing = Ui.Double("Space8"), Children = { add, delete } } },
+            if (string.IsNullOrWhiteSpace(name.Text) || string.IsNullOrEmpty(text.Text)) { error.Text = "Enter a name and a command."; return; }
+            try
+            {
+                if (editing is { } old && old.Name != name.Text.Trim()) Snippets.Remove(old.Id);
+                Snippets.Put(name.Text.Trim(), NormalizeNewlines(text.Text));
+                ShowList();
+                Reload();
+            }
+            catch (BastionException ex) { error.Text = ex.Message; }
         };
+        var cancelEdit = new Button { Content = "Cancel" };
+        AutomationProperties.SetName(cancelEdit, "Cancel snippet edit");
+        cancelEdit.Click += (_, _) => { ShowList(); error.Text = ""; };
+
+        var variables = new CheckBox { Content = "Replace $Variables$", IsChecked = _snippetVariables };
+        ToolTipService.SetToolTip(variables, "Fill $Host$, $Username$, $Port$ and the like from the focused session's connection before sending; $$ sends a literal $.");
+        variables.Click += (_, _) => _snippetVariables = variables.IsChecked == true;
+        var note = Ui.Text("Sends to the focused session", "CaptionSecondaryTextStyle");
+        note.VerticalAlignment = VerticalAlignment.Center;
+
+        Reload();
+        var filter = ListFilterBox("", "Search", f => { filterText = f; Reload(); }); // TABBAR-WIN
+        filter.HorizontalAlignment = HorizontalAlignment.Right;
+        listView.Children.Add(filter);
+        listView.Children.Add(empty);
+        listView.Children.Add(list);
+        listView.Children.Add(variables);
+        listView.Children.Add(new StackPanel
+        {
+            Orientation = Orientation.Horizontal, Spacing = Ui.Double("Space4"),
+            Children = { add, edit, delete, note },
+        });
+        editView.Children.Add(name);
+        editView.Children.Add(text);
+        editView.Children.Add(new StackPanel
+        {
+            Orientation = Orientation.Horizontal, Spacing = Ui.Double("Space8"), HorizontalAlignment = HorizontalAlignment.Right,
+            Children = { cancelEdit, save },
+        });
+        var body = new StackPanel { Spacing = Ui.Double("Space8"), Children = { listView, editView, error } };
         bool Validate()
         {
-            if (list.SelectedItem is ListViewItem { Tag: SnippetDto }) return true;
+            if (editView.Visibility == Visibility.Visible) { error.Text = "Save or cancel the snippet first."; return false; }
+            if (Selected() is not null) return true;
             error.Text = "Choose a snippet to send.";
             return false;
         }
-        if (!await ShowModal("Snippets", body, primary: "Send", cancel: "Close", validate: Validate, focus: list, wide: true)) return;
-        if (list.SelectedItem is not ListViewItem { Tag: SnippetDto chosen }) return;
-        await SendSnippetAsync(tab, chosen);
+        if (!await ShowModal("Snippets", body, primary: "Send", cancel: "Done", validate: Validate, focus: list, wide: true)) return;
+        if (Selected() is not { } chosen) return;
+        if (_snippetVariables) await SendSnippetWithVariablesAsync(tab, chosen);
+        else await SendSnippetAsync(tab, chosen);
+    }
+
+    /// <summary>Replace $Variables$ from the tab's saved connection, then send to the focused pane (Mac SnippetVariables).</summary>
+    private async Task SendSnippetWithVariablesAsync(WorkspaceTab tab, SnippetDto snippet)
+    {
+        if (PaneOf(tab) is not { } view || view.Session.IsDisposed) return;
+        string filled;
+        try
+        {
+            if (tab.ConnectionId is not { } id) throw new BastionException("The focused session has no saved connection to fill variables from.");
+            filled = _library.Substitute(id, snippet.Text);
+        }
+        catch (BastionException ex) { await ShowModal("Snippet not sent", CodedErrorText("APP", ex.Message), primary: "OK", cancel: null); return; }
+        var lines = filled.Trim('\r', '\n');
+        if (lines.Contains('\n'))
+        {
+            var ask = Ui.Text($"“{snippet.Name}” has {snippet.Lines} lines. Each line runs as it arrives.", "BodyTextBlockStyle");
+            if (!await ShowModal($"Send to {tab.Title}?", ask, primary: "Send", cancel: "Cancel", focusCancel: true)) return;
+            view.Session.Paste(lines);
+            view.Session.Write("\r");
+        }
+        else view.Session.Write(lines + "\r");
     }
 
     private async Task SendSnippetAsync(WorkspaceTab tab, SnippetDto snippet)

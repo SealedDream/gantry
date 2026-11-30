@@ -70,7 +70,7 @@ public sealed partial class MainWindow
                 switch (result.Outcome)
                 {
                     case ConnectOutcome.HostKeyUnknown when result.Fingerprint is { } f:
-                        if (!await ShowModal("Trust this host key?", HostKeyPrompt.Body(c.Host, f, false), primary: "Trust and open", cancel: "Cancel", focusCancel: true)) return;
+                        if (!await ShowModal(HostKeyPrompt.Title(), HostKeyPrompt.Body(c.Host, f, false), primary: "Trust and open", cancel: "Cancel", focusCancel: true)) return;
                         trusted = f;
                         ask = false;
                         continue;
@@ -100,39 +100,13 @@ public sealed partial class MainWindow
         CloseSystemView();
         _sysView = client;
         _pageKind = "sysview";
-        var filter = new TextBox { PlaceholderText = "Filter", MinWidth = 200 };
-        AutomationProperties.SetName(filter, "Filter");
-        var status = Ui.Text("Loading…", "CaptionSecondaryTextStyle");
-        AutomationProperties.SetAutomationId(status, "SysViewStatus");
-        var rows = new TextBox
-        {
-            IsReadOnly = true, AcceptsReturn = true, TextWrapping = TextWrapping.NoWrap, MinHeight = 320,
-            FontFamily = new Microsoft.UI.Xaml.Media.FontFamily(TaskOutputFont),
-        };
-        ScrollViewer.SetHorizontalScrollBarVisibility(rows, ScrollBarVisibility.Auto);
-        AutomationProperties.SetName(rows, label);
-        AutomationProperties.SetAutomationId(rows, "SysViewRows");
-        var log = new ComboBox { ItemsSource = new[] { "System", "Application", "Setup", "Security" }, SelectedIndex = 0, Visibility = Visibility.Collapsed };
+        var table = new SysViewTable(view, label);
+        var log = new ComboBox { ItemsSource = new[] { "System", "Application", "Setup", "Security" }, SelectedIndex = 0, Visibility = Visibility.Collapsed, VerticalAlignment = VerticalAlignment.Center };
         AutomationProperties.SetName(log, "Log");
-        var lines = new List<string>();
         var os = "";
         var busy = false;
 
-        string Format(object r) => r switch
-        {
-            SysServiceDto s => $"{s.Name,-40} {s.State,-10} {s.Sub,-10} {s.StartType,-10} {s.Description}",
-            SysProcessDto p => $"{p.Pid,8} {p.User,-16} {(p.CpuPercent is { } pc ? $"{pc,6:0.0}%" : p.CpuSeconds is { } cs ? $"{cs,6:0}s" : "      "),-8} {p.MemBytes / 1024 / 1024,8} MB  {p.Name}",
-            SysEventDto e => $"{e.Time} {e.Level,-8} {e.Source,-24} {e.Message}",
-            _ => "",
-        };
-        void Render()
-        {
-            var q = filter.Text.Trim();
-            var shown = q.Length == 0 ? lines : lines.Where(l => l.Contains(q, StringComparison.CurrentCultureIgnoreCase)).ToList();
-            rows.Text = string.Join("\n", shown);
-            status.Text = $"{os} · {shown.Count} of {lines.Count}";
-            AutomationProperties.SetName(status, status.Text);
-        }
+        void ShowStatus(string text) { table.Status.Text = text; AutomationProperties.SetName(table.Status, text); }
         async Task Load(bool reset)
         {
             if (busy || _sysView != client) return;
@@ -143,39 +117,30 @@ public sealed partial class MainWindow
                 var (info, fetched) = await Task.Run(() =>
                 {
                     var i = client.Info();
-                    IEnumerable<object> got = view switch
+                    IReadOnlyList<object> got = view switch
                     {
-                        "services" => client.Services(),
-                        "processes" => client.Processes(),
-                        _ => client.Tail(i.Os == "windows" ? logName : null, null),
+                        "services" => client.Services().Cast<object>().ToList(),
+                        "processes" => client.Processes().Cast<object>().ToList(),
+                        _ => client.Tail(i.Os == "windows" ? logName : null, null).Cast<object>().ToList(),
                     };
-                    return (i, got.Select(Format).ToList());
+                    return (i, got);
                 });
                 if (_sysView != client) return;
                 os = info.Os == "windows" ? "Windows" : "Linux";
                 log.Visibility = view == "eventlog" && info.Os == "windows" ? Visibility.Visible : Visibility.Collapsed;
-                if (view == "eventlog" && !reset) lines.AddRange(fetched); else { lines.Clear(); lines.AddRange(fetched); }
-                if (lines.Count > MaxEventLines) lines.RemoveRange(0, lines.Count - MaxEventLines);
-                Render();
+                table.SetData(fetched, append: view == "eventlog" && !reset, MaxEventLines, os);
             }
-            catch (BastionException ex) { status.Text = "Failed: " + ex.Message; AutomationProperties.SetName(status, status.Text); }
+            catch (BastionException ex) { ShowStatus("Failed: " + ex.Message); }
             finally { busy = false; }
         }
 
-        filter.TextChanged += (_, _) => Render();
         log.SelectionChanged += (_, _) => _ = Load(reset: true);
         var refresh = new Button { Content = "Refresh" }.Quiet("GlyphRefresh", "Refresh now");
         AutomationProperties.SetName(refresh, "Refresh");
+        refresh.VerticalAlignment = VerticalAlignment.Center;
         refresh.Click += (_, _) => _ = Load(reset: view != "eventlog");
-        var bar = new StackPanel { Orientation = Orientation.Horizontal, Spacing = Ui.Double("Space8"), Children = { filter, log, refresh } };
-        var content = new Grid { RowSpacing = Ui.Double("Space8") };
-        foreach (var h in new[] { GridLength.Auto, GridLength.Auto, new GridLength(1, GridUnitType.Star) }) content.RowDefinitions.Add(new RowDefinition { Height = h });
-        Grid.SetRow(status, 1);
-        Grid.SetRow(rows, 2);
-        content.Children.Add(bar);
-        content.Children.Add(status);
-        content.Children.Add(rows);
-        ShowPage(null, $"{label} · {host}", content);
+        table.AddToBar(log, refresh);
+        ShowPage(null, $"{label} · {host}", table.Root, fill: true);
         _ = Load(reset: true);
         if (view != "eventlog") return;
         _sysViewTimer = new DispatcherTimer { Interval = EventLogPollInterval };

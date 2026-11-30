@@ -127,13 +127,13 @@ impl Verifier {
         if crate::hostcert::authorities_in(&self.known_hosts, &self.host, self.port).revokes(key.key_data()) {
             return Ok(self.record(HostKeyIssue::Unsupported("the host key is marked @revoked in known_hosts".into())));
         }
-        match keys::check_known_hosts_path(&self.host, self.port, key, &self.known_hosts) {
-            Ok(true) => Ok(true),
-            Ok(false) => self.unknown(key),
-            Err(keys::Error::KeyChanged { line }) => Ok(self.record(HostKeyIssue::Changed(line))),
-            // A missing known_hosts file just means nothing is known yet.
-            Err(keys::Error::IO(e)) if e.kind() == std::io::ErrorKind::NotFound => self.unknown(key),
-            Err(e) => Err(e.into()),
+        // Our own lookup, as OpenSSH reads the file: a line it cannot read is skipped (russh's
+        // stopped the connect with "Base64 decoding error"; plugin exec, 1.1). A missing file knows nothing.
+        match crate::knownhosts::lookup_path(&self.known_hosts, &self.host, self.port, key) {
+            Ok(crate::knownhosts::Lookup::Known) => Ok(true),
+            Ok(crate::knownhosts::Lookup::Unknown) => self.unknown(key),
+            Ok(crate::knownhosts::Lookup::Changed(line)) => Ok(self.record(HostKeyIssue::Changed(line))),
+            Err(e) => Err(keys::Error::IO(e).into()),
         }
     }
 }
@@ -275,7 +275,10 @@ impl SshSession {
                 _ => crate::ssh_auth::authenticate(&mut handle, &p.username, p.auth, p.prompter, sha1).await,
             }
         };
-        tokio::time::timeout(budget, auth).await.map_err(|_| CoreError::Timeout)??;
+        tokio::time::timeout(budget, auth).await.map_err(|_| CoreError::Timeout)?.map_err(|e| match e {
+            CoreError::Ssh(m) => CoreError::Ssh(format!("sign-in: {m}")),
+            other => other,
+        })?;
         Ok(SshSession { handle, forwards, _jumps: Vec::new(), peer })
     }
 
@@ -310,7 +313,8 @@ impl SshSession {
             Err(_) => Err(CoreError::Timeout),
             Ok(Ok(handle)) => Ok((handle, forwards)),
             Ok(Err(russh::Error::NoCommonAlgo { kind, theirs, .. })) => Err(crate::algorithms::explain_no_common(kind, theirs)),
-            Ok(Err(e)) => Err(host_key_error(&issue).unwrap_or_else(|| ssh_err(e))),
+            // The stage is named so a bare library error ("Base64 decoding error") says where it came from.
+            Ok(Err(e)) => Err(host_key_error(&issue).unwrap_or_else(|| CoreError::Ssh(format!("handshake: {e}")))),
         }
     }
 
@@ -351,8 +355,8 @@ impl SshSession {
 
     /// Run one command and collect its output and exit status.
     pub async fn exec(&self, command: &str) -> Result<ExecOutput> {
-        let mut channel = self.handle.channel_open_session().await.map_err(ssh_err)?;
-        channel.exec(true, command).await.map_err(ssh_err)?;
+        let mut channel = self.handle.channel_open_session().await.map_err(|e| CoreError::Ssh(format!("exec: {e}")))?;
+        channel.exec(true, command).await.map_err(|e| CoreError::Ssh(format!("exec: {e}")))?;
         let mut out = ExecOutput::default();
         while let Some(msg) = channel.wait().await {
             match msg {

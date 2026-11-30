@@ -32,8 +32,8 @@ unsafe fn tree(lib: *const BastionLibrary) -> Value {
 
 #[test]
 fn abi_version_is_stable() {
-    // Each additive surface bumps it: 3 SSH sessions, 4 credentials, 5 OpenSSH import, 6 properties, 7 vault logins, ..., 12 SFTP, 13 VNC, 14 Vaultwarden, 15 tree registry, 16 settings, shortcuts, palette, layouts, 17 notes and SSH overrides, 18 accents and density metrics, ... 25 OSC 52, 26 generator and variables, 27 documents, 28 bell and clear scrollback, 29 Test Connection, 30 recent usernames, 31 WSL details and local shells, 32 tab groups, 33 SSH algorithms, 34 SSH config export, 35 tab groups, 36 connection history, 37 web tunnels, 38 Credentials section (merged after 53), 39 key manager (merged after 57), 45 file panel (merged after 53), 53 split panes and broadcast, 54 log snippet export, 57 palette connections, 58 session logging, 59 remote editor (merged after 61), 60 SSH agent, 61 workspace create and restore plan, 62 auto-reconnect, 63 credential providers, 64 command snippets, 65 port-forward manager (merged after 66), 66 per-host colours, 67 Mosh and tmux attach, 70 SFTP delete, 68 host status (merged after 71), 69 triggers (merged after 71), 71 Wake-on-LAN, 72 tunnels, 73 multi-host exec, 77 sensitive lookup, 78 database client, ..., 111 plugin broker, 112 SSH import forwards, 118 tab previews, 119 mRemoteNG import, 120 plugins folder and catalogue, 121 custom properties, 122 item icon, 123 audit log, 124 terminal wake, 125 bulk host colours, 126 bulk edit, 127 KeePass import, 128 task hooks, 129 VNC resize, 130 dynamic folders, 133 pty foreground (shell pid), 134 reconnect carry-over, 135 task ask labels, 136 PLUG-06c highlight and completions, 137 plugin view sessions, 138 session log v2; hosts check this against ExpectedAbiVersion.
-    assert_eq!(bastion_abi_version(), 149);
+    // Each additive surface bumps it: 3 SSH sessions, 4 credentials, 5 OpenSSH import, 6 properties, 7 vault logins, ..., 12 SFTP, 13 VNC, 14 Vaultwarden, 15 tree registry, 16 settings, shortcuts, palette, layouts, 17 notes and SSH overrides, 18 accents and density metrics, ... 25 OSC 52, 26 generator and variables, 27 documents, 28 bell and clear scrollback, 29 Test Connection, 30 recent usernames, 31 WSL details and local shells, 32 tab groups, 33 SSH algorithms, 34 SSH config export, 35 tab groups, 36 connection history, 37 web tunnels, 38 Credentials section (merged after 53), 39 key manager (merged after 57), 45 file panel (merged after 53), 53 split panes and broadcast, 54 log snippet export, 57 palette connections, 58 session logging, 59 remote editor (merged after 61), 60 SSH agent, 61 workspace create and restore plan, 62 auto-reconnect, 63 credential providers, 64 command snippets, 65 port-forward manager (merged after 66), 66 per-host colours, 67 Mosh and tmux attach, 70 SFTP delete, 68 host status (merged after 71), 69 triggers (merged after 71), 71 Wake-on-LAN, 72 tunnels, 73 multi-host exec, 77 sensitive lookup, 78 database client, ..., 111 plugin broker, 112 SSH import forwards, 118 tab previews, 119 mRemoteNG import, 120 plugins folder and catalogue, 121 custom properties, 122 item icon, 123 audit log, 124 terminal wake, 125 bulk host colours, 126 bulk edit, 127 KeePass import, 128 task hooks, 129 VNC resize, 130 dynamic folders, 133 pty foreground (shell pid), 134 reconnect carry-over, 135 task ask labels, 136 PLUG-06c highlight and completions, 137 plugin view sessions, 138 session log v2, 152 first-launch library, 153 multi-key folders, 154 New Connection password, 155 cancellable SFTP copies; hosts check this against ExpectedAbiVersion.
+    assert_eq!(bastion_abi_version(), 155);
 }
 
 #[test]
@@ -181,6 +181,8 @@ fn transfer_queue_round_trip() {
         err_text(err);
         err = null_mut();
 
+        // A retried job is queued again; finish only applies to a running copy.
+        assert!(!bastion_transfers_start_next(q, &mut err).is_null());
         assert_eq!(bastion_transfers_update(q, a, c("finish").as_ptr(), null(), &mut err), 0);
         bastion_transfers_clear_finished(q);
         let state: Value = serde_json::from_str(&take(bastion_transfers_json(q, &mut err))).unwrap();
@@ -210,6 +212,8 @@ fn edit_locally_paths_and_watcher() {
         let mut err = null_mut();
         let path = take(bastion_edit_local_path(c(base.path().to_str().unwrap()).as_ptr(), c("s1").as_ptr(), c("/etc/hosts").as_ptr(), &mut err));
         assert!(path.ends_with("hosts") && path.contains("edit-locally"));
+        let other = take(bastion_edit_local_path(c(base.path().to_str().unwrap()).as_ptr(), c("s1").as_ptr(), c("/srv/hosts").as_ptr(), &mut err));
+        assert_ne!(path, other, "same basename, distinct copies (ER-C03)");
         assert!(bastion_edit_local_path(c(base.path().to_str().unwrap()).as_ptr(), c("../x").as_ptr(), c("/etc/hosts").as_ptr(), &mut err).is_null());
         err_text(err);
         err = null_mut();
@@ -285,5 +289,36 @@ fn tags_is_production_reads_a_json_array() {
         assert_eq!(bastion_tags_is_production(no.as_ptr()), 0);
         assert_eq!(bastion_tags_is_production(bad.as_ptr()), 0);
         assert_eq!(bastion_tags_is_production(std::ptr::null()), 0);
+    }
+}
+
+#[test]
+fn node_view_json_patches_one_node() {
+    let dir = tempfile::tempdir().unwrap();
+    unsafe {
+        let lib = open(&dir.path().join("library.json"));
+        let mut err = null_mut();
+        let folder = take(bastion_library_add_folder(lib, null(), c("prod").as_ptr(), &mut err));
+        let conn = take(bastion_library_add_connection(lib, c(&folder).as_ptr(), c("web").as_ptr(), c("ssh").as_ptr(), c("web.lab").as_ptr(), 22, c("ops").as_ptr(), &mut err));
+        let root_id = tree(lib)["id"].as_str().unwrap().to_string();
+
+        let v: Value = serde_json::from_str(&take(bastion_library_node_view_json(lib, c(&conn).as_ptr(), &mut err))).unwrap();
+        assert!(err.is_null());
+        assert_eq!(v["parentId"], folder.as_str());
+        assert_eq!(v["index"], 0);
+        assert!(v["folder"].is_null());
+        assert_eq!(v["connection"], tree(lib)["folders"][0]["connections"][0], "same object as the tree shows");
+
+        let f: Value = serde_json::from_str(&take(bastion_library_node_view_json(lib, c(&folder).as_ptr(), &mut err))).unwrap();
+        assert_eq!(f["parentId"], root_id.as_str());
+        assert_eq!(f["folder"], tree(lib)["folders"][0]);
+        assert!(f["connection"].is_null());
+
+        let gone = take(bastion_library_node_view_json(lib, c("6f1c2c5e-0000-4000-8000-000000000000").as_ptr(), &mut err));
+        assert_eq!(gone, "null");
+        assert!(bastion_library_node_view_json(lib, c("not-a-uuid").as_ptr(), &mut err).is_null());
+        assert!(!err.is_null());
+        drop(take(err));
+        bastion_library_free(lib);
     }
 }

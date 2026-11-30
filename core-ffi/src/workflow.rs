@@ -332,7 +332,10 @@ pub(crate) fn prepare_connection(data_dir: &Path, library: &Library, conn: &mut 
         if !e.ready() {
             return Err(FfiError::NeedsConfiguration { missing: e.unresolved });
         }
-        if let Some(spec) = &e.proxy_jump {
+        // A ProxyCommand that only runs `ssh -W %h:%p <jump>` is a ProxyJump (core `proxy_command_jump`); any
+        // other ProxyCommand stays inert and the host is refused below (THREAT_MODEL T16).
+        let spec = e.proxy_jump.clone().or_else(|| conn.metadata.get("ProxyCommand").and_then(|c| sshworkflow::proxy_command_jump(c)));
+        if let Some(spec) = &spec {
             let mut seen = vec![conn.name.to_ascii_lowercase()];
             // A literal hop without a user logs in as the target's user, resolved as for the target below: the
             // connection's own user name, unless it is empty or still a `<placeholder>`, else the config's user.
@@ -352,6 +355,18 @@ pub(crate) fn prepare_connection(data_dir: &Path, library: &Library, conn: &mut 
     let left = sshworkflow::find_placeholders(username);
     if !left.is_empty() {
         return Err(FfiError::NeedsConfiguration { missing: left });
+    }
+    // THREAT_MODEL T16: Gantry never runs a ProxyCommand. A host that relies on one it cannot read as a jump
+    // (above) is refused, not reached directly, which would bypass the proxy the config asked for. The same
+    // rule and wording as the core (`sshworkflow::check_proxy_command`); a shared gateway does not replace it.
+    if jumps.is_empty() {
+        if let Some(cmd) = conn.metadata.get("ProxyCommand").filter(|c| !c.trim().is_empty()) {
+            let shown: String = cmd.chars().take(300).collect();
+            return Err(FfiError::from(bastion_core::CoreError::PolicyDenied(format!(
+                "{} uses ProxyCommand `{shown}`, which Gantry does not run. Set a ProxyJump in My overrides to reach it through a jump host instead.",
+                conn.name
+            ))));
+        }
     }
     // A shared gateway is the first hop, ahead of any ProxyJump chain from the SSH config.
     if let Some(gw) = library.with_doc(|d| bastion_core::gateway::for_connection(d, conn.id))? {
@@ -400,7 +415,8 @@ fn expand_jumps(spec: &str, store: &WorkflowStore, imported: &HashMap<String, Co
                 if !e.ready() {
                     return Err(FfiError::NeedsConfiguration { missing: e.unresolved });
                 }
-                if let Some(nested) = &e.proxy_jump {
+                let nested = e.proxy_jump.clone().or_else(|| alias.metadata.get("ProxyCommand").and_then(|c| sshworkflow::proxy_command_jump(c)));
+                if let Some(nested) = &nested {
                     out.extend(expand_jumps(nested, store, imported, seen, target)?);
                 }
                 let mut c = alias.clone();
@@ -451,7 +467,54 @@ fn parse_jump(s: &str) -> FfiResult<(Option<String>, String, Option<u16>)> {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_jump;
+    use super::{parse_jump, prepare_connection};
+    use crate::{scan_ssh_config, Library};
+
+    /// The owner's config shape (2026-11-27, made-up names) through the path both apps use. The jump
+    /// rules here are a copy of the core's, so this checks the copy, not only the core.
+    fn owner_library() -> (tempfile::TempDir, Library) {
+        let d = tempfile::tempdir().unwrap();
+        let ssh = d.path().join("ssh");
+        std::fs::create_dir_all(ssh.join("config.d")).unwrap();
+        std::fs::write(
+            ssh.join("config"),
+            "User user1\nIdentityFile ~/.ssh/id_rsa\nIdentitiesFile ~/.ssh/typo\nStrictHostKeyChecking no\n\nInclude config.d/*\n\n\
+             Host jump-box1\n  HostName 10.1.0.1\n  Port 22981\n\
+             Host app-c db.c web-t tt1-t server-2\n  HostName target.lab\n  Port 2222\n\
+             Host pj-host\n  HostName target.lab\n  ProxyJump jump-box1\n\
+             Host nest-c\n  HostName target.lab\n  ProxyJump pj-host\n\
+             Host nc-host\n  HostName target.lab\n  ProxyCommand nc -X connect -x proxy:3128 %h %p\n\
+             Host *-c *.c *-t *.t !tt*-t server-2\n  ProxyCommand ssh -qAW %h:%p jump-box1\n",
+        )
+        .unwrap();
+        std::fs::write(ssh.join("config.d/team"), "Host team-c\n  HostName target.lab\n").unwrap();
+        let lib = Library::open(d.path().join("library.json").display().to_string()).unwrap();
+        let ids = scan_ssh_config(ssh.display().to_string()).hosts.into_iter().map(|h| h.identity).collect();
+        lib.import_ssh_hosts(ssh.display().to_string(), ids).unwrap();
+        (d, lib)
+    }
+
+    fn hops(d: &tempfile::TempDir, lib: &Library, alias: &str) -> crate::FfiResult<Vec<(String, String)>> {
+        let id = lib.with_doc(|doc| Ok(doc.connections().into_iter().find(|c| c.connection.name == alias).map(|c| c.connection.id))).unwrap().expect(alias);
+        let mut conn = lib.resolve(id).unwrap();
+        let mut user = String::new();
+        prepare_connection(&d.path().join("data"), lib, &mut conn, &mut user).map(|j| j.into_iter().map(|h| (h.conn.host, h.username)).collect())
+    }
+
+    #[test]
+    fn the_owners_proxy_command_pattern_goes_through_the_jump_host_in_the_apps_path() {
+        let (d, lib) = owner_library();
+        let jump = vec![("10.1.0.1".to_string(), "user1".to_string())];
+        for alias in ["app-c", "db.c", "web-t", "server-2", "team-c"] {
+            assert_eq!(hops(&d, &lib, alias).unwrap(), jump, "{alias}: ProxyCommand ssh -qAW through jump-box1");
+        }
+        assert_eq!(hops(&d, &lib, "pj-host").unwrap(), jump, "ProxyJump");
+        assert_eq!(hops(&d, &lib, "nest-c").unwrap(), vec![jump[0].clone(), ("target.lab".into(), "user1".into())], "nested");
+        assert!(hops(&d, &lib, "tt1-t").unwrap().is_empty(), "!tt*-t: direct");
+        assert!(hops(&d, &lib, "jump-box1").unwrap().is_empty());
+        let err = hops(&d, &lib, "nc-host").unwrap_err().to_string();
+        assert!(err.contains("does not run"), "an unmappable ProxyCommand is refused, not dialled directly: {err}");
+    }
 
     #[test]
     fn jump_specs_parse() {

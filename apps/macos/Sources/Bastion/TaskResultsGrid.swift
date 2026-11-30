@@ -29,6 +29,8 @@ struct TaskResultsGrid: View {
         VStack(spacing: 0) {
             toolbar
             Divider()
+            header
+            Divider()
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     ForEach(groups) { g in
@@ -42,6 +44,10 @@ struct TaskResultsGrid: View {
         .onReceive(tick) { now = $0 }
         .onChange(of: rows.filter { !$0.isFinished }.map(\.id), initial: true) { _, live in
             for id in live where firstSeen[id] == nil { firstSeen[id] = Date() }
+        }
+        // U105: a run with a single result row shows its output without a click.
+        .onChange(of: groups.map(\.id), initial: true) { _, ids in
+            if ids.count == 1, let only = ids.first, expanded.isEmpty { expanded = [only] }
         }
         .sheet(isPresented: Binding(get: { comparing != nil }, set: { if !$0 { comparing = nil } })) {
             if let (a, b) = comparing { TaskCompareSheet(left: a.first, right: b.first, font: font) }
@@ -65,6 +71,22 @@ struct TaskResultsGrid: View {
                 .quietIcon("Open all in terminals: one per host, input broadcast to all")
         }
         .padding(.horizontal, DS.Space.m).padding(.vertical, DS.Space.xs)
+    }
+
+    /// U105: column headers over the rows, laid out on the same widths as `row(_:)`.
+    private var header: some View {
+        HStack(spacing: DS.Space.s) {
+            Color.clear.frame(width: 10 + DS.Space.s + 8, height: 1)
+            Text("Host").frame(width: 150, alignment: .leading)
+            Text("Output")
+            Spacer(minLength: 0)
+            Text("Exit").frame(width: 28, alignment: .trailing)
+            Text("Time").frame(width: 64, alignment: .trailing)
+        }
+        .font(DS.Font.caption.weight(.semibold)).foregroundStyle(.secondary)
+        .padding(.horizontal, DS.Space.m).padding(.vertical, DS.Space.xs)
+        .accessibilityElement(children: .combine).accessibilityLabel("Host, Output, Exit, Time")
+        .accessibilityIdentifier("task-grid-header")
     }
 
     private func row(_ g: GridGroup) -> some View {

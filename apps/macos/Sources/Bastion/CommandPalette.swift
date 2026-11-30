@@ -48,6 +48,7 @@ enum PaletteCatalog {
         ("Credential Manager", Icons.symbol("credential"), "credential-manager", "credential-manager", "passwords keys vault"),
         ("Lock Credentials", "lock", "lock-credentials", "lock-credentials", "vault vaultwarden"),
         ("Show or Hide Library", "sidebar.left", "toggle-library", "toggle-library", "sidebar navigation tree collapse"),
+        ("Show or Hide Application Section", "checklist", "toggle-application-section", "", "tasks triggers sidebar section"),
         ("Show or Hide Inspector", "sidebar.right", "toggle-inspector", "toggle-inspector", "details panel"),
         ("Show or Hide File Panel", "folder", "toggle-files-panel", "toggle-files-panel", "sftp files transfer"),
         ("Split Right", "rectangle.split.2x1", "split-right", "split-right", "pane terminal"),

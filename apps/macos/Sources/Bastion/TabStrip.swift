@@ -175,7 +175,7 @@ struct SessionTabStrip: View {
 
     /// The strip's width for a session area width.
     static func width(forArea area: CGFloat, sessions: SessionsModel, settings: SettingsModel) -> CGFloat {
-        stripWidth(sessionArea: area, neighbours: HeaderStyle.isCompact(settings) ? compactNeighbours + sessions.compactLeading : neighbours)
+        stripWidth(sessionArea: area, neighbours: compactNeighbours + sessions.compactLeading)
     }
     /// UI driver only (`strip-slack`): makes the strip ask for more room than the bar has, as a
     /// full-screen top-edge hover does, to prove the toolbar shrinks it instead of using ».
@@ -189,13 +189,9 @@ struct SessionTabStrip: View {
     var body: some View {
         let _ = RenderCount.hit("TabStrip")
         if sessions.mainTabs.isEmpty {
-            if HeaderStyle.isCompact(settings) {
-                // Compact: + stays where the tabs would be, so a new tab is one click away.
-                HStack(spacing: 0) { homeButton; newTabButton; paletteButton; Spacer(minLength: 0) }
-                    .frame(minWidth: Self.minWidth, idealWidth: idealWidth, maxWidth: idealWidth, minHeight: 28, maxHeight: 28).id(Int(idealWidth / 8))
-            } else {
-                Color.clear.frame(minWidth: Self.minWidth, idealWidth: idealWidth, maxWidth: idealWidth, minHeight: 28, maxHeight: 28).id(Int(idealWidth / 8)).accessibilityHidden(true)
-            }
+            // + stays where the tabs would be, so a new tab is one click away.
+            HStack(spacing: 0) { homeButton; newTabButton; paletteButton; Spacer(minLength: 0) }
+                .frame(minWidth: Self.minWidth, idealWidth: idealWidth, maxWidth: idealWidth, minHeight: 28, maxHeight: 28).id(Int(idealWidth / 8))
         } else if settings.value("tabs.vertical") == "true" {
             allTabsButton
         } else {
@@ -367,7 +363,7 @@ struct AllTabsAnchor: View {
     var body: some View {
         @Bindable var sessions = sessions
         Color.clear.frame(width: 1, height: 0)
-            .popover(isPresented: $sessions.showingAllTabs, arrowEdge: .top) { AllTabsList { sessions.showingAllTabs = false } }
+            .popover(isPresented: $sessions.showingAllTabs, arrowEdge: .top) { AllTabsList { sessions.showingAllTabs = false }.appAppearancePopover() }
     }
 }
 

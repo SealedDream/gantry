@@ -27,7 +27,7 @@ struct PluginGatewaySheet: View {
                 if let login { GatewaySection(login: login, retry: { Task { await connect() } }) }
                 if let error { CodedError(area: "PLUG", message: error, lineLimit: 3) }
             }
-            .formStyle(.grouped)
+            .dsForm()
             HStack {
                 Spacer()
                 Button("Cancel", role: .cancel) { login?.discard(); close() }.keyboardShortcut(.cancelAction)

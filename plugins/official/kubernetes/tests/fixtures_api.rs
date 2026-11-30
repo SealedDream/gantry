@@ -46,6 +46,9 @@ fn deployments_services_nodes_and_namespaces_parse() {
     assert!(n[0].ready());
     assert!(!n[1].ready());
     assert_eq!(n[0].status.node_info.kubelet_version, "v1.31.4+k3s1");
+    assert_eq!(n[0].roles(), "control-plane, master");
+    assert_eq!(n[0].internal_ip(), Some("10.0.0.11"));
+    assert_eq!((n[1].roles(), n[1].internal_ip()), (String::new(), None));
     let ns = calls::namespaces().finish(ok("namespaces.json")).unwrap();
     assert_eq!(ns.iter().map(|n| n.metadata.name.as_str()).collect::<Vec<_>>(), ["default", "kube-system", "shop"]);
 }

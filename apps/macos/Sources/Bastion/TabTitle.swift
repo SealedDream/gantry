@@ -7,6 +7,9 @@ enum TabTitle {
     /// Longest name shown; the strip shrinks wider titles anyway, and a long one only hides others.
     static let maxLength = 60
 
+    /// `terminal.program-title`; kept current by the terminal views, which read settings.
+    nonisolated(unsafe) static var followsProgram = true  // written and read on the main thread only
+
     /// Control characters, bidi controls and zero-width characters removed, trimmed, capped at
     /// `maxLength` characters (the last one an ellipsis). Nil when nothing readable is left.
     static func sanitized(_ title: String?) -> String? {
@@ -20,8 +23,8 @@ enum TabTitle {
 
     /// The name a tab shows: a saved connection keeps its own name; an unsaved terminal (local
     /// shell, quick connect) follows its program's title and falls back to `name` when it is unset.
-    static func display(name: String, program: String?, isSaved: Bool) -> String {
-        guard !isSaved, let program = marked(program) else { return name }
+    static func display(name: String, program: String?, isSaved: Bool, follows: Bool = followsProgram) -> String {
+        guard follows, !isSaved, let program = marked(program) else { return name }
         return program
     }
 

@@ -128,6 +128,13 @@ extension Driver {
             await settle(0.3)
             let shown = model.activeDocument?.info.name ?? "personal"
             return write("\(shown == arg ? "" : "FAIL ")DOC-SHOWN \(shown) phase=\(gate.phase) want=\(arg)")
+        // First-launch form (BASTION_FIRST_LAUNCH): "password" or "login", then Create as a click would.
+        case "doc-first-launch-protect": gate.firstLaunchUsePasswordRequest = arg == "password"
+        case "doc-first-launch-create":
+            gate.requestFirstLaunchCreate()
+            await settle(1.0)
+            let ok = !model.firstLaunchPending && model.personalFileURL != nil
+            return write("\(ok ? "" : "FAIL ")FIRST-LAUNCH created=\(model.personalFileURL?.lastPathComponent ?? "none") name=\(model.personalName) documents=\(model.documents.count)")
         case "doc-cancel-create": gate.cancelCreate()
         case "doc-remove-missing": gate.dismissMissing()
         case "doc-locate": if let m = gate.missing { DocumentDialogs.scripted.append(arg); gate.locate(m) }

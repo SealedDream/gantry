@@ -1,4 +1,4 @@
-using Microsoft.UI.Windowing;
+﻿using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
@@ -101,6 +101,7 @@ internal sealed partial class TabWindow : Window
             if (Content is UIElement { XamlRoot: { } xr }) _main.TornOffKeyDown(Tab, e, Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(xr) as DependencyObject);
         };
         Content = root;
+        MainWindow.SetWindowIcon(this);
         EnableDragBack(bar);
         _titleToken = tab.Label.RegisterPropertyChangedCallback(TextBlock.TextProperty, (_, _) => { _title.Text = Tab.Label.Text; Title = Tab.Label.Text; });
         // B12-W2c: a moved or resized window is saved (the main window skips the save when nothing changed).

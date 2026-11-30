@@ -692,7 +692,7 @@ impl Library {
     /// A library whose saves go into `file` rather than a `library.json`. An untitled
     /// document only takes the tree; it is written on Save As.
     pub(crate) fn for_document(doc: Document, file: Arc<Mutex<DocumentFile>>, data_dir: &Path) -> Self {
-        Library { store: None, doc: Mutex::new(doc), document: Some(file), counts_dir: Some(data_dir.to_path_buf()), revoked: Default::default() }
+        Library { store: None, doc: Mutex::new(doc), document: Some(file), counts_dir: Some(data_dir.to_path_buf()), revoked: Default::default(), save_lock: Default::default() }
     }
 
     /// Lock: this handle is revoked permanently and its tree emptied.

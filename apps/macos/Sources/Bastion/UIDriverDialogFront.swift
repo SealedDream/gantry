@@ -27,14 +27,11 @@ extension Driver {
             main.endSheet(alert.window)
         case "modal":
             // runModal blocks this step; a common-modes timer checks inside the modal loop and ends it.
-            let timer = Timer(timeInterval: 1.0, repeats: false) { _ in
-                MainActor.assumeIsolated {
-                    let shown = NSApp.modalWindow === alert.window && alert.window.isVisible
-                    self.check("modal", main, shown, before)
-                    NSApp.stopModal()
-                }
+            MainRunLoopTimer.schedule(after: 1.0, repeats: false) {
+                let shown = NSApp.modalWindow === alert.window && alert.window.isVisible
+                self.check("modal", main, shown, before)
+                NSApp.stopModal()
             }
-            RunLoop.main.add(timer, forMode: .common)
             _ = alert.runModalInFront()
         default:
             write("FAIL dialog-front: need sheet, modal or none")

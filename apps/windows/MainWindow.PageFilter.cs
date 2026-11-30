@@ -14,7 +14,7 @@ public sealed partial class MainWindow
     /// <summary>The list page filter field; <paramref name="changed"/> gets the trimmed text on every keystroke.</summary>
     internal static TextBox ListFilterBox(string text, string tip, Action<string> changed)
     {
-        var box = new TextBox { PlaceholderText = "Filter", Text = text, Width = ListFilterWidth, HorizontalAlignment = HorizontalAlignment.Left };
+        var box = Ui.QuietField(new TextBox { PlaceholderText = "Filter", Text = text, Width = ListFilterWidth, HorizontalAlignment = HorizontalAlignment.Left });
         AutomationProperties.SetName(box, "Filter");
         ToolTipService.SetToolTip(box, tip);
         box.TextChanged += (_, _) => changed(box.Text.Trim());

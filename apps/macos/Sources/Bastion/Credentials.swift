@@ -300,17 +300,12 @@ final class CredentialAutoLock {
 
     func start() {
         observeSessionLock()
-        let t = Timer(timeInterval: 15, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated {
-                guard let self else { return }
-                // ~0 = any input event type.
-                let idle = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: ~0)!)
-                self.check(idleSeconds: UInt64(max(0, idle)))
-            }
+        timer = MainRunLoopTimer.schedule(after: 15, repeats: true, tolerance: 5) { [weak self] in
+            guard let self else { return }
+            // ~0 = any input event type.
+            let idle = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: ~0)!)
+            self.check(idleSeconds: UInt64(max(0, idle)))
         }
-        t.tolerance = 5
-        RunLoop.main.add(t, forMode: .common)
-        timer = t
     }
 
     /// `security.lock-on-screen-lock`: the screen locked (distributed `com.apple.screenIsLocked`,
@@ -348,5 +343,14 @@ final class CredentialAutoLock {
         guard anyUnlocked, autoLockDue(value: settings.value("security.auto-lock"), idleSecs: idleSeconds) else { return false }
         credentials.lockAll(sessions: sessions, vaultwarden: vaultwarden)
         return true
+    }
+}
+
+extension CredentialVault {
+    /// Seals and writes the vault off the main thread. Sealing derives the key (Argon2) each time, which held the
+    /// main thread for hundreds of ms when a connect remembered its login (stress-sessions, 2026-11-29). The core
+    /// orders saves (`save_order`) and seals outside the vault lock, so reads and other saves stay correct.
+    func saveOffMain() async throws {
+        try await Task.detached { [self] in try self.save() }.value
     }
 }

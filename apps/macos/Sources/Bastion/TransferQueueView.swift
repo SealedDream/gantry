@@ -131,6 +131,7 @@ struct TransferRow: View {
         case "paused": return "Paused"
         case "done": return Self.bytes(job.total)
         case "skipped": return "Skipped"
+        case "cancelling": return "Cancelling…"
         case "cancelled": return "Cancelled"
         default: return job.state.capitalized
         }

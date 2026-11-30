@@ -2,6 +2,7 @@ using Bastion.Shell.Interop;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
 using Windows.ApplicationModel.DataTransfer;
 using Windows.Storage;
@@ -24,6 +25,7 @@ public sealed partial class SftpPanel : UserControl, IDisposable
     private readonly TextBox _path = new() { MinWidth = 0 };
     private readonly ListView _list = new() { SelectionMode = ListViewSelectionMode.Single, IsItemClickEnabled = false };
     private readonly TextBlock _status = new() { TextWrapping = TextWrapping.Wrap };
+    private readonly TextBlock _empty = new() { Text = "Empty folder", Visibility = Visibility.Collapsed };
     private readonly Grid _nameRow = new() { Visibility = Visibility.Collapsed, ColumnSpacing = 8 };
     private readonly TextBox _name = new();
     private readonly Button _nameOk = new() { Content = "OK" };
@@ -69,35 +71,44 @@ public sealed partial class SftpPanel : UserControl, IDisposable
 
         root.Children.Add(Ui.Text($"Files ({protocolLabel})", "BodyStrongTextStyle"));
 
-        var bar = new Grid { ColumnSpacing = 4 };
+        var bar = new Grid { ColumnSpacing = 8 };
+        // Up and the breadcrumb only: the path keeps the row's whole width (a narrow pane at 150 % left it 40 px);
+        // Refresh and Follow sit with the actions below.
         bar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         bar.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        bar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        bar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         var up = IconButton("GlyphUp", "Up one folder", () => Navigate(SftpSession.Parent(_dir)));
         var refresh = IconButton("GlyphRefresh", "Refresh", () => Navigate(_dir));
         AutomationProperties.SetName(_path, "Remote folder");
+        Ui.QuietField(_path);
         _path.KeyDown += (_, e) => { if (e.Key == VirtualKey.Enter) { e.Handled = true; _ = Navigate(_path.Text.Trim()); } };
         bar.Children.Add(up);
-        Grid.SetColumn(_path, 1);
-        bar.Children.Add(_path);
-        Grid.SetColumn(refresh, 2);
-        bar.Children.Add(refresh);
+        var crumbs = new PathCrumbs(_path, "Remote folder", PathCrumbs.SplitRemote, p => _ = Navigate(p)).Root;
+        Grid.SetColumn(crumbs, 1);
+        bar.Children.Add(crumbs);
         var follow = BuildFollowToggle();
-        Grid.SetColumn(follow, 3);
-        bar.Children.Add(follow);
         Grid.SetRow(bar, 1);
         root.Children.Add(bar);
         _actions.Add(_path);
 
-        var tools = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
-        tools.Children.Add(IconButton("GlyphDownload", "Download", DownloadSelected));
-        tools.Children.Add(IconButton("GlyphUpload", "Upload", Upload));
-        tools.Children.Add(IconButton(null, "New folder", () => AskName("New folder name", "", MakeFolder)));
+        var tools = new StackPanel { Orientation = Orientation.Horizontal, Spacing = ToolSpacing };
         var edit = IconButton("GlyphDocument", "Edit file", EditSelected);
         ToolTipService.SetToolTip(edit, "Edit the selected file on the server");
-        tools.Children.Add(edit);
-        tools.Children.Add(BuildMoreButton());
+        // One row at any width: the buttons that do not fit move into More (in this order, last first).
+        var overflow = new (Button Button, string Text, Func<Task> Run)[]
+        {
+            (refresh, "Refresh", () => Navigate(_dir)),
+            (IconButton("GlyphDownload", "Download", DownloadSelected), "Download", DownloadSelected),
+            (IconButton("GlyphUpload", "Upload", Upload), "Upload…", Upload),
+            (IconButton(null, "New folder", () => AskName("New folder name", "", MakeFolder)), "New folder…", () => AskName("New folder name", "", MakeFolder)),
+            (edit, "Edit file", EditSelected),
+        };
+        tools.Children.Add(overflow[0].Button);
+        tools.Children.Add(follow);
+        foreach (var o in overflow.Skip(1)) tools.Children.Add(o.Button);
+        var more = BuildMoreButton(overflow);
+        tools.Children.Add(more);
+        tools.SizeChanged += (_, _) => FitTools(tools, overflow, more, follow);
+        follow.RegisterPropertyChangedCallback(UIElement.VisibilityProperty, (_, _) => FitTools(tools, overflow, more, follow));
         BuildConfirmRow();
         var top = new StackPanel { Spacing = 8, Children = { tools, _nameRow, _confirmRow } };
         Grid.SetRow(top, 2);
@@ -127,8 +138,10 @@ public sealed partial class SftpPanel : UserControl, IDisposable
         _list.AllowDrop = true;
         _list.DragOver += OnDragOver;
         _list.Drop += OnDrop;
-        Grid.SetRow(_list, 3);
-        root.Children.Add(_list);
+        // U11: the empty-folder text sits in the remote list's own area, not in the status line under Transfers.
+        var listArea = FileListArea(_list, _empty);
+        Grid.SetRow(listArea, 3);
+        root.Children.Add(listArea);
         var local = BuildLocal();
         Grid.SetRow((FrameworkElement)local, 4);
         root.Children.Add(local);
@@ -164,14 +177,62 @@ public sealed partial class SftpPanel : UserControl, IDisposable
     }
 
     /// <summary>The "…" menu for the less frequent actions: Rename and Delete.</summary>
-    private Button BuildMoreButton()
+    private const double ToolSpacing = 8;
+
+    /// <summary>Buttons that fit stay in the row; the rest collapse and show as items in More.</summary>
+    private static void FitTools(StackPanel tools, (Button Button, string Text, Func<Task> Run)[] overflow, Button more, ToggleButton follow)
+    {
+        if (tools.Parent is not FrameworkElement host || host.ActualWidth <= 0) return;
+        // Follow (shown when the tab has a terminal) always stays: it is a toggle whose state shows on the button.
+        var followWidth = follow.Visibility == Visibility.Visible ? Math.Max(follow.ActualWidth, 40) + ToolSpacing : 0;
+        var room = host.ActualWidth - ButtonWidth(more) - followWidth;
+        var used = 0.0;
+        var fits = true;
+        foreach (var (button, _, _) in overflow)
+        {
+            used += ButtonWidth(button) + ToolSpacing;
+            fits = fits && used <= room;
+            var v = fits ? Visibility.Visible : Visibility.Collapsed;
+            if (button.Visibility != v) button.Visibility = v;
+        }
+    }
+
+    // A button's width while shown, or the width it had (all are icon buttons of one size).
+    private static double ButtonWidth(Button b)
+    {
+        if (b.ActualWidth > 0) b.Tag = b.ActualWidth;
+        return b.Tag is double w ? w : 40;
+    }
+
+    private Button BuildMoreButton((Button Button, string Text, Func<Task> Run)[] overflow)
     {
         var rename = new MenuFlyoutItem { Text = "Rename…" };
         rename.Click += (_, _) => _ = RenameSelected();
         var delete = new MenuFlyoutItem { Text = "Delete…" };
         delete.Click += (_, _) => _ = AskDelete();
-        var menu = new MenuFlyout { Items = { rename, delete } };
-        menu.Opening += (_, _) => rename.IsEnabled = delete.IsEnabled = Selected is not null && !_busy;
+        var menu = new MenuFlyout();
+        var moved = new List<(MenuFlyoutItem Item, Button Button)>();
+        foreach (var (button, text, run) in overflow)
+        {
+            var item = new MenuFlyoutItem { Text = text, Visibility = Visibility.Collapsed };
+            item.Click += (_, _) => _ = run();
+            menu.Items.Add(item);
+            moved.Add((item, button));
+        }
+        var split = new MenuFlyoutSeparator { Visibility = Visibility.Collapsed };
+        menu.Items.Add(split);
+        menu.Items.Add(rename);
+        menu.Items.Add(delete);
+        menu.Opening += (_, _) =>
+        {
+            rename.IsEnabled = delete.IsEnabled = Selected is not null && !_busy;
+            foreach (var (item, button) in moved)
+            {
+                item.Visibility = button.Visibility == Visibility.Visible ? Visibility.Collapsed : Visibility.Visible;
+                item.IsEnabled = !_busy;
+            }
+            split.Visibility = moved.Any(m => m.Item.Visibility == Visibility.Visible) ? Visibility.Visible : Visibility.Collapsed;
+        };
         var b = new Button { Style = Ui.Style("SubtleButtonStyle"), Content = Ui.Icon("GlyphMore"), Flyout = menu };
         AutomationProperties.SetName(b, "More");
         ToolTipService.SetToolTip(b, "More: Rename, Delete");
@@ -205,26 +266,12 @@ public sealed partial class SftpPanel : UserControl, IDisposable
         _list.Items.Clear();
         foreach (var e in _entries) _list.Items.Add(Row(e));
         if (_entries.Count > 0) _list.SelectedIndex = 0;
-        Report(_entries.Count switch { 0 => "Empty folder.", 1 => "1 item", var n => $"{n} items" });
+        _empty.Visibility = _entries.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        Report(_entries.Count switch { 0 => "", 1 => "1 item", var n => $"{n} items" });
     }
 
-    private static UIElement Row(RemoteEntry e)
-    {
-        var g = new Grid { ColumnSpacing = 8, Tag = e };
-        g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        g.Children.Add(e.IsDir ? new AppIcon { Kind = "Folder", VerticalAlignment = VerticalAlignment.Center } : Ui.Icon("GlyphDocument", "SmallIconSize"));
-        var name = new TextBlock { Text = e.Name, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center };
-        Grid.SetColumn(name, 1);
-        g.Children.Add(name);
-        var detail = Ui.Text(e.IsDir ? "" : Size(e.Size), "CaptionSecondaryTextStyle");
-        detail.VerticalAlignment = VerticalAlignment.Center;
-        Grid.SetColumn(detail, 2);
-        g.Children.Add(detail);
-        AutomationProperties.SetName(g, e.IsDir ? $"{e.Name}, folder" : $"{e.Name}, {Size(e.Size)}");
-        return g;
-    }
+    private static UIElement Row(RemoteEntry e) =>
+        FileRow(e, e.IsDir, e.Name, e.Size, e.Modified is { } m ? DateTimeOffset.FromUnixTimeSeconds(m) : null);
 
     internal static string Size(ulong n) => n switch
     {
@@ -475,6 +522,7 @@ public sealed partial class SftpPanel : UserControl, IDisposable
     {
         if (_closed) return;
         _closed = true;
+        SignalCancel(); // a copy still running stops at its next chunk and leaves its target as it was (ER-C04)
         StopPolling();
         _sftp.Dispose();
         if (!_busy) _queue.Dispose();

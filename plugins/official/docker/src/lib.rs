@@ -30,6 +30,18 @@ pub struct Container {
     pub status: String,
     #[serde(rename = "Ports")]
     pub ports: String,
+    #[serde(rename = "Command")]
+    pub command: String,
+    #[serde(rename = "CreatedAt")]
+    pub created_at: String,
+    #[serde(rename = "RunningFor")]
+    pub running_for: String,
+    #[serde(rename = "Networks")]
+    pub networks: String,
+    #[serde(rename = "Mounts")]
+    pub mounts: String,
+    #[serde(rename = "Size")]
+    pub size: String,
 }
 
 impl Container {
@@ -119,6 +131,60 @@ pub struct Network {
     pub driver: String,
     #[serde(rename = "Scope")]
     pub scope: String,
+}
+
+/// The subnets of one network, from `docker network inspect --format '{{json .}}' <id>`
+/// (`IPAM.Config[].Subnet`), comma-separated; empty for a network without one (host, none) or
+/// output that is not that object.
+pub fn subnets(inspect: &str) -> String {
+    #[derive(Deserialize, Default)]
+    #[serde(default)]
+    struct Config {
+        #[serde(rename = "Subnet")]
+        subnet: String,
+    }
+    #[derive(Deserialize, Default)]
+    #[serde(default)]
+    struct Ipam {
+        #[serde(rename = "Config")]
+        config: Option<Vec<Config>>,
+    }
+    #[derive(Deserialize, Default)]
+    #[serde(default)]
+    struct Inspect {
+        #[serde(rename = "IPAM")]
+        ipam: Ipam,
+    }
+    let Some(line) = inspect.lines().map(str::trim).find(|l| !l.is_empty()) else { return String::new() };
+    let Ok(i) = serde_json::from_str::<Inspect>(line) else { return String::new() };
+    i.ipam.config.unwrap_or_default().into_iter().map(|c| c.subnet).filter(|s| !s.is_empty()).collect::<Vec<_>>().join(", ")
+}
+
+/// Whether a container passes the Containers filter: every word of `filter` (any case) appears in
+/// its name, image, state, status or ports; with `running_only`, it is running.
+pub fn matches(c: &Container, filter: &str, running_only: bool) -> bool {
+    if running_only && !c.running() {
+        return false;
+    }
+    let hay = format!("{} {} {} {} {}", c.name(), c.image, c.state, c.status, c.ports).to_lowercase();
+    filter.split_whitespace().all(|w| hay.contains(&w.to_lowercase()))
+}
+
+/// A size or amount as Docker prints it ("192MB", "1.5GiB / 7.7GiB", "0.12%") as a number of
+/// bytes or a percentage, for sorting; text without a number sorts first.
+pub fn magnitude(text: &str) -> f64 {
+    let t = text.split('/').next().unwrap_or("").trim();
+    let end = t.find(|ch: char| !(ch.is_ascii_digit() || ch == '.')).unwrap_or(t.len());
+    let Ok(n) = t[..end].parse::<f64>() else { return -1.0 };
+    let unit = t[end..].trim().trim_end_matches('B').trim_end_matches('i').to_ascii_uppercase();
+    let scale = match unit.as_str() {
+        "K" | "k" => 1e3,
+        "M" => 1e6,
+        "G" => 1e9,
+        "T" => 1e12,
+        _ => 1.0,
+    };
+    n * scale
 }
 
 /// Parsed lines and how many lines were not valid.
@@ -233,6 +299,42 @@ mod tests {
         assert_eq!(i[1].reference(), "<none>");
         assert_eq!(parse_lines::<Volume>(VOLUMES).items[0].name, "pgdata");
         assert_eq!(parse_lines::<Network>(NETWORKS).items.iter().map(|n| n.name.as_str()).collect::<Vec<_>>(), ["bridge", "host"]);
+    }
+
+    #[test]
+    fn ps_lines_carry_the_detail_fields() {
+        let c = &parse_lines::<Container>(PS).items[0];
+        assert_eq!((c.created_at.as_str(), c.running_for.as_str(), c.networks.as_str()), ("2026-11-20 10:01:02 +0000 UTC", "3 days ago", "bridge"));
+        assert!(c.command.contains("nginx"));
+    }
+
+    #[test]
+    fn subnets_come_from_ipam_and_tolerate_odd_output() {
+        let bridge = r#"{"Name":"bridge","IPAM":{"Driver":"default","Config":[{"Subnet":"172.17.0.0/16","Gateway":"172.17.0.1"},{"Subnet":"fd00::/64"}]}}"#;
+        assert_eq!(subnets(bridge), "172.17.0.0/16, fd00::/64");
+        assert_eq!(subnets(r#"{"Name":"host","IPAM":{"Config":null}}"#), "");
+        assert_eq!(subnets(r#"{"Name":"none","IPAM":{"Config":[]}}"#), "");
+        assert_eq!(subnets("not json"), "");
+        assert_eq!(subnets(""), "");
+    }
+
+    #[test]
+    fn the_filter_matches_every_word_in_any_case_and_running_only_drops_stopped_ones() {
+        let cs = parse_lines::<Container>(PS).items;
+        assert!(matches(&cs[0], "NGINX web", false));
+        assert!(!matches(&cs[0], "nginx postgres", false));
+        assert!(matches(&cs[1], "", false));
+        assert!(!matches(&cs[1], "", true));
+        assert!(matches(&cs[0], "8080", true));
+    }
+
+    #[test]
+    fn magnitudes_order_sizes_and_percentages() {
+        assert!(magnitude("1.5GiB / 7.7GiB") > magnitude("900MiB / 7.7GiB"));
+        assert!(magnitude("192MB") > magnitude("63kB"));
+        assert_eq!(magnitude("0.12%"), 0.12);
+        assert_eq!(magnitude("--"), -1.0);
+        assert_eq!(magnitude(""), -1.0);
     }
 
     #[test]

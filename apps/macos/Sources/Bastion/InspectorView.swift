@@ -130,22 +130,36 @@ private struct OverflowMenu: NSViewRepresentable {
         }
     }
 
-    func sizeThatFits(_ proposal: ProposedViewSize, nsView: OverflowMenuButton, context: Context) -> CGSize? { nsView.fittingSize }
+    /// Its intrinsic size: the glyph's own width and at least the 24 pt hit target (fittingSize gave AppKit's 24x20).
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: OverflowMenuButton, context: Context) -> CGSize? { nsView.intrinsicContentSize }  // constant: see OverflowMenuButton
 }
 
-/// A push button with an ellipsis that shows a menu built at click time, under itself.
+/// An icon button with an ellipsis that shows a menu built at click time, under itself. Borderless, as the
+/// other inspector icon actions: AppKit's push bezel drew the grey blocky button (design rule DEFAULT-BUTTON).
 final class OverflowMenuButton: NSButton {
     var fill: ((NSMenu) -> Void)?
 
     init() {
         super.init(frame: .zero)
-        bezelStyle = .push
+        isBordered = false
         image = NSImage(systemSymbolName: "ellipsis", accessibilityDescription: "More actions")
         imagePosition = .imageOnly
+        contentTintColor = .secondaryLabelColor
+        setAccessibilityLabel("More actions")
+        toolTip = "More actions"
         target = self
         action = #selector(show)
     }
     required init?(coder: NSCoder) { fatalError("not used") }
+
+    /// The glyph's own size and at least the 24 pt hit target, measured once at init. Reading `super` or the cell on
+    /// every layout gave a size that moved with the layout, and SwiftUI's host re-laid it out until AppKit gave up
+    /// (crashes in nm-fit-zoom, of-c-pages and a1-logins-fit, regression 1.1 on #1618).
+    private lazy var fixedSize: NSSize = {
+        let natural = cell?.cellSize ?? .zero
+        return NSSize(width: max(ceil(natural.width), DS.Size.minHitTarget), height: max(ceil(natural.height), DS.Size.minHitTarget))
+    }()
+    override var intrinsicContentSize: NSSize { fixedSize }
 
     @objc private func show() {
         let menu = NSMenu()
@@ -179,7 +193,6 @@ struct ConnectionInspector: View {
     private var c: ConnectionView { connection }
     private var info: IconView { Icons.info(c.protocol) }
     private var state: SessionStateLabel? { SessionStateLabel.of(c.id, in: sessions.snapshot) }
-    private var address: String { (try? model.library?.address(id: c.id)) ?? c.host }
     private var username: String? { (try? model.library?.effectiveUsername(id: c.id)) ?? nil }
 
     var body: some View {
@@ -190,7 +203,8 @@ struct ConnectionInspector: View {
         // toolbar edge in the `.inspector` column gets the toolbar inset twice (a frame offset and
         // an NSScrollView content inset), which pushed everything a toolbar height down.
         VStack(alignment: .leading, spacing: 0) {
-            InspectorHeader(iconId: c.protocol, ownIcon: c.ownIcon, title: c.name, subtitle: "\(username.map { "\($0)@" } ?? "")\(address)") {
+            // The type under the name, as Windows: the host is on the connection page and in Overview (design rule DOUBLED).
+            InspectorHeader(iconId: c.protocol, ownIcon: c.ownIcon, title: c.name, subtitle: Icons.info(c.protocol).label) {
                 if let primary {
                     Button(primary.label) { commands.perform(primary, on: c.id) }
                         .dsPrimaryButton()
@@ -256,8 +270,8 @@ struct ConnectionInspector: View {
                     }
                 }
             }
-            Divider()
-            HistoryFooter(connectionId: c.id, revision: sessions.historyRevision)
+            // Design audit U29 (coordinator 2026-11-28): the history (Last connected, Last result) is on the connection page
+            // only; the inspector does not repeat it.
         }
         .task(id: c.id) { load() }
         .onChange(of: model.revision) { loadHops() }
@@ -406,35 +420,6 @@ struct FolderInspector: View {
         }
         .buttonStyle(.plain)
         .help("Select \(name)")
-    }
-}
-
-/// Inspector footer: exactly two lines, "Last connected" and "Last result" (core connection history).
-private struct HistoryFooter: View {
-    let connectionId: String
-    let revision: Int
-    @State private var history: ConnectionHistoryView?
-    @State private var failed = false
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text("Last connected: \(connectedText)").lineLimit(1).truncationMode(.tail)
-            Text("Last result: \(failed ? "History unavailable" : history?.lastResult ?? "Never connected")")
-                .lineLimit(1).truncationMode(.tail)
-        }
-        .font(DS.Font.caption).foregroundStyle(.secondary).textSelection(.enabled)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, DS.Space.m).padding(.vertical, DS.Space.xs)
-        .uiProbe("inspector-footer")
-        .task(id: "\(connectionId)#\(revision)") {
-            do { history = try connectionHistory(dataDir: LibraryModel.dataDir.path, connectionId: connectionId); failed = false } catch { failed = true }
-        }
-    }
-
-    private var connectedText: String {
-        guard let at = history?.lastConnectedAt else { return "Never" }
-        let date = Date(timeIntervalSince1970: TimeInterval(at)).formatted(date: .abbreviated, time: .shortened)
-        return history?.lastUser.map { "\(date) as \($0)" } ?? date
     }
 }
 

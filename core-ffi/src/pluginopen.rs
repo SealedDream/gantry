@@ -45,7 +45,7 @@ impl Library {
         let mut out = Document::new("Plugin connection");
         out.gateways = doc.gateways.iter().filter(|g| Some(g.id) == gateway).cloned().collect();
         out.insert(None, Node::Connection(c))?;
-        Ok(Arc::new(Library { store: None, doc: Mutex::new(out), document: None, counts_dir: None, revoked: Default::default() }))
+        Ok(Arc::new(Library { store: None, doc: Mutex::new(out), document: None, counts_dir: None, revoked: Default::default(), save_lock: Default::default() }))
     }
 
     /// "Save as a library entry": the connection goes into the plugin entry's folder, named by
@@ -117,7 +117,7 @@ mod tests {
         let eid = e.id.to_string();
         folder.children.push(Node::Connection(e));
         doc.insert(None, Node::Folder(folder)).unwrap();
-        (Library { store: None, doc: Mutex::new(doc), document: None, counts_dir: None, revoked: Default::default() }, eid, gid)
+        (Library { store: None, doc: Mutex::new(doc), document: None, counts_dir: None, revoked: Default::default(), save_lock: Default::default() }, eid, gid)
     }
 
     #[test]

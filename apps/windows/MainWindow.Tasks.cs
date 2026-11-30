@@ -171,7 +171,7 @@ public sealed partial class MainWindow
             finished = true;
             timer.Stop();
             Uncount();
-            TaskLastResultStore.Save(t.Id, TaskGrid.Tally([new TaskGridRow(target, target, o.State, o.Exit, Millis: o.Millis)]));
+            TaskLastResultStore.Save(TaskStoreKey.For(_library, t.Id), TaskGrid.Tally([new TaskGridRow(target, target, o.State, o.Exit, Millis: o.Millis)]));
             Announce($"{t.Name} on {target}: {state.Text}");
         }
         // A tick queued before Close can run after run.Dispose(): ignore ticks once the dialog has closed.

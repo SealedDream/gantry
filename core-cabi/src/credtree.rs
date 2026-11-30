@@ -212,6 +212,46 @@ pub unsafe extern "C" fn bastion_credentials_edit_login(v: *const BastionCredent
     })
 }
 
+/// Whether a saved vault login applies to `connection_id` (its own, a folder's or the type default), read
+/// from the library without the vault (ABI 151). 1 yes, 0 no, -1 error.
+///
+/// # Safety
+/// `connection_id` valid NUL-terminated; `lib` live; `err` NULL or writable.
+#[no_mangle]
+pub unsafe extern "C" fn bastion_library_has_vault_login(lib: *const BastionLibrary, connection_id: *const c_char, err: *mut *mut c_char) -> i32 {
+    guarded(err, -1, || {
+        let yes = library(lib)?.has_vault_login(required(connection_id, "connection id")?).map_err(|e| e.to_string())?;
+        Ok(i32::from(yes))
+    })
+}
+
+/// A connection's or a folder's own logins in order, as a JSON array of credential ids (ABI 151).
+/// A folder's first is its main login; the rest are backups its children try in that order.
+///
+/// # Safety
+/// `node_id` valid NUL-terminated; `v`, `lib` live; `err` NULL or writable.
+#[no_mangle]
+pub unsafe extern "C" fn bastion_credentials_node_logins_json(v: *const BastionCredentials, lib: *const BastionLibrary, node_id: *const c_char, err: *mut *mut c_char) -> *mut c_char {
+    guarded(err, std::ptr::null_mut(), || {
+        let ids = vault(v)?.node_logins(library(lib)?, required(node_id, "node id")?).map_err(|e| e.to_string())?;
+        Ok(to_c(serde_json::to_string(&ids).map_err(|e| e.to_string())?))
+    })
+}
+
+/// Put a connection's or a folder's logins in the order of `order_json` (a JSON array of every
+/// credential id it has, each once; ABI 151). Save the library afterwards. 0 / -1.
+///
+/// # Safety
+/// `node_id`, `order_json` valid NUL-terminated; `v`, `lib` live; `err` NULL or writable.
+#[no_mangle]
+pub unsafe extern "C" fn bastion_credentials_reorder_logins(v: *const BastionCredentials, lib: *const BastionLibrary, node_id: *const c_char, order_json: *const c_char, err: *mut *mut c_char) -> i32 {
+    guarded(err, -1, || {
+        let order: Vec<String> = serde_json::from_str(&required(order_json, "order")?).map_err(|e| format!("order: {e}"))?;
+        vault(v)?.reorder_logins(library(lib)?, required(node_id, "node id")?, order).map_err(|e| e.to_string())?;
+        Ok(0)
+    })
+}
+
 /// `{"username","password"}` of one of the connection's password logins, for the in-process RDP
 /// client (ABI 95). Refuses a credential outside that connection's login list; audited. Clear the copy promptly.
 ///

@@ -65,6 +65,8 @@ final class Driver {
     let commands: Commands
     var log: [String] = []
     var mark = CFAbsoluteTimeGetCurrent()
+    /// A `key` or `type` step ran since the last `fit`: a focus ring is then expected (UIDriverDesign FOCUS-RING).
+    var keyboardUsedSinceFit = false
     let started = CFAbsoluteTimeGetCurrent()
 
     /// Whether the app held activation for the whole run. Suites that open SwiftUI popovers
@@ -220,9 +222,11 @@ final class Driver {
             write("\(hit ? "" : "FAIL ")\(line) -> selected \(selectedNames())")
         case "key":
             key(arg)
+            keyboardUsedSinceFit = true
             await settle()
             write("\(line) -> selected \(selectedNames())")
         case "type":
+            keyboardUsedSinceFit = true
             for ch in arg { sendKey(String(ch), keyCode: 0, flags: []) }
             await settle(0.1)
             write(line)
@@ -436,6 +440,10 @@ final class Driver {
             field.delegate?.controlTextDidChange?(Notification(name: NSControl.textDidChangeNotification, object: field))
             await settle(0.4)
             write("SEARCH \(p[0]): \(p[1])")
+        case "new-tab-shell":
+            // `new-tab-shell /bin/bash` (or `new-tab-shell login`): Settings › Terminal › New tab opens, as the picker sets it.
+            UserDefaults.standard.set(arg == "login" ? "" : arg, forKey: NewTabShell.key)
+            write("NEW-TAB-SHELL \(NewTabShell.chosen ?? "login")")
         case "settings-category":
             // `settings-category appearance`: show one Settings page (the window must be open).
             guard let sv = UIDriver.services else { return write("FAIL settings-category") }
@@ -595,6 +603,18 @@ final class Driver {
             b.performClick(nil)
             await settle(0.5)
             write("BUTTON \(p[1])")
+        case "ssh-import-pick":
+            // `ssh-import-pick <env var>`: the open SSH import sheet reads the file or folder that variable names
+            // (what Choose File…/Choose Folder… would pick), then rescans.
+            guard window?.attachedSheet != nil, let path = ProcessInfo.processInfo.environment[arg] else { return write("FAIL ssh-import-pick \(arg)") }
+            NotificationCenter.default.post(name: .sshImportPick, object: path)
+            await settle(0.8)
+            write("SSH-IMPORT-PICK ok")
+        case "ssh-import-commit":
+            guard window?.attachedSheet != nil else { return write("FAIL ssh-import-commit: no sheet") }
+            NotificationCenter.default.post(name: .sshImportCommit, object: nil)
+            await settle(1.0)
+            write("SSH-IMPORT-COMMIT \(window?.attachedSheet == nil ? "closed" : "open")")
         case "window-row":
             // `window-row <window>|<index>`: real mouse click on a row of that window's first table
             // (the Settings and Credentials sidebars; `sheet` is the topmost sheet, e.g. the property dialog).
@@ -719,6 +739,7 @@ final class Driver {
         case "appearance":
             // For this run only (not persisted): `dark`, `light`, or `system`.
             NSApp.appearance = ["dark": NSAppearance(named: .darkAqua), "light": NSAppearance(named: .aqua)][arg] ?? nil
+            TestHooks.appearanceOverride = arg == "system" ? nil : .some(NSApp.appearance)
             await settle(0.5)
             write(line)
         case "touch-env":
@@ -1333,6 +1354,16 @@ final class Driver {
             // `row-menu <row>[|<title>,<title>…]`: the titles of that tree row's right-click menu;
             // FAIL when one of the listed titles is missing.
             let parts = arg.components(separatedBy: "|"), need = parts.count > 1 ? parts[1].components(separatedBy: ",") : []
+            // `⚡<task>`: a task row of the pinned Application section (MAC-APP-SECTION), not an outline row.
+            if parts[0].hasPrefix("⚡") {
+                let name = String(parts[0].dropFirst())
+                guard let task = commands.model.tasks.first(where: { $0.name == name }) else { return write("FAIL ROW-MENU \(arg): no task row") }
+                let menu = NSMenu()
+                TaskMenus.fillTaskMenu(menu, task: task, connectionId: nil, commands: commands)
+                let titles = menu.items.map { $0.isSeparatorItem ? "-" : $0.title }
+                let missing = need.filter { !titles.contains($0) }
+                return write("\(missing.isEmpty ? "" : "FAIL ")ROW-MENU \(parts[0]): \(titles.joined(separator: " | "))\(missing.isEmpty ? "" : " missing: \(missing.joined(separator: ", "))")")
+            }
             guard let outline, let window, let r = row(named: parts[0]) else { return write("FAIL ROW-MENU \(arg)") }
             let rect = outline.rect(ofRow: r)
             let point = outline.convert(NSPoint(x: rect.midX, y: rect.midY), to: nil)
@@ -1485,7 +1516,7 @@ final class Driver {
         case "sheetkey":
             // A key to the open sheet or popover (palette, Quick Connect, name dialog).
             // The New Connection form lives in the inspector: its keys go to the main window.
-            let formWindow = commands.addConnection != nil || commands.panel != nil ? window : nil
+            let formWindow = commands.addConnection != nil || commands.shownPanel != nil ? window : nil
             guard let w = window?.attachedSheet ?? popover ?? formWindow, let known = Self.keyCodes[arg] else { return write("FAIL sheetkey \(arg)") }
             let arrows: NSEvent.ModifierFlags = (123...126).contains(known.code) ? [.numericPad, .function] : []
             let e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: arrows, timestamp: ProcessInfo.processInfo.systemUptime,
@@ -1496,7 +1527,7 @@ final class Driver {
             deliverKey(e, to: w)
             await settle(0.8)
             write("SHEETKEY \(arg) -> sheet \(window?.attachedSheet != nil ? "shown" : "none"), popover \(popover != nil ? "shown" : "none")"
-                  + (formWindow != nil ? ", form \(commands.addConnection != nil || commands.panel != nil ? "shown" : "closed")" : ""))
+                  + (formWindow != nil ? ", form \(commands.addConnection != nil || commands.shownPanel != nil ? "shown" : "closed")" : ""))
         case "menuitem":
             // `menuitem <menu> > <item>`: run a menu bar item through NSMenu, as a click on it would.
             let p = arg.components(separatedBy: " > ")
@@ -1540,7 +1571,7 @@ final class Driver {
             await settle(0.6)
             // `add` must show something: the Classic + popover or, in Compact, the New Connection form.
             let addShown = commands.addConnection != nil || NSApp.windows.contains { $0.isVisible && String(describing: type(of: $0)).contains("Popover") }
-            write((arg == "add" && !addShown ? "FAIL " : "") + "ROUTE \(arg) -> sheet \(window?.attachedSheet != nil ? "shown" : "none")" + (commands.addConnection != nil ? ", form shown" : "") + (commands.panel != nil ? ", panel shown" : ""))
+            write((arg == "add" && !addShown ? "FAIL " : "") + "ROUTE \(arg) -> sheet \(window?.attachedSheet != nil || commands.connectRequest != nil ? "shown" : "none")" + (commands.addConnection != nil ? ", form shown" : "") + (commands.shownPanel != nil ? ", panel shown" : ""))
         case "appkey":
             // Through NSApp, so menu bar key equivalents fire as for a real keystroke.
             appKey(arg)
@@ -1634,6 +1665,49 @@ final class Driver {
             }
             await settle(cmd == "transfers" ? 0.2 : 2)
             write("TRANSFERS rule=\(q.rule) " + q.jobs.map { "\(($0.target as NSString).lastPathComponent):\($0.state)" }.joined(separator: " "))
+        case "transfers-do", "transfers-wait":
+            // ER-C04. `transfers-do <cancel|pause|resume|retry> <name> <state> [secs]` acts on the job whose target is
+            // named <name>, then waits for it to reach <state>; `transfers-wait <name> <state> [secs]` only waits. FAIL
+            // when the job is missing or the state is not reached in time (default 20 s).
+            guard let q = TransferQueueRunner.active else { return write("FAIL \(cmd): no files view") }
+            let w = arg.split(separator: " ").map(String.init)
+            let (act, rest) = cmd == "transfers-do" ? (w.first ?? "", Array(w.dropFirst())) : ("", w)
+            guard rest.count >= 2 else { return write("FAIL \(cmd): needs \(cmd == "transfers-do" ? "<action> " : "")<name> <state> [secs]") }
+            let name = rest[0], want = rest[1], secs = Double(rest.count > 2 ? rest[2] : "") ?? 20
+            func job() -> TransferJobView? { q.jobs.last { ($0.target as NSString).lastPathComponent == name } }
+            guard let id = job()?.id else { return write("FAIL \(cmd): no job \(name)") }
+            switch act {
+            case "cancel": q.cancel(id)
+            case "pause": q.pause(id)
+            case "resume": q.resume(id)
+            case "retry": q.retry(id)
+            case "": break
+            default: return write("FAIL transfers-do: unknown action \(act)")
+            }
+            var seen: [String] = []
+            let end = Date().addingTimeInterval(secs)
+            while Date() < end {
+                let s = job()?.state ?? "gone"
+                if seen.last != s { seen.append(s) }
+                if s == want { break }
+                await settle(0.1)
+            }
+            let final = job()?.state ?? "gone"
+            write(final == want ? "TRANSFERS-DO \(act.isEmpty ? "wait" : act) \(name) \(seen.joined(separator: ">"))" : "FAIL \(cmd) \(act) \(name): \(seen.joined(separator: ">")), wanted \(want)")
+        case "local-absent":
+            // `local-absent <folder>|<text>` FAILs when a file in <folder> has <text> in its name (ER-C04: part files).
+            let p = arg.split(separator: "|", maxSplits: 1).map(String.init)
+            guard p.count == 2 else { return write("FAIL local-absent: needs <folder>|<text>") }
+            let hits = ((try? FileManager.default.contentsOfDirectory(atPath: p[0])) ?? []).filter { $0.contains(p[1]) }
+            write(hits.isEmpty ? "LOCAL-ABSENT \(p[1])" : "FAIL local-absent: " + hits.joined(separator: " "))
+        case "files-absent":
+            // `files-absent <text>` FAILs when a name in the remote home folder contains <text> (ER-C04: temp files).
+            guard let b = UIDriver.selectedBrowser else { return write("FAIL files-absent: no files tab or file panel") }
+            let names: Result<[String], Error> = await Task.detached { Result { try b.list(path: try b.home()).map(\.name) } }.value
+            switch names {
+            case .success(let n): let hits = n.filter { $0.contains(arg) }; write(hits.isEmpty ? "FILES-ABSENT \(arg)" : "FAIL files-absent: " + hits.joined(separator: " "))
+            case .failure(let e): write("FAIL files-absent: \(e)")
+            }
         case "log-copy", "log-save":
             // `log-copy` copies the selected log view's shown lines; `log-save <folder>` saves them as a snippet there.
             if cmd == "log-save" { LogSnippet.folderOverride = URL(fileURLWithPath: arg) }
@@ -1647,6 +1721,26 @@ final class Driver {
             h.seekToEndOfFile(); h.write(Data((arg + "\n").utf8)); try? h.close()
             await settle(4)
             write("FILES-EDIT-APPEND " + (TransferQueueRunner.active?.jobs.map { "\(($0.target as NSString).lastPathComponent):\($0.state)" }.joined(separator: " ") ?? "-"))
+        case "files-edit-open":
+            // `files-edit-open <name>|<marker>` (ER-C02) edits a file of the open folder with the app
+            // opened in the background, then reports the editor's bundle id; FAIL unless it is TextEdit,
+            // or if <marker> (a local file the fixture would create if it ran) exists.
+            let parts = arg.split(separator: "|", maxSplits: 1).map(String.init)
+            guard let e = EditLocallyRunner.active, let b = UIDriver.selectedBrowser, parts.count == 2 else { return write("FAIL files-edit-open: no files view or bad arg") }
+            let home: String
+            do { home = try await Task.detached { try b.home() }.value } catch { return write("FAIL files-edit-open: \(error)") }
+            var opened: Result<String, Error>?
+            e.edit(remote: joinRemote(home, parts[0]), with: b, activate: false) { opened = $0 }
+            for _ in 0..<40 where opened == nil { await settle(0.25) }
+            await settle(2)
+            let ran = FileManager.default.fileExists(atPath: (parts[1] as NSString).expandingTildeInPath)
+            switch opened {
+            case .success(let id) where id == TrustedEditor.bundleID && !ran:
+                write("FILES-EDIT-OPEN app=\(id) ran=no " + e.watched.map { "\(($0.local as NSString).lastPathComponent)->\($0.remote)" }.joined(separator: " "))
+            case .success(let id): write("FAIL files-edit-open: app=\(id) ran=\(ran ? "yes" : "no")")
+            case .failure(let err): write("FAIL files-edit-open: \(err.localizedDescription)")
+            case nil: write("FAIL files-edit-open: no editor opened")
+            }
         case "files-edit", "files-follow":
             // `files-edit <name>` edits a file of the open folder locally without opening an app, then
             // reports the watched copies; `files-follow on|off|state` toggles Follow Terminal Folder.
@@ -1979,6 +2073,13 @@ final class Driver {
             // `row-label <name>`: a tree row's accessible name and its marker's tooltip (PLUG-03a).
             guard let r = row(named: arg), let cell = outline?.view(atColumn: 0, row: r, makeIfNecessary: true) as? OutlineCell else { return write("FAIL row-label \(arg)") }
             write("ROW-LABEL \(cell.accessibilityLabel() ?? "-") | marker=\(cell.markerText ?? "-")")
+        case "row-disclosure":
+            // `row-disclosure <name> = none|open|closed`: the chevron the outline shows for a tree row
+            // (its cached state, which a reload refreshes). An empty folder has none (PARITY-B11, row 71).
+            let parts = arg.components(separatedBy: " = ")
+            guard parts.count == 2, let outline, let r = row(named: parts[0]), let n = outline.item(atRow: r) else { return write("FAIL row-disclosure \(arg)") }
+            let got = !outline.isExpandable(n) ? "none" : outline.isItemExpanded(n) ? "open" : "closed"
+            write("\(got == parts[1] ? "" : "FAIL ")ROW-DISCLOSURE \(parts[0]) = \(got)")
         case "session-label":
             // `session-label <title>`: the row's accessible name (UI-05 A11).
             guard let r = row(named: "●" + arg), let cell = outline?.view(atColumn: 0, row: r, makeIfNecessary: true) as? NSView else { return write("FAIL session-label \(arg)") }
@@ -2177,6 +2278,11 @@ final class Driver {
             sv.sessions.startBroadcast(Set(sv.sessions.tabs.filter { $0.terminal != nil && !$0.ended }.map(\.id)))
             await settle(0.4)
             write("BROADCAST \(sv.sessions.broadcastTargets.count) sessions")
+        case "broadcast-banner":
+            // `broadcast-banner <prefix>`: the banner's text starts with prefix ("Broadcasting input to 1 session:").
+            guard let sv = UIDriver.services else { return write("FAIL broadcast-banner") }
+            let text = BroadcastBanner.text(sv.sessions)
+            write("\(text.hasPrefix(arg) ? "" : "FAIL ")BROADCAST-BANNER \(text)")
         case "broadcast-stop":
             UIDriver.services?.sessions.stopBroadcast()
             await settle(0.3)
@@ -2386,6 +2492,12 @@ final class Driver {
             let s = snap()
             let summary = "\(tab.title) [\(system.view()) on \(system.os())]: \(s.rows) rows, \(s.refreshes) refreshes\(s.error.map { ", error \($0)" } ?? "") | \(s.sample.prefix(240))"
             write(ok(s) ? "SYSVIEW ok: \(summary)" : "FAIL sysview-expect \(arg); \(summary)")
+        case "sysview-columns":
+            // `sysview-columns <Title,Title,…>` (UI-16): the visible system view table's column titles, in order.
+            await settle(0.3)
+            let tables = window?.contentView?.allSubviews(of: NSTableView.self).filter { !$0.isHiddenOrHasHiddenAncestor && $0.visibleRect.width > 0 } ?? []
+            let titles = tables.map { $0.tableColumns.filter { !$0.isHidden }.map(\.title).joined(separator: ",") }
+            write("\(titles.contains(arg) ? "" : "FAIL ")\(line) -> \(titles.joined(separator: " | "))")
         case "sysview-refreshes":
             // The refresh count of every system view tab, to check that hidden tabs do not poll.
             guard let sv = UIDriver.services else { return write("FAIL sysview-refreshes") }
@@ -2516,6 +2628,50 @@ final class Driver {
             fill(field, arg, in: sheet)
             await settle(0.2)
             write("SHEET-USER \(field.stringValue)")
+        case "connect-form-keys":
+            // `connect-form-keys`: from state, not pixels. Connect's enabled state before and after the password, then
+            // Return sent to the window with no field focused: the default action must connect (form closed, one tab more).
+            for _ in 0..<40 where connectForm == nil { await settle(0.1) }
+            guard let form = connectForm, let field = form.views(NSSecureTextField.self).first,
+                  let password = try? String(contentsOfFile: ProcessInfo.processInfo.environment["BASTION_UI_PASSWORD_FILE"] ?? "", encoding: .utf8).trimmingCharacters(in: .newlines)
+            else { return write("FAIL CONNECT-FORM-KEYS: no form, field or password file") }
+            await settle(0.3)
+            let before = ConnectFormState.primaryEnabled
+            fill(field, password, in: form.window)
+            await settle(0.3)
+            let after = ConnectFormState.primaryEnabled
+            form.window.makeFirstResponder(nil)
+            let tabs = UIDriver.services?.sessions.tabs.count ?? 0
+            await pressKey("\r", in: form.window)
+            for _ in 0..<100 where commands.connectRequest != nil { await settle(0.1) }
+            let now = UIDriver.services?.sessions.tabs.count ?? 0
+            let ok = after && commands.connectRequest == nil && now == tabs + 1
+            write("\(ok ? "" : "FAIL ")CONNECT-FORM-KEYS Connect enabled \(before) -> \(after) after the password; Return (default action) -> form \(commands.connectRequest == nil ? "closed" : "open"), tabs \(tabs) -> \(now)")
+        case "connect-form-escape":
+            // `connect-form-escape`: Escape sent to the window closes the form (Cancel is the cancel action), no tab opens.
+            for _ in 0..<40 where connectForm == nil { await settle(0.1) }
+            guard let form = connectForm else { return write("FAIL CONNECT-FORM-ESCAPE: no form") }
+            let tabs = UIDriver.services?.sessions.tabs.count ?? 0
+            form.window.makeFirstResponder(nil)
+            await pressKey("\u{1b}", in: form.window)
+            for _ in 0..<30 where commands.connectRequest != nil { await settle(0.1) }
+            let now = UIDriver.services?.sessions.tabs.count ?? 0
+            write("\(commands.connectRequest == nil && now == tabs ? "" : "FAIL ")CONNECT-FORM-ESCAPE form \(commands.connectRequest == nil ? "closed" : "open"), tabs \(tabs) -> \(now)")
+        case "connect-form-check":
+            // `connect-form-check <name>`: the connect panel is a card the form's size (not stretched to the window) and
+            // every editable field shows a value or a placeholder (no empty value rows).
+            await settle(0.4)
+            guard let form = connectForm else { return write("FAIL CONNECT-FORM \(arg): no form") }
+            let winW = form.window.contentView?.bounds.width ?? 0
+            let maxW = ConnectSheet.width + 40
+            let empty = form.views(NSTextField.self).filter { $0.isEditable && $0.stringValue.isEmpty && (Self.placeholder(of: $0) ?? "").isEmpty }
+            // In the content area (clear of the sidebar), the page dimmed behind it, and no empty footer band.
+            let leading = PanelLayout.shared.contentLeading
+            let footer = UIProbe.frames["connect-footer"]?.height ?? 0
+            let clear = form.frame.minX >= leading + 8 && form.frame.maxX <= winW - 8
+            let dimmed = WindowPanel.connect.scrimOpacity >= 0.25
+            let ok = form.frame.width <= maxW && empty.isEmpty && clear && dimmed && footer > 0 && footer <= 48
+            write("\(ok ? "" : "FAIL ")CONNECT-FORM \(arg) card \(Int(form.frame.minX))..\(Int(form.frame.maxX)) x \(Int(form.frame.height)) in content \(Int(leading))..\(Int(winW)) (max width \(Int(maxW))), empty fields \(empty.count), footer \(Int(footer)) pt, scrim \(WindowPanel.connect.scrimOpacity)")
         case "connect-sheet":
             // Fill the open SSH connect sheet's password from `BASTION_UI_PASSWORD_FILE` and press Connect.
             // `connect-sheet <ENV_VAR>` reads the password file named by that variable instead.
@@ -2575,7 +2731,7 @@ final class Driver {
             }
             await settle(0.8)
             // `top-default open|closed` also checks what the sheet did (B9-DONE); no argument only logs it.
-            let state = (sheet == nil ? commands.panel != nil : topSheet === sheet) ? "open" : "closed"
+            let state = (sheet == nil ? commands.shownPanel != nil : topSheet === sheet) ? "open" : "closed"
             write("\(arg.isEmpty || arg == state ? "" : "FAIL ")TOP-DEFAULT -> \(state == "open" ? "still open" : "closed")")
         case "top-text":
             // Secure fields are never read into the log.
@@ -2675,7 +2831,7 @@ final class Driver {
                 // A window panel (InWindowPanel): its .defaultAction / .cancelAction answer the key in the main window.
                 // As a real keystroke, through NSApp: the panel holds the keyboard focus (PanelFocus), so
                 // its .defaultAction / .cancelAction button and onExitCommand answer.
-                if commands.panel != nil, let window,
+                if commands.shownPanel != nil, let window,
                    let e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
                                             windowNumber: window.windowNumber, context: nil, characters: key,
                                             charactersIgnoringModifiers: key, isARepeat: false, keyCode: key == "\r" ? 36 : 53) {
@@ -2910,36 +3066,32 @@ final class Driver {
     }
 
     func connectSheet(passwordFile: String) async {
-        for _ in 0..<40 where window?.attachedSheet == nil { await settle(0.1) }
-        guard let sheet = window?.attachedSheet, let root = sheet.contentView?.superview ?? sheet.contentView else {
-            // Saved or just-used credentials connect with no sheet (owner feedback 2026-11-07 #2).
+        for _ in 0..<40 where connectForm == nil { await settle(0.1) }
+        guard let form = connectForm else {
+            // Saved or just-used credentials connect with no form (owner feedback 2026-11-07 #2).
             let tabs = UIDriver.services?.sessions.tabs.count ?? 0
             return write(tabs > 0 ? "CONNECT-SHEET -> none (connected directly), tabs \(tabs)" : "FAIL connect-sheet: no sheet")
         }
         guard let password = try? String(contentsOfFile: passwordFile, encoding: .utf8).trimmingCharacters(in: .newlines) else {
             return write("FAIL connect-sheet: password file")
         }
-        // The sheet attaches before SwiftUI has built its fields (its logins load off the main thread): wait for the field.
-        for _ in 0..<30 where root.allSubviews(of: NSSecureTextField.self).isEmpty { await settle(0.1) }
-        guard let field = root.allSubviews(of: NSSecureTextField.self).first else {
-            // What the sheet shows instead (labels and buttons), to tell a test that is out of date from an app fault.
-            let shown = (root.allSubviews(of: NSTextField.self).map(\.stringValue) + root.allSubviews(of: NSButton.self).map(\.title))
+        // The form shows before SwiftUI has built its fields (its logins load off the main thread): wait for the field.
+        for _ in 0..<30 where form.views(NSSecureTextField.self).isEmpty { await settle(0.1) }
+        guard let field = form.views(NSSecureTextField.self).first else {
+            // What the form shows instead (labels and buttons), to tell a test that is out of date from an app fault.
+            let shown = (form.views(NSTextField.self).map(\.stringValue) + form.views(NSButton.self).map(\.title))
                 .filter { !$0.isEmpty }.prefix(12).joined(separator: " | ")
             return write("FAIL connect-sheet: no password field (state \(LoginResolver.sheetState); \(LoginResolver.sheetDetail); shows: \(shown))")
         }
-        sheet.makeFirstResponder(field)
-        field.stringValue = password
-        field.currentEditor()?.string = password
-        NotificationCenter.default.post(name: NSControl.textDidChangeNotification, object: field)
+        fill(field, password, in: form.window)
         await settle(0.3)
         // Return in the password field, as a person would press it.
-        let e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
-                                 windowNumber: sheet.windowNumber, context: nil, characters: "\r",
-                                 charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36)!
-        sheet.makeKey()
-        deliverKey(e, to: sheet)
-        for _ in 0..<100 where window?.attachedSheet === sheet { await settle(0.1) }
-        write("CONNECT-SHEET -> \(window?.attachedSheet === sheet ? "still open \(sheetText(sheet))" : "closed"), tabs \(UIDriver.services?.sessions.tabs.count ?? 0)")
+        form.window.makeFirstResponder(field)
+        if let editor = field.currentEditor() as? NSTextView { editor.insertNewline(nil) } else { await pressKey("\r", in: form.window) }
+        let request = commands.connectRequest
+        for _ in 0..<100 where commands.connectRequest != nil && commands.connectRequest?.id == request?.id { await settle(0.1) }
+        let open = commands.connectRequest != nil && commands.connectRequest?.id == request?.id
+        write("CONNECT-SHEET -> \(open ? "still open \(form.text)" : "closed"), tabs \(UIDriver.services?.sessions.tabs.count ?? 0)")
     }
 
     static func screenText(_ t: Terminal) -> String { screenText(t.fastScreen()) }
@@ -3103,13 +3255,10 @@ final class Driver {
                 // notification (before it showed) left SwiftUI's picker deaf to the next click on macOS 27 (#1104).
                 // The timer runs in the common modes, so it fires inside the menu's tracking loop.
                 nonisolated(unsafe) let open = menu
-                let pick = Timer(timeInterval: 0.15, repeats: false) { _ in
-                    MainActor.assumeIsolated {
-                        open.performActionForItem(at: index)
-                        open.cancelTracking()
-                    }
+                MainRunLoopTimer.schedule(after: 0.15, repeats: false) {
+                    open.performActionForItem(at: index)
+                    open.cancelTracking()
                 }
-                RunLoop.main.add(pick, forMode: .common)
                 chosen.set = true
             }
         }
@@ -3220,7 +3369,7 @@ final class Driver {
     }
 
     var panelDialog: DialogTarget? {
-        guard let window, let panel = commands.panel, let frame = UIProbe.frames[panel.probe] else { return nil }
+        guard let window, let panel = commands.shownPanel, let frame = UIProbe.frames[panel.probe] else { return nil }
         return DialogTarget(window: window, frame: frame)
     }
 
@@ -3251,7 +3400,7 @@ final class Driver {
         }.joined(separator: ", ")
     }
     var topDialog: DialogTarget? { topSheet.map { DialogTarget(window: $0, frame: nil) } ?? panelDialog }
-    var dialogShown: String { window?.attachedSheet != nil ? "shown" : commands.panel != nil ? "panel" : "none" }
+    var dialogShown: String { window?.attachedSheet != nil ? "shown" : commands.shownPanel != nil ? "panel" : "none" }
 
     var topSheet: NSWindow? {
         var w = window?.attachedSheet
@@ -3268,37 +3417,79 @@ final class Driver {
 
     func connectSheetHops(_ arg: String) async {
         let files = arg.split(separator: "|").map(String.init)
-        for _ in 0..<40 where window?.attachedSheet == nil { await settle(0.1) }
-        guard files.count == 2, let sheet = window?.attachedSheet,
+        for _ in 0..<40 where connectForm == nil { await settle(0.1) }
+        guard files.count == 2, let form = connectForm,
               let target = try? String(contentsOfFile: files[0], encoding: .utf8).trimmingCharacters(in: .newlines),
               let hop = try? String(contentsOfFile: files[1], encoding: .utf8).trimmingCharacters(in: .newlines) else {
             return write("FAIL connect-sheet-hops")
         }
         await settle(0.5)
-        guard let toggle = sheet.contentView?.allSubviews(of: NSSwitch.self).first else { return write("FAIL connect-sheet-hops: no jump host toggle") }
+        guard let toggle = form.views(NSSwitch.self).first else { return write("FAIL connect-sheet-hops: no jump host toggle") }
         toggle.performClick(nil)
         await settle(0.5)
-        let secure = sheet.contentView?.allSubviews(of: NSSecureTextField.self) ?? []
-        guard secure.count >= 2 else { return write("FAIL connect-sheet-hops: \(secure.count) password fields") }
-        fill(secure[0], target, in: sheet)
-        for f in secure.dropFirst() { fill(f, hop, in: sheet) }
+        let secure = form.views(NSSecureTextField.self)
+        guard secure.count >= 2 else { return write("FAIL connect-sheet-hops: \(secure.count) password fields in the form (\(form.window.contentView?.allSubviews(of: NSSecureTextField.self).count ?? 0) in the window; form \(form.frame); toggle \(toggle.state == .on ? "on" : "off"); fields \(Self.fieldSummary(form))") }
+        fill(secure[0], target, in: form.window)
+        for f in secure.dropFirst() { fill(f, hop, in: form.window) }
         await settle(0.3)
         write("CONNECT-SHEET-HOPS \(secure.count - 1) jump host(s)")
-        if let b = sheet.contentView?.allSubviews(of: NSButton.self).first(where: { $0.keyEquivalent == "\r" && $0.isEnabled }) {
-            b.performClick(nil)
-        } else {
-            // SDK 27: SwiftUI's Connect is no NSButton and, in the sheet's toolbar, not reached by
-            // the accessibility search; Return in a jump-host field does nothing. The password
-            // field submits on Return (`onSubmit(submit)`), as a user's Return there does (p0-gateways).
-            sheet.makeFirstResponder(secure[0])
-            if let editor = secure[0].currentEditor() as? NSTextView {
-                editor.insertNewline(nil)
-            } else {
-                await pressKey("\r", in: sheet)
+        // The password field submits on Return (`onSubmit(submit)`), as a user's Return there does (p0-gateways).
+        form.window.makeFirstResponder(secure[0])
+        if let editor = secure[0].currentEditor() as? NSTextView { editor.insertNewline(nil) } else { await pressKey("\r", in: form.window) }
+        let request = commands.connectRequest
+        for _ in 0..<100 where commands.connectRequest != nil && commands.connectRequest?.id == request?.id { await settle(0.1) }
+        let open = commands.connectRequest != nil && commands.connectRequest?.id == request?.id
+        write("CONNECT-SHEET -> \(open ? "still open \(form.text)" : "closed"), tabs \(UIDriver.services?.sessions.tabs.count ?? 0)")
+    }
+
+    /// The connect form: the `.connect` window panel, whose fields are views in the main window.
+    @MainActor struct ConnectFormTarget {
+        let window: NSWindow
+        let frame: CGRect
+        func views<T: NSView>(_ type: T.Type) -> [T] {
+            guard let root = window.contentView else { return [] }
+            // Inside the card: the view and every ancestor below the window's root (a list behind the card, such as the
+            // library outline, has a scroll view that reaches past it).
+            let card = frame.insetBy(dx: -1, dy: -1)
+            return root.allSubviews(of: type).filter { v in
+                guard !v.isHiddenOrHasHiddenAncestor else { return false }
+                // Behind the card: anything inside a scroll view that reaches past it (the library outline, a page's list).
+                // The form's own rows may be scrolled below the card (SwiftUI's form scrolls without an AppKit scroll
+                // view), so a view is the form's when it lies within the card's width and is in no such list.
+                var node: NSView? = v.superview
+                while let n = node, n !== root {
+                    // Its height may pass the card's (the grouped form's insets); its width may not.
+                    if n is NSScrollView {
+                        let r = n.convert(n.bounds, to: root)
+                        if r.minX < card.minX || r.maxX > card.maxX { return false }
+                    }
+                    node = n.superview
+                }
+                let r = v.convert(v.bounds, to: root)
+                return r.minX >= card.minX && r.maxX <= card.maxX
             }
         }
-        for _ in 0..<100 where window?.attachedSheet === sheet { await settle(0.1) }
-        write("CONNECT-SHEET -> \(window?.attachedSheet === sheet ? "still open \(sheetText(sheet))" : "closed"), tabs \(UIDriver.services?.sessions.tabs.count ?? 0)")
+        /// The non-editable text it shows (its error line when a connect fails), for the log.
+        var text: String { "[" + views(NSTextField.self).filter { !$0.isEditable }.map(\.stringValue).filter { !$0.isEmpty }.joined(separator: " | ").prefix(300) + "]" }
+    }
+
+    /// Where each password field in the window is, for a failed form lookup.
+    static func fieldSummary(_ form: ConnectFormTarget) -> String {
+        guard let root = form.window.contentView else { return "-" }
+        return root.allSubviews(of: NSSecureTextField.self).map { f in
+            var scroll: NSView? = f.superview
+            while let n = scroll, !(n is NSScrollView), n !== root { scroll = n.superview }
+            let sr = (scroll as? NSScrollView).map { "\($0.convert($0.bounds, to: root))" } ?? "none"
+            return "\(f.convert(f.bounds, to: root)) hidden=\(f.isHiddenOrHasHiddenAncestor) scroll=\(sr)"
+        }.joined(separator: "; ")
+    }
+
+    /// A connect form or a sheet is up (the login steps answer either).
+    var formShown: Bool { connectForm != nil || window?.attachedSheet != nil }
+
+    var connectForm: ConnectFormTarget? {
+        guard let window, commands.connectRequest != nil, let frame = PanelFocus.shared.frames[.connect], !frame.isEmpty else { return nil }
+        return ConnectFormTarget(window: window, frame: frame)
     }
 
     /// The non-editable text a sheet shows (its error line when a connect fails), for the log.
@@ -3463,6 +3654,9 @@ final class Driver {
 
     func menu(_ arg: String, settleAfter: Bool = true) async {
         let parts = arg.components(separatedBy: " > ")
+        // `⚡<task>`: task rows sit in the Application section (ApplicationSection.swift), not in the outline since
+        // 2026-11-27; their menu is TaskMenus' with the selected connection, as a right-click there gives.
+        if parts[0].hasPrefix("⚡"), row(named: parts[0]) == nil { return await taskMenu(arg, parts) }
         guard let outline, let window, let r = row(named: parts[0]) else { return write("FAIL menu \(arg): no row") }
         let rect = outline.rect(ofRow: r)
         let point = outline.convert(NSPoint(x: rect.midX, y: rect.midY), to: nil)
@@ -3497,6 +3691,25 @@ final class Driver {
         let hit = reveal ? outline.selectedRowIndexes.count == 1 && (outline.item(atRow: outline.selectedRow) as? OutlineNode)?.isLibraryConnection == true
             : selectedNames().split(separator: ",").contains(Substring(parts[0]))
         write("\(hit ? "" : "FAIL ")menu \(arg) -> selected \(selectedNames())")
+    }
+
+    /// The task menu of an Application-section task row: built as the row builds it, then listed or one item run.
+    private func taskMenu(_ arg: String, _ parts: [String]) async {
+        let name = String(parts[0].dropFirst())
+        guard let task = commands.model.tasks.first(where: { $0.name == name }) else { return write("FAIL menu \(arg): no task row") }
+        let selected = (outline?.item(atRow: outline?.selectedRow ?? -1) as? OutlineNode).flatMap { $0.isLibraryConnection ? $0.targetId : nil }
+        let menu = NSMenu()
+        TaskMenus.fillTaskMenu(menu, task: task, connectionId: selected, commands: commands)
+        if parts.count == 1 {
+            let items = menu.items.map { $0.isSeparatorItem ? "—" : ($0.isEnabled ? $0.title : "(\($0.title))") }
+            return write("MENU \(parts[0]): " + items.joined(separator: " | "))
+        }
+        guard let index = menu.items.firstIndex(where: { $0.title == parts[1] }), menu.items[index].isEnabled else {
+            return write("FAIL menu \(arg): no item (\(menu.items.map(\.title).joined(separator: " | ")))")
+        }
+        menu.performActionForItem(at: index)
+        await settle(0.6)
+        write("menu \(arg) -> sheet \(window?.attachedSheet != nil ? "shown" : "none")")
     }
 
     // MARK: Drag and drop

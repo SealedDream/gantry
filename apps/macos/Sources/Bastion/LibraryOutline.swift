@@ -197,6 +197,7 @@ struct LibraryOutline: NSViewRepresentable {
             if diff, Self.sameOrder(old: roots, new: built, canSkip: canSkip) {
                 outline.beginUpdates()
                 changedRows = []
+                expandabilityChanged = []
                 skipUnchanged = canSkip
                 roots = merge(parent: nil, old: roots, new: built)
                 // Same expansion as a rebuild: sections open, then every folder with a filter or
@@ -209,6 +210,8 @@ struct LibraryOutline: NSViewRepresentable {
                 }
                 expandSessionParents(roots)
                 outline.endUpdates()
+                refreshDisclosures(expandabilityChanged)
+                expandabilityChanged = []
                 refreshRowViews(changedRows)
                 changedRows = []
                 restoring = false
@@ -279,13 +282,19 @@ struct LibraryOutline: NSViewRepresentable {
                 // screen are redrawn after the patch.
                 if !Self.sameContent(node.kind, fresh.kind) { changedRows.append(node) }
                 node.kind = fresh.kind
+                let hadChildren = !node.children.isEmpty
                 node.children = merge(parent: node, old: node.children, new: fresh.children)
+                // NSOutlineView keeps a row's disclosure state until the row is reloaded: a folder that
+                // lost its last row kept an open chevron (PARITY-B11, audit row 71).
+                if hadChildren != !node.children.isEmpty { expandabilityChanged.append(node) }
             }
             return result
         }
 
         /// The patch's state: rows whose content changed, and whether unchanged folders are skipped.
         private var changedRows: [OutlineNode] = []
+        /// Rows that gained their first or lost their last child in this patch.
+        private var expandabilityChanged: [OutlineNode] = []
         private var skipUnchanged = false
         /// What the current rows were built from.
         private var builtFilter = ""
@@ -352,6 +361,7 @@ struct LibraryOutline: NSViewRepresentable {
             }
             outline.beginUpdates()
             changedRows = []
+            expandabilityChanged = []
             skipUnchanged = true
             for parentId in Set(parents) {
                 guard let path = parentId == tree.id ? [tree] : Self.folderPath(to: parentId, in: tree).map({ [tree] + $0 }),
@@ -374,10 +384,17 @@ struct LibraryOutline: NSViewRepresentable {
                     fresh.append(kept)
                 }
                 guard Self.sameOrder(old: parentNode.children, new: fresh) else { outline.endUpdates(); return false }
+                let hadChildren = !parentNode.children.isEmpty
                 parentNode.children = merge(parent: parentNode, old: parentNode.children, new: fresh)
+                // The folder itself lost its last row (or got its first): its chevron changes too (audit row 71).
+                if hadChildren != !parentNode.children.isEmpty { expandabilityChanged.append(parentNode) }
                 applyExpansion(parentNode.children)
             }
             outline.endUpdates()
+            restoring = true
+            refreshDisclosures(expandabilityChanged)
+            restoring = false
+            expandabilityChanged = []
             refreshRowViews(changedRows)
             changedRows = []
             restoreSelection(sel?.current, mirror: nil)
@@ -411,6 +428,17 @@ struct LibraryOutline: NSViewRepresentable {
         }
 
         /// Redraws the given rows where they are on screen (no rows added or removed).
+        /// An empty folder has no chevron (and no count, which the cell hides at 0), as on Windows: collapse
+        /// a folder that lost its last row and reload the rows whose disclosure changed. Runs while
+        /// `restoring`, so the saved expansion is kept for when the folder has rows again.
+        private func refreshDisclosures(_ nodes: [OutlineNode]) {
+            guard let outline else { return }
+            for node in nodes where outline.row(forItem: node) >= 0 {
+                if node.children.isEmpty, outline.isItemExpanded(node) { outline.collapseItem(node) }
+                outline.reloadItem(node, reloadChildren: false)
+            }
+        }
+
         private func refreshRowViews(_ nodes: [OutlineNode]) {
             guard let outline, !nodes.isEmpty else { return }
             let visible = outline.rows(in: outline.visibleRect)
@@ -845,8 +873,13 @@ struct LibraryOutline: NSViewRepresentable {
             }
             if let r = node?.pluginItem {
                 menu.removeAllItems()
-                for item in r.menu {
-                    menu.addItem(ClosureMenuItem(title: item.title) { [commands] in commands.pluginSidebar.choose(item, on: r) })
+                // Icons and a separator between kinds of action (design audit U92).
+                let ids = r.menu.map(\.id)
+                for (i, item) in r.menu.enumerated() {
+                    if PluginMenuIcons.separatorBefore(i, in: ids) { menu.addItem(.separator()) }
+                    let mi = ClosureMenuItem(title: item.title) { [commands] in commands.pluginSidebar.choose(item, on: r) }
+                    if let s = PluginMenuIcons.symbol(item.id) { mi.image = NSImage(systemSymbolName: s, accessibilityDescription: nil) }
+                    menu.addItem(mi)
                 }
                 return
             }
@@ -986,8 +1019,33 @@ struct LibraryOutline: NSViewRepresentable {
             renamingId = nil
             field.isEditable = false
             let name = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-            if name.isEmpty { reload() } else { commands.model.patch { try $0.rename(id: id, name: name); return [id] } }
+            if name.isEmpty { reload() }
+            else if let (title, clash) = folderClash(id: id, name: name) { refuseRename(id: id, title: title, message: clash); return }
+            else { commands.model.patch { try $0.rename(id: id, name: name); return [id] } }
             outline?.window?.makeFirstResponder(outline)
+        }
+
+        /// A folder renamed to the name of a folder beside it: the refusal's title and text (see `FolderNameClash`).
+        private func folderClash(id: String, name: String) -> (String, String)? {
+            guard let outline, let node = node(withRowId: id), case .folder(let folder) = node.kind, folder.name != name else { return nil }
+            let parent = outline.parent(forItem: node) as? OutlineNode
+            let siblings = (parent?.children ?? roots).compactMap { n -> String? in
+                if case .folder(let f) = n.kind, n !== node { return f.name } else { return nil }
+            }
+            var parentName: String? = nil
+            if let parent, case .folder(let p) = parent.kind { parentName = p.name }
+            return FolderNameClash.message(name: name, siblings: siblings, parentName: parentName).map { ("Could not rename \(folder.name)", $0) }
+        }
+
+        /// The clash is refused in an alert; the folder keeps its name and the editor opens again (Windows: the same).
+        private func refuseRename(id: String, title: String, message: String) {
+            if let node = node(withRowId: id) { refreshRowViews([node]) } else { refreshVisibleRowViews() }
+            let alert = NSAlert()
+            alert.messageText = title
+            alert.informativeText = message
+            alert.addButton(withTitle: "OK")
+            guard let window = outline?.window else { alert.runModal(); return }
+            alert.beginSheetModal(for: window) { [weak self] _ in self?.beginRename(id) }
         }
 
         /// Escape cancels the rename and restores the old name.
@@ -1230,10 +1288,20 @@ final class AccentRowView: NSTableRowView {
         return NSColor(srgbRed: f.r, green: f.g, blue: f.b, alpha: 1)
     }
 
+    /// The selection while the tree does not have focus: an accent tint under normal text, as Windows' selected rows
+    /// (Accent.xaml SelectionFillBrush), not the system grey that hid which row was selected (design rule SELECTION).
+    /// Opaque (the window background blended with the accent), so the row's own rendering and the screen agree: a
+    /// translucent tint measured as the raw accent under white text in dark (contrast-tree, 2.4–4.3:1).
+    static func quietFill(_ accent: NSColor, dark: Bool) -> NSColor {
+        guard let base = NSColor.windowBackgroundColor.usingColorSpace(.sRGB), let tint = accent.usingColorSpace(.sRGB) else { return accent }
+        return base.blended(withFraction: dark ? 0.30 : 0.16, of: tint) ?? accent
+    }
+
     override func drawBackground(in dirtyRect: NSRect) {
         super.drawBackground(in: dirtyRect)
         guard isSelected else { return }
-        (isEmphasized ? Self.readableFill(accent) : NSColor.unemphasizedSelectedContentBackgroundColor).setFill()
+        let dark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+        (isEmphasized ? Self.readableFill(accent) : Self.quietFill(accent, dark: dark)).setFill()
         NSBezierPath(roundedRect: bounds.insetBy(dx: DS.Size.selectionInset, dy: 0), xRadius: DS.Size.selectionRadius, yRadius: DS.Size.selectionRadius).fill()
     }
 }

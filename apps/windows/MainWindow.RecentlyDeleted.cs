@@ -1,4 +1,4 @@
-using Bastion.Shell.Interop;
+﻿using Bastion.Shell.Interop;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
@@ -38,6 +38,8 @@ public sealed partial class MainWindow
         var undo = new KeyboardAccelerator { Key = VirtualKey.Z, Modifiers = VirtualKeyModifiers.Control, ScopeOwner = Tree };
         undo.Invoked += (sender, e) => { e.Handled = true; _ = UndoDeleteAsync(); };
         Tree.KeyboardAccelerators.Add(undo);
+        // No "Ctrl+Z" key-tip over the tree when it takes focus or the pointer rests on it (seen in the UI-3/4 shots).
+        Tree.KeyboardAcceleratorPlacementMode = KeyboardAcceleratorPlacementMode.Hidden;
     }
 
     /// <summary>Delete inline secrets of connections in neither the tree nor Recently Deleted (only while the vault is open).</summary>
@@ -115,60 +117,134 @@ public sealed partial class MainWindow
         var keep = Ui.Text(days == 0 ? "Keep: off" : $"Keep: {days} days", "CaptionSecondaryTextStyle");
         ToolTipService.SetToolTip(keep, "Items are deleted for good after this time. Change it in Settings › General.");
         AutomationProperties.SetName(keep, "Recently Deleted keep time");
-        content.Children.Add(keep);
         IReadOnlyList<DeletedItemDto> items = [];
         try { items = _library.DeletedItems(); }
         catch (BastionException ex) { content.Children.Add(CodedErrorText("APP", ex.Message)); }
-        if (items.Count == 0) content.Children.Add(Ui.Text("Nothing deleted.", "BodySecondaryTextStyle"));
-        foreach (var d in items.OrderByDescending(i => i.DeletedAt)) content.Children.Add(DeletedRow(d));
-        var empty = new Button { Content = "Empty…", Style = Ui.Style("SubtleButtonStyle"), IsEnabled = items.Count > 0 };
+        if (items.Count == 0)
+            content.Children.Add(SheetEmptyState("GlyphDelete", "Nothing deleted", days == 0 ? "Keep time is off." : $"Deleted items stay here {days} days."));
+        // As the Mac (PARITY-B11, audit row 70): a table (Name / From / Deleted); select rows, then Restore or Delete… in
+        // the footer. Double-click or Enter restores, Delete asks to delete for good, right-click offers both.
+        var list = DeletedTable(items, content);
+        var empty = new Button { Content = "Empty…", IsEnabled = items.Count > 0 };
         ToolTipService.SetToolTip(empty, "Delete everything here for good");
         AutomationProperties.SetName(empty, "Empty Recently Deleted");
         empty.Click += (_, _) => _ = EmptyDeletedAsync();
-        ShowPage(null, "Recently Deleted", content, empty);
+        var delete = new Button { Content = "Delete…", IsEnabled = false };
+        ToolTipService.SetToolTip(delete, "Delete the selected items for good");
+        AutomationProperties.SetName(delete, "Delete the selected items permanently");
+        delete.Click += (_, _) => _ = DeletePermanentlyAsync(SelectedDeleted(list));
+        var restore = new Button { Content = "Restore", Style = Ui.Style("AccentButtonStyle"), IsEnabled = false };
+        ToolTipService.SetToolTip(restore, "Put back in its folder, or at the top if the folder is gone");
+        AutomationProperties.SetName(restore, "Restore the selected items");
+        restore.Click += (_, _) => _ = RestoreDeletedAsync(SelectedDeleted(list));
+        if (list is not null)
+            list.SelectionChanged += (_, _) => restore.IsEnabled = delete.IsEnabled = list.SelectedItems.Count > 0;
+        ShowSheet("Recently Deleted", content, meta: keep, leading: [empty, delete], wide: true);
+        PageFooterRight.Children.Add(restore); // after Done, as the Mac's default button
     }
 
-    private Grid DeletedRow(DeletedItemDto d)
+    /// <summary>Fixed column widths shared by the header and the rows, so they line up.</summary>
+    private static Grid DeletedColumns()
     {
-        var row = new Grid { ColumnSpacing = Ui.Double("Space8"), MinHeight = Ui.Double("ControlHeight") };
-        foreach (var w in new[] { new GridLength(1, GridUnitType.Star), GridLength.Auto, GridLength.Auto })
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = w });
+        var g = new Grid { ColumnSpacing = Ui.Double("Space8") };
+        foreach (var w in new[] { new GridLength(2, GridUnitType.Star), new GridLength(1, GridUnitType.Star), new GridLength(170) })
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = w });
+        return g;
+    }
+
+    private ListView? DeletedTable(IReadOnlyList<DeletedItemDto> items, StackPanel content)
+    {
+        if (items.Count == 0) return null;
+        var header = DeletedColumns();
+        header.Padding = new Thickness(Ui.Double("Space12"), 0, Ui.Double("Space12"), 0);
+        foreach (var (col, text) in new[] { (0, "Name"), (1, "From"), (2, "Deleted") })
+        {
+            var h = Ui.Text(text, "CaptionSecondaryTextStyle");
+            Grid.SetColumn(h, col);
+            header.Children.Add(h);
+        }
+        content.Children.Add(header);
+        var list = new ListView { SelectionMode = ListViewSelectionMode.Extended, MaxHeight = Ui.Double("SheetMinHeight") };
+        AutomationProperties.SetName(list, "Deleted items");
+        foreach (var d in items.OrderByDescending(i => i.DeletedAt)) list.Items.Add(DeletedRow(d));
+        list.DoubleTapped += (_, _) => { if (list.SelectedItems.Count > 0) _ = RestoreDeletedAsync(SelectedDeleted(list)); };
+        list.KeyDown += (sender, e) =>
+        {
+            if (list.SelectedItems.Count == 0) return;
+            if (e.Key == VirtualKey.Enter) { _ = RestoreDeletedAsync(SelectedDeleted(list)); e.Handled = true; }
+            else if (e.Key == VirtualKey.Delete) { _ = DeletePermanentlyAsync(SelectedDeleted(list)); e.Handled = true; }
+        };
+        list.ContextRequested += (sender, e) =>
+        {
+            if (list.SelectedItems.Count == 0) return;
+            var restore = new MenuFlyoutItem { Text = "Restore" };
+            restore.Click += (_, _) => _ = RestoreDeletedAsync(SelectedDeleted(list));
+            var remove = new MenuFlyoutItem { Text = "Delete Permanently…" };
+            remove.Click += (_, _) => _ = DeletePermanentlyAsync(SelectedDeleted(list));
+            var menu = new MenuFlyout { Items = { restore, new MenuFlyoutSeparator(), remove } };
+            if (e.TryGetPosition(list, out var at)) menu.ShowAt(list, at); else menu.ShowAt(list);
+            e.Handled = true;
+        };
+        content.Children.Add(list);
+        return list;
+    }
+
+    private static List<DeletedItemDto> SelectedDeleted(ListView? list) =>
+        list is null ? [] : list.SelectedItems.OfType<ListViewItem>().Select(i => i.Tag).OfType<DeletedItemDto>().ToList();
+
+    private static ListViewItem DeletedRow(DeletedItemDto d)
+    {
+        var row = DeletedColumns();
+        row.MinHeight = Ui.Double("ControlHeight");
         var when = DateTimeOffset.FromUnixTimeSeconds(d.DeletedAt).ToLocalTime().ToString("g");
-        var detail = Ui.Text($"{d.ParentName ?? "Library"} · {when}", "CaptionSecondaryTextStyle");
-        detail.TextTrimming = TextTrimming.CharacterEllipsis;
-        AutomationProperties.SetName(detail, $"{d.Name} from {d.ParentName ?? "the top of the library"}, deleted {when}");
         var name = Ui.Text(d.Name, "BodyTextStyle");
         name.TextTrimming = TextTrimming.CharacterEllipsis;
+        name.VerticalAlignment = VerticalAlignment.Center;
         if (d.Kind == "folder") ToolTipService.SetToolTip(name, Plural(d.ConnectionCount, "connection"));
-        row.Children.Add(new StackPanel { VerticalAlignment = VerticalAlignment.Center, Children = { name, detail } });
-        var restore = new Button { Content = "Restore", Style = Ui.Style("AccentButtonStyle") };
-        ToolTipService.SetToolTip(restore, "Put back in its folder, or at the top if the folder is gone");
-        AddRowButton(row, 1, restore, "Restore " + d.Name, () => _ = RestoreDeletedAsync(d.Id));
-        var remove = new Button { Style = Ui.Style("SubtleButtonStyle"), Content = Ui.Icon("GlyphDelete", "IconSize") };
-        ToolTipService.SetToolTip(remove, "Delete permanently");
-        AddRowButton(row, 2, remove, "Delete permanently " + d.Name, () => _ = DeletePermanentlyAsync(d));
-        return row;
+        var from = Ui.Text(d.ParentName ?? "Library", "BodySecondaryTextStyle");
+        from.TextTrimming = TextTrimming.CharacterEllipsis;
+        from.VerticalAlignment = VerticalAlignment.Center;
+        var deleted = Ui.Text(when, "BodySecondaryTextStyle");
+        deleted.TextTrimming = TextTrimming.CharacterEllipsis;
+        deleted.VerticalAlignment = VerticalAlignment.Center;
+        Grid.SetColumn(from, 1);
+        Grid.SetColumn(deleted, 2);
+        row.Children.Add(name);
+        row.Children.Add(from);
+        row.Children.Add(deleted);
+        var item = new ListViewItem { Content = row, Tag = d, HorizontalContentAlignment = HorizontalAlignment.Stretch };
+        AutomationProperties.SetName(item, $"{d.Name}, from {d.ParentName ?? "the top of the library"}, deleted {when}");
+        return item;
     }
 
-    internal async Task RestoreDeletedAsync(string id)
+    internal Task RestoreDeletedAsync(string id) => RestoreDeletedAsync(_library.DeletedItems().Where(d => d.Id == id).ToList());
+
+    private async Task RestoreDeletedAsync(IReadOnlyList<DeletedItemDto> items)
     {
-        RestoreDto? result = null;
+        if (items.Count == 0) return;
+        var movedToTop = false;
         await Mutate(() =>
         {
-            result = _library.Restore(id);
-            return id;
+            foreach (var d in items) movedToTop |= _library.Restore(d.Id).AtRootBecauseParentMissing;
+            return items.Count == 1 ? items[0].Id : null;
         }, "Could not restore");
-        if (result?.AtRootBecauseParentMissing == true) Announce("Its folder is gone: restored to the top of the library.");
+        if (movedToTop) Announce("Its folder is gone: restored to the top of the library.");
         if (_pageKind == "deleted") ShowRecentlyDeletedPage();
     }
 
-    private async Task DeletePermanentlyAsync(DeletedItemDto d)
+    private async Task DeletePermanentlyAsync(IReadOnlyList<DeletedItemDto> items)
     {
-        var body = Ui.Text($"“{d.Name}” cannot be restored afterwards.", "BodyTextStyle");
-        body.TextWrapping = TextWrapping.Wrap;
-        if (!await ShowModal("Delete permanently?", body, primary: "Delete", cancel: "Cancel", focusCancel: true)) return;
-        IReadOnlyList<string> gone = [];
-        await Mutate(() => { gone = _library.DeletePermanently(d.Id); return null; }, "Could not delete " + d.Name);
+        if (items.Count == 0) return;
+        // As the Mac: the question names one item or the count, the names are listed, and Delete is red.
+        var title = items.Count == 1 ? $"Delete “{items[0].Name}” permanently?" : $"Delete {items.Count} items permanently?";
+        // Design audit U18: the names scroll inside the dialog, so a long selection keeps Delete and Cancel on screen.
+        var names = Ui.Text(string.Join("\n", items.Select(d => d.Name)), "BodyTextStyle");
+        names.TextWrapping = TextWrapping.Wrap;
+        var body = new ScrollViewer { Content = names, MaxHeight = Ui.Double("DialogWidth") / 2, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        AutomationProperties.SetName(body, "Items to delete");
+        if (!await ShowModal(title, body, primary: "Delete", cancel: "Cancel", focusCancel: true, destructive: true)) return;
+        var gone = new List<string>();
+        await Mutate(() => { foreach (var d in items) gone.AddRange(_library.DeletePermanently(d.Id)); return null; }, "Could not delete permanently");
         ForgetHistory(gone);
         PruneInlineSecrets();
         ShowRecentlyDeletedPage();
@@ -179,7 +255,7 @@ public sealed partial class MainWindow
         var count = _library.DeletedItems().Count;
         var body = Ui.Text($"{Plural(count, "item")} cannot be restored afterwards.", "BodyTextStyle");
         body.TextWrapping = TextWrapping.Wrap;
-        if (!await ShowModal("Empty Recently Deleted?", body, primary: "Empty", cancel: "Cancel", focusCancel: true)) return;
+        if (!await ShowModal("Empty Recently Deleted?", body, primary: "Empty", cancel: "Cancel", focusCancel: true, destructive: true)) return;
         IReadOnlyList<string> gone = [];
         await Mutate(() => { gone = _library.EmptyDeleted(); return null; }, "Could not empty Recently Deleted");
         ForgetHistory(gone);

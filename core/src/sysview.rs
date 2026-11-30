@@ -102,6 +102,9 @@ pub struct ServiceRow {
     pub state: String,
     /// Linux `sub` (running, exited, dead…); Windows empty.
     pub sub: String,
+    /// Linux `load` (loaded, not-found, masked…); Windows empty.
+    #[serde(default)]
+    pub load: String,
     /// Windows `StartType` (Automatic, Manual, Disabled); Linux empty.
     pub start_type: String,
 }
@@ -128,6 +131,9 @@ pub struct EventRow {
     pub level: String,
     /// Linux unit or syslog identifier; Windows provider.
     pub source: String,
+    /// Windows event ID (`Id`); empty on Linux (the journal has none).
+    #[serde(default)]
+    pub event_id: String,
     pub message: String,
 }
 
@@ -215,7 +221,7 @@ pub fn command(os: Os, request: &Request) -> Result<String> {
             let max = (*max).clamp(1, MAX_EVENTS_PER_FETCH);
             // No events matching is an error from Get-WinEvent: answer an empty list instead.
             Ok(powershell(&format!(
-                "$e=@(Get-WinEvent -LogName '{log}' -FilterXPath '{xpath}' -MaxEvents {max} -ErrorAction SilentlyContinue | Sort-Object RecordId | Select-Object @{{n='Cursor';e={{[string]$_.RecordId}}}},@{{n='Time';e={{$_.TimeCreated.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ss.fffZ')}}}},@{{n='Level';e={{[string]$_.LevelDisplayName}}}},@{{n='Source';e={{[string]$_.ProviderName}}}},@{{n='Message';e={{[string]$_.Message}}}});ConvertTo-Json -Compress -InputObject $e"
+                "$e=@(Get-WinEvent -LogName '{log}' -FilterXPath '{xpath}' -MaxEvents {max} -ErrorAction SilentlyContinue | Sort-Object RecordId | Select-Object @{{n='Cursor';e={{[string]$_.RecordId}}}},@{{n='Time';e={{$_.TimeCreated.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ss.fffZ')}}}},@{{n='Level';e={{[string]$_.LevelDisplayName}}}},@{{n='Source';e={{[string]$_.ProviderName}}}},@{{n='Id';e={{[string]$_.Id}}}},@{{n='Message';e={{[string]$_.Message}}}});ConvertTo-Json -Compress -InputObject $e"
             )))
         }
     }
@@ -257,19 +263,19 @@ pub fn parse_services(os: Os, plain: bool, stdout: &str) -> Result<Vec<ServiceRo
     let rows: Vec<ServiceRow> = match (os, plain) {
         (Os::Windows, _) => ps_json(stdout)?
             .iter()
-            .map(|v| ServiceRow { name: s(v, "Name"), description: s(v, "DisplayName"), state: s(v, "Status"), sub: String::new(), start_type: s(v, "StartType") })
+            .map(|v| ServiceRow { name: s(v, "Name"), description: s(v, "DisplayName"), state: s(v, "Status"), sub: String::new(), load: String::new(), start_type: s(v, "StartType") })
             .collect(),
         (Os::Linux, false) => {
             let v: Vec<Value> = serde_json::from_str(stdout.trim()).map_err(|e| invalid(format!("unexpected systemctl output: {e}")))?;
-            v.iter().map(|u| ServiceRow { name: s(u, "unit"), description: s(u, "description"), state: s(u, "active"), sub: s(u, "sub"), start_type: String::new() }).collect()
+            v.iter().map(|u| ServiceRow { name: s(u, "unit"), description: s(u, "description"), state: s(u, "active"), sub: s(u, "sub"), load: s(u, "load"), start_type: String::new() }).collect()
         }
         (Os::Linux, true) => stdout
             .lines()
             .filter_map(|l| {
                 // UNIT LOAD ACTIVE SUB DESCRIPTION… (a leading ● marks failed units on some versions)
                 let mut it = l.trim_start_matches(['●', '*', ' ']).split_whitespace();
-                let (name, _load, state, sub) = (it.next()?, it.next()?, it.next()?, it.next()?);
-                Some(ServiceRow { name: name.into(), description: it.collect::<Vec<_>>().join(" "), state: state.into(), sub: sub.into(), start_type: String::new() })
+                let (name, load, state, sub) = (it.next()?, it.next()?, it.next()?, it.next()?);
+                Some(ServiceRow { name: name.into(), description: it.collect::<Vec<_>>().join(" "), state: state.into(), sub: sub.into(), load: load.into(), start_type: String::new() })
             })
             .collect(),
     };
@@ -361,7 +367,7 @@ pub fn parse_events(os: Os, stdout: &str) -> Result<Vec<EventRow>> {
     let rows: Vec<EventRow> = match os {
         Os::Windows => ps_json(stdout)?
             .iter()
-            .map(|v| EventRow { cursor: s(v, "Cursor"), time: s(v, "Time"), level: s(v, "Level"), source: s(v, "Source"), message: clip(s(v, "Message").trim()) })
+            .map(|v| EventRow { cursor: s(v, "Cursor"), time: s(v, "Time"), level: s(v, "Level"), source: s(v, "Source"), event_id: s(v, "Id"), message: clip(s(v, "Message").trim()) })
             .collect(),
         // One JSON object per line; a line that is not one (a journalctl warning) is skipped.
         Os::Linux => stdout
@@ -372,7 +378,7 @@ pub fn parse_events(os: Os, stdout: &str) -> Result<Vec<EventRow>> {
                 let level = s(&v, "PRIORITY").parse::<usize>().ok().and_then(|p| PRIORITIES.get(p)).map(|p| p.to_string()).unwrap_or_default();
                 let unit = s(&v, "_SYSTEMD_UNIT");
                 let source = if unit.is_empty() { s(&v, "SYSLOG_IDENTIFIER") } else { unit };
-                EventRow { cursor: s(&v, "__CURSOR"), time: iso_utc(micros), level, source, message: clip(&journal_text(v.get("MESSAGE"))) }
+                EventRow { cursor: s(&v, "__CURSOR"), time: iso_utc(micros), level, source, event_id: String::new(), message: clip(&journal_text(v.get("MESSAGE"))) }
             })
             .collect(),
     };
@@ -470,9 +476,11 @@ mod tests {
         let j = r#"[{"unit":"ssh.service","load":"loaded","active":"active","sub":"running","description":"OpenBSD Secure Shell server"}]"#;
         let r = parse_services(Os::Linux, false, j).unwrap();
         assert_eq!((r[0].name.as_str(), r[0].state.as_str(), r[0].sub.as_str()), ("ssh.service", "active", "running"));
+        assert_eq!(r[0].load, "loaded");
         let p = "ssh.service loaded active running OpenBSD Secure Shell server\n● x.service loaded failed failed X\n";
         let r = parse_services(Os::Linux, true, p).unwrap();
         assert_eq!((r[0].description.as_str(), r[1].name.as_str(), r[1].state.as_str()), ("OpenBSD Secure Shell server", "x.service", "failed"));
+        assert_eq!(r[0].load, "loaded");
         assert!(wants_plain_services("systemctl: unrecognized option '--output=json'"));
         assert!(parse_services(Os::Linux, false, "not json").is_err());
     }
@@ -498,8 +506,10 @@ mod tests {
         assert_eq!(e.len(), 2);
         assert_eq!((e[0].level.as_str(), e[0].source.as_str(), e[0].time.as_str()), ("err", "ssh.service", "2025-11-03T16:16:11.123Z"));
         assert_eq!((e[1].source.as_str(), e[1].message.as_str(), e[1].time.as_str()), ("kernel", "hi\u{fffd}", "1970-01-01T00:00:00.000Z"));
-        let w = parse_events(Os::Windows, r#"[{"Cursor":"10","Time":"2026-11-03T16:16:11.000Z","Level":"Error","Source":"Disk","Message":"x"}]"#).unwrap();
+        let w = parse_events(Os::Windows, r#"[{"Cursor":"10","Time":"2026-11-03T16:16:11.000Z","Level":"Error","Source":"Disk","Id":"7","Message":"x"}]"#).unwrap();
         assert_eq!((w[0].cursor.as_str(), w[0].level.as_str()), ("10", "Error"));
+        assert_eq!(w[0].event_id, "7");
+        assert_eq!(e[0].event_id, "");
         assert!(parse_events(Os::Windows, "").unwrap().is_empty());
         let long = format!(r#"{{"__CURSOR":"c","MESSAGE":"{}"}}"#, "a".repeat(MAX_MESSAGE + 10));
         assert_eq!(parse_events(Os::Linux, &long).unwrap()[0].message.chars().count(), MAX_MESSAGE + 1);

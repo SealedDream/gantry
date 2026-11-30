@@ -5,7 +5,11 @@ import BastionCore
 /// UI driver steps for saved logins (A1-NM-01). Each acts through `LoginResolver`, the calls the
 /// connect paths and the Logins list make. No step logs or returns a secret.
 /// `login-list <connection> [rdp] [= <rows>]` the core's list, `label` or `label [offered]`, joined by ` | `
-/// `login-add|login-default|login-remove <credential> -> <connection>` the Logins list buttons
+/// `login-add|login-default|login-remove <credential> -> <connection or folder>` the Logins list buttons (on a folder:
+///   add makes the main login, then backups)
+/// `login-keyfiles <connection> [= vault=yes|no files=<n>]` whether a vault login applies (read without the vault)
+///   and how many of its imported key files exist: the inputs of the imported key-file connect
+/// `login-order <folder or connection> [= <name>, <name>]` its own logins in order · `login-reorder <node> = <name>, <name>` sets it
 /// `login-save <name>|<username>|<ENV_VAR>` a password credential whose password is in the file $ENV_VAR
 /// `login-sheet [= <state>]` the open connect sheet's login state · `login-pick <label or name|typed>` · `login-keep on|off`
 /// `login-connect` the SSH sheet's Connect button
@@ -27,19 +31,19 @@ extension Driver {
         let expected = arg.hasPrefix("= ") ? String(arg.dropFirst(2)) : nil
         switch cmd {
         case "login-sheet":
-            for _ in 0..<40 where window?.attachedSheet == nil { await settle(0.1) }
-            guard window?.attachedSheet != nil else { return write("FAIL login-sheet: no sheet") }
+            for _ in 0..<40 where !formShown { await settle(0.1) }
+            guard formShown else { return write("FAIL login-sheet: no sheet") }
             await settle(0.6)
             let got = LoginResolver.sheetState
             return write("\(expected == nil || expected == got ? "" : "FAIL ")LOGIN-SHEET \(got)")
         case "login-typed":
             // Whether each secure field holds something: a typed secret, or its length, is never logged.
-            let fields = topSheet?.contentView?.allSubviews(of: NSTextField.self).filter { $0.isEditable } ?? []
+            let fields = (connectForm?.views(NSTextField.self) ?? topSheet?.contentView?.allSubviews(of: NSTextField.self) ?? []).filter { $0.isEditable }
             let secure = fields.filter { $0 is NSSecureTextField }.map { $0.stringValue.isEmpty ? "empty" : "filled" }.joined(separator: ",")
             let plain = fields.filter { !($0 is NSSecureTextField) }.map(\.stringValue).joined(separator: ",")
             return write("\(expected == nil || expected == "plain=\(plain) secure=\(secure)" ? "" : "FAIL ")LOGIN-TYPED plain=\(plain) secure=\(secure)")
         case "login-pick", "login-keep", "login-page", "login-connect", "custom-set":
-            guard window?.attachedSheet != nil else { return write("FAIL \(cmd): no sheet") }
+            guard formShown else { return write("FAIL \(cmd): no sheet") }
             NotificationCenter.default.post(name: DriverEvents.pressButton, object: "\(cmd):\(arg)")
             await settle(0.5)
             return write("\(cmd.uppercased()) \(arg)" + (cmd == "login-page" || cmd == "custom-set" ? "" : " -> \(LoginResolver.sheetState)"))
@@ -50,6 +54,12 @@ extension Driver {
             commands.openTool(tool, on: conn)
             await settle(0.6)
             return write("LOGIN-TOOL \(arg)")
+        case "login-keyfiles":
+            guard let node = loginNode(named: want[0]), let library = commands.model.library else { return write("FAIL login-keyfiles \(arg)") }
+            let vault = (try? library.hasVaultLogin(connectionId: node)).map { $0 ? "yes" : "no" } ?? "error"
+            let files = UIDriver.services?.sessions.identityFiles(library: library, connectionId: node).count ?? -1
+            let got = "vault=\(vault) files=\(files)"
+            return write("\(want.count < 2 || want[1] == got ? "" : "FAIL ")LOGIN-KEYFILES \(want[0]) = \(got)")
         case "login-remembered":
             guard let node = loginNode(named: want[0]) else { return write("FAIL login-remembered \(arg)") }
             let got = switch c.lastLogin(for: node)?.login {
@@ -88,6 +98,20 @@ extension Driver {
             }
             if let e = commands.model.error { commands.model.error = nil; return write("FAIL \(cmd) \(arg): \(e)") }
             write("\(cmd.uppercased()) \(arg)")
+        case "login-order", "login-reorder":
+            guard let node = loginNode(named: want[0]) else { return write("FAIL \(cmd) \(arg): no node") }
+            let name = { (id: String) in c.items.first { $0.id == id }?.name ?? "missing" }
+            if cmd == "login-reorder" {
+                let names = want.count < 2 ? [] : want[1].components(separatedBy: ", ")
+                let ids = names.compactMap { CredentialTreeActions.named(c, $0)?.id }
+                guard ids.count == names.count, !ids.isEmpty else { return write("FAIL login-reorder \(arg): unknown credential") }
+                LoginResolver.change(node, model: commands.model, credentials: c) { v, lib in try v.reorderLogins(library: lib, nodeId: node, order: ids) }
+                if let e = commands.model.error { commands.model.error = nil; return write("FAIL login-reorder \(arg): \(e)") }
+                return write("LOGIN-REORDER \(arg)")
+            }
+            let got = ((try? vault.nodeLogins(library: library, nodeId: node)) ?? []).map(name).joined(separator: ", ")
+            let shown = got.isEmpty ? "none" : got
+            write("\(want.count < 2 || want[1] == shown ? "" : "FAIL ")LOGIN-ORDER \(want[0]) = \(shown)")
         case "login-save":
             let p = arg.split(separator: "|", omittingEmptySubsequences: false).map(String.init)
             guard p.count == 3, let file = ProcessInfo.processInfo.environment[p[2]],

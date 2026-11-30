@@ -133,6 +133,45 @@ pub unsafe extern "C" fn bastion_personal_rename(p: *const BastionPersonal, name
     })
 }
 
+/// 152 (first-launch document): set or change Personal's master password. The device copy of the key
+/// is removed, so Personal then opens only with the password. Returns 0 or -1.
+///
+/// # Safety
+/// `p` live; `password` valid NUL-terminated; `err` NULL or writable.
+#[no_mangle]
+pub unsafe extern "C" fn bastion_personal_set_master_password(p: *const BastionPersonal, password: *const c_char, err: *mut *mut c_char) -> i32 {
+    guarded(err, -1, || {
+        let password = Zeroizing::new(required(password, "password")?);
+        personal(p)?.set_master_password(password.to_string()).map_err(|e| e.to_string())?;
+        set_ok()
+    })
+}
+
+/// 152: remove the master password; the device key alone opens Personal again. Returns 0 or -1.
+///
+/// # Safety
+/// `p` live; `err` NULL or writable.
+#[no_mangle]
+pub unsafe extern "C" fn bastion_personal_remove_master_password(p: *const BastionPersonal, err: *mut *mut c_char) -> i32 {
+    guarded(err, -1, || {
+        personal(p)?.remove_master_password().map_err(|e| e.to_string())?;
+        set_ok()
+    })
+}
+
+/// 152: unlock a Personal that has a master password (`locked` in the info). Returns 0 or -1.
+///
+/// # Safety
+/// `p` live; `password` valid NUL-terminated; `err` NULL or writable.
+#[no_mangle]
+pub unsafe extern "C" fn bastion_personal_unlock(p: *const BastionPersonal, password: *const c_char, err: *mut *mut c_char) -> i32 {
+    guarded(err, -1, || {
+        let password = Zeroizing::new(required(password, "password")?);
+        personal(p)?.unlock(password.to_string()).map_err(|e| e.to_string())?;
+        set_ok()
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use std::ffi::CString;
@@ -160,6 +199,10 @@ mod tests {
             crate::bastion_string_free(info);
             let name = CString::new("Mine").unwrap();
             assert_eq!(bastion_personal_rename(p, name.as_ptr(), &mut err), 0);
+            let pw = CString::new("correct horse battery").unwrap();
+            assert_eq!(bastion_personal_set_master_password(p, pw.as_ptr(), &mut err), 0);
+            assert_eq!(bastion_personal_unlock(p, pw.as_ptr(), &mut err), 0);
+            assert_eq!(bastion_personal_remove_master_password(p, &mut err), 0);
             crate::credentials::bastion_credentials_free(vault);
             crate::bastion_library_free(lib);
             bastion_personal_free(p);

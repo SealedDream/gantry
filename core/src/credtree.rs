@@ -415,13 +415,22 @@ pub fn assign_credential(doc: &mut Document, vault: &Vault, node: Uuid, credenti
         }
     }
     fn walk(f: &mut Folder, node: Uuid, credential: Option<Uuid>) -> bool {
+        // The user points the node at this credential (a drop, Assign…): it is their choice, so a
+        // node whose references arrived with a received library uses it without asking
+        // (`logins::chosen`). Without this a folder's key was inherited but every child asked.
+        fn set(s: &mut crate::model::Settings, credential: Option<Uuid>) {
+            s.credential_id = credential;
+            if let Some(c) = credential {
+                crate::logins::confirm(s, c);
+            }
+        }
         if f.id == node {
-            f.defaults.credential_id = credential;
+            set(&mut f.defaults, credential);
             return true;
         }
         f.children.iter_mut().any(|child| match child {
             Node::Connection(c) if c.id == node => {
-                c.settings.credential_id = credential;
+                set(&mut c.settings, credential);
                 true
             }
             Node::Folder(sub) => walk(sub, node, credential),

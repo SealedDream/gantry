@@ -10,6 +10,9 @@ namespace Bastion.Shell;
 // connection inside, before the connection's own. Save errors (the core's rules) are shown in the dialog.
 public sealed partial class MainWindow
 {
+    /// <summary>The hit-target floor (layout-fit: 24 px) for a hook check box drawn without its label padding.</summary>
+    private const double HookBoxMinWidth = 24;
+
     private static readonly (string When, string Target, string Label)[] TaskHookColumns =
     [
         ("before_connect", "task", "Before connect"),
@@ -45,8 +48,16 @@ public sealed partial class MainWindow
             {
                 var hook = new TaskHookDto(t.Id, c.When, c.Target);
                 var box = HookBox(hooks, hook, $"{t.Name} {c.Label}", TaskHookHelp(c.When, c.Target));
-                if (c.Target == "multi_host") box.IsEnabled = isFolder;
                 boxes.Add((box, hook));
+                if (c.Target == "multi_host" && !isFolder)
+                {
+                    // U58: a disabled control shows no tooltip, so the reason sits on a transparent cell around it.
+                    box.IsEnabled = false;
+                    var cell = new Border { Background = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Transparent), Child = box };
+                    ToolTipService.SetToolTip(cell, "Folders only: runs on every host in the folder");
+                    cells.Add(cell);
+                    continue;
+                }
                 cells.Add(box);
             }
             AddHookRow(grid, t.Name, cells);
@@ -92,7 +103,9 @@ public sealed partial class MainWindow
     {
         var on = hooks.Any(h => h.When == hook.When && h.TargetOrTask == hook.Target
             && (hook.Target == "snippet" ? h.SnippetId == hook.SnippetId : h.TaskId == hook.TaskId));
-        var box = new CheckBox { IsChecked = on, MinWidth = 0, HorizontalAlignment = HorizontalAlignment.Center };
+        // Design audit U58: no content padding, so the box itself is centred under its column heading; the control stays
+        // as wide as the hit-target floor (24 px), the box drawn 2 px off centre.
+        var box = new CheckBox { IsChecked = on, MinWidth = HookBoxMinWidth, Padding = new Thickness(0), HorizontalAlignment = HorizontalAlignment.Center };
         AutomationProperties.SetName(box, name);
         if (help.Length > 0) ToolTipService.SetToolTip(box, help);
         return box;
@@ -112,6 +125,7 @@ public sealed partial class MainWindow
         {
             var cell = cells[i] as FrameworkElement ?? Ui.Text((string)cells[i], "CaptionTextStyle");
             cell.VerticalAlignment = VerticalAlignment.Center;
+            cell.HorizontalAlignment = HorizontalAlignment.Center; // U58: headings and boxes share one centre line
             Grid.SetRow(cell, row);
             Grid.SetColumn(cell, i + 1);
             grid.Children.Add(cell);

@@ -117,6 +117,7 @@ struct ActivityView: View {
             TableColumn("Result") { r in resultCell(r) }
                 .width(min: 100, ideal: 110)
         }
+        .dsTable()
         .contextMenu(forSelectionType: String.self) { ids in
             if let r = record(ids), let target = TranscriptTarget(r) {
                 Button("Open Transcript") { transcript = target }

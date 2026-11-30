@@ -101,7 +101,8 @@ public sealed partial class MainWindow
             if (_modal is null) await ShowModal("Cannot open " + c.Name, CodedErrorText("PLUG", ex.Message), primary: "OK", cancel: null);
             return true;
         }
-        var view = new PluginTabView(type.PluginId) { EntryId = c.Id, Route = route, TrustCertificate = v => _ = TrustFromBannerAsync(c.Id, v) };
+        var view = new PluginTabView(type.PluginId) { EntryId = c.Id, Route = route, TrustCertificate = v => _ = TrustFromBannerAsync(c.Id, v),
+            UnlockLogins = v => _ = UnlockFromBannerAsync(c.Id, v) };
         WatchPluginOpens(view, c.Id);
         var glyph = IsPostgresType(type.Id) ? "GlyphDatabase" : "GlyphList";
         var tab = AddTab(c.Name, null, plugin: view, glyph: glyph, hostId: c.Id);
@@ -123,6 +124,19 @@ public sealed partial class MainWindow
     {
         if (TreeItem.Find(_roots, id)?.Connection is not { } c) return;
         if (!await ConfirmAndPinAsync(c)) return;
+        if (_tabs.FirstOrDefault(t => ReferenceEquals(t.Plugin, view)) is { } tab) CloseTab(tab);
+        await TryOpenPluginEntryAsync(c);
+    }
+
+    /// <summary>U77: the dashboard banner's Unlock…: opens the vault as the Credentials Unlock… does, then the tab opens again
+    /// so the view gets the entry's saved login.</summary>
+    private async Task UnlockFromBannerAsync(string id, PluginTabView view)
+    {
+        if (TreeItem.Find(_roots, id)?.Connection is not { } c) return;
+        if (await ConfirmVaultOpenAsync()) UnlockLocalVault();
+        if (_vaultError is { } why) { await ShowModal("Could not unlock the vault", CodedErrorText("VAULT", why), primary: "OK", cancel: null); return; }
+        if (CredentialsIfOpen is null) return;
+        ApplyFilter(keepSelection: true);
         if (_tabs.FirstOrDefault(t => ReferenceEquals(t.Plugin, view)) is { } tab) CloseTab(tab);
         await TryOpenPluginEntryAsync(c);
     }

@@ -17,12 +17,14 @@ public sealed partial class AppIcon : PathIcon
         ["Folder"] = "F0 M2,2 H5.6 L7.6,4 H14 A1,1 0 0 1 15,5 V13 A1,1 0 0 1 14,14 H2 A1,1 0 0 1 1,13 V3 A1,1 0 0 1 2,2 Z M2,3 V13 H14 V5 H7.19 L5.19,3 Z",
         // The folder outline stops short of the bottom-right corner, where the plus sits.
         ["FolderAdd"] = "F1 M2,2 H5.6 L7.6,4 H12 A1,1 0 0 1 13,5 V8 H12 V5 H7.19 L5.19,3 H2 V12 H8 V13 H2 A1,1 0 0 1 1,12 V3 A1,1 0 0 1 2,2 Z M12,9 H13 V12 H16 V13 H13 V16 H12 V13 H9 V12 H12 Z",
+        // U72: "Add all WSL distributions to the library": two books (the library) with the same plus as FolderAdd.
+        ["LibraryAdd"] = "F0 M1,2 H4 V13 H1 Z M2,3 V12 H3 V3 Z M5,2 H8 V13 H5 Z M6,3 V12 H7 V3 Z M12,9 H13 V12 H16 V13 H13 V16 H12 V13 H9 V12 H12 Z",
     };
 
     public static readonly DependencyProperty KindProperty = DependencyProperty.Register(
         nameof(Kind), typeof(string), typeof(AppIcon), new PropertyMetadata(null, (d, _) => ((AppIcon)d).Update()));
 
-    /// <summary>"Folder" or "FolderAdd".</summary>
+    /// <summary>"Folder", "FolderAdd" or "LibraryAdd".</summary>
     public string? Kind
     {
         get => (string?)GetValue(KindProperty);

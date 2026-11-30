@@ -19,6 +19,7 @@ pub struct SysServiceView {
     pub description: String,
     pub state: String,
     pub sub: String,
+    pub load: String,
     pub start_type: String,
 }
 
@@ -38,6 +39,8 @@ pub struct SysEventView {
     pub time: String,
     pub level: String,
     pub source: String,
+    /// Windows event ID; empty on Linux.
+    pub event_id: String,
     pub message: String,
 }
 
@@ -187,7 +190,7 @@ impl SystemView {
             out = run(&self.session, self.os, &Request::Services { plain })?;
         }
         let rows = sysview::parse_services(self.os, plain, &checked(out)?)?;
-        Ok(rows.into_iter().map(|r| SysServiceView { name: r.name, description: r.description, state: r.state, sub: r.sub, start_type: r.start_type }).collect())
+        Ok(rows.into_iter().map(|r| SysServiceView { name: r.name, description: r.description, state: r.state, sub: r.sub, load: r.load, start_type: r.start_type }).collect())
     }
 
     /// Every process, busiest first on Linux with procps.
@@ -222,7 +225,7 @@ impl SystemView {
                 t.1 = Some(last.cursor.clone());
             }
         }
-        Ok(rows.into_iter().map(|r| SysEventView { cursor: r.cursor, time: r.time, level: r.level, source: r.source, message: r.message }).collect())
+        Ok(rows.into_iter().map(|r| SysEventView { cursor: r.cursor, time: r.time, level: r.level, source: r.source, event_id: r.event_id, message: r.message }).collect())
     }
 
     pub fn close(&self) {

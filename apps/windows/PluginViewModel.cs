@@ -24,8 +24,14 @@ public sealed class PluginViewModel
             "delete-rows" => "Confirm Delete Rows",
             "end-session" => "Confirm End Session",
             "run-statements" => "Confirm Run Statements",
-            _ => "Confirm",
+            _ => ConfirmWording.Question(Text) ?? "Confirm",
         };
+
+        /// <summary>The text under the title: for a plain confirmation that opens with a question, what follows it.</summary>
+        public string Detail => Kind == "other" && ConfirmWording.Question(Text) is { } q ? Text[q.Length..].Trim() : Text;
+
+        /// <summary>The confirm button: the question's verb ("Suspend", "Shut Down") when there is one (design audit U90).</summary>
+        public string Action => Kind == "other" ? ConfirmWording.Verb(Text) ?? "Confirm" : "Confirm";
     }
     /// <summary>PLUG-OPEN-WIN: a plugin asks to open SSH, RDP or VNC (the core checked it). The sheet's words come from
     /// here, not from the plugin; <see cref="Label"/> is shown as the plugin's text.</summary>
@@ -125,6 +131,10 @@ public sealed class PluginViewModel
                 if (Int(u, "view") != FirstView) return;
                 Nodes = Parse(u["nodes"]);
                 ResetTables(Nodes);
+                // Plugin set-view reload (1.1): a new view reloads the trees that already loaded, so new data shows without
+                // reopening. A tree still waiting on its first answer is left alone: clearing its ask made the VMware library
+                // tree hang (e1f282927). Mac: PluginViewModel.swift set-view.
+                ResetTrees(Nodes.Where(n => HasLoaded(n.Id)));
                 if (!Nodes.Any(n => (n.Kind == "progress" && n.Value is not JsonValue) || (n.Kind == "banner" && n.Value is JsonObject b && Str(b, "level") == "error")))
                     UpdatedAt = DateTime.Now;
                 break;
@@ -233,6 +243,9 @@ public sealed class PluginViewModel
     /// asks from the first row (a second query never shows or appends the previous rows; Mac #1367).</summary>
     /// <summary>A tree sent again is the plugin's "reload" (PostgreSQL: Refresh, a new plan): its cached children and
     /// refusals are dropped, so the tree asks again.</summary>
+    /// <summary>Whether tree <paramref name="node"/> has any children cached (an answered ask).</summary>
+    private bool HasLoaded(int node) => _children.Keys.Any(k => k.StartsWith($"{node}/", StringComparison.Ordinal));
+
     private void ResetTrees(IEnumerable<Node> sent)
     {
         var trees = sent.Where(n => n.Kind == "tree").Select(n => $"{n.Id}/").ToList();
@@ -299,14 +312,20 @@ public sealed class PluginViewModel
     public void NumberInput(int node, double value) => Input(node, new JsonObject { ["kind"] = "number", ["value"] = value });
     public void ChoiceInput(int node, int value) => Input(node, new JsonObject { ["kind"] = "choice", ["value"] = value });
     public void ToggleInput(int node, bool value) => Input(node, new JsonObject { ["kind"] = "toggled", ["value"] = value });
+    /// <summary>A sortable header was clicked (table or tree table): the plugin sorts and sends the node again.</summary>
+    public void SortInput(int node, int column, bool ascending) => Input(node, new JsonObject { ["kind"] = "sorted", ["column"] = column, ["ascending"] = ascending });
     public void RunInput(int node, string text) => Input(node, new JsonObject { ["kind"] = "run", ["value"] = text });
     /// <summary>A tree item's menu entry (power, snapshot, connect); the plugin confirms risky ones through the core.</summary>
     public void MenuInput(int node, string key, string item) => Input(node, new JsonObject { ["kind"] = "menu", ["key"] = key, ["item"] = item });
+
+    /// <summary>The selected item of each tree, by node: drawn highlighted.</summary>
+    public Dictionary<int, string> TreeSelected { get; } = [];
 
     /// <summary>The user clicked a tree item: its key goes to the plugin as the tree's selection.</summary>
     public void SelectTreeItem(int node, string key)
     {
         if (key.Length == 0) return;
+        TreeSelected[node] = key;
         Input(node, new JsonObject { ["kind"] = "selected", ["keys"] = new JsonArray(key) });
     }
 

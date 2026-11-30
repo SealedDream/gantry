@@ -48,9 +48,10 @@ impl EditLocalModel {
         Ok(Arc::new(Self { dir, watcher: Mutex::new(EditWatcher::new()) }))
     }
 
-    /// Local path a remote file is downloaded to (file name only; never escapes the folder).
+    /// Local path a remote file is downloaded to: one owner-only sub-folder per full remote path,
+    /// then the file name (ER-C03); never escapes the folder.
     pub fn local_path(&self, remote: String) -> FfiResult<String> {
-        Ok(filepanel::edit_path(&self.dir, &remote)?.to_string_lossy().into_owned())
+        Ok(filepanel::edit_copy_path(&self.dir, &remote)?.to_string_lossy().into_owned())
     }
 
     /// Start watching a freshly downloaded copy. Files over the edit size limit are refused.
@@ -92,7 +93,10 @@ mod tests {
         let base = tempfile::tempdir().unwrap();
         let m = EditLocalModel::new(base.path().to_string_lossy().into(), "s-1".into()).unwrap();
         let local = m.local_path("/etc/../srv/app.conf".into()).unwrap();
-        assert!(std::path::Path::new(&local).ends_with(std::path::Path::new("edit-locally").join("s-1").join("app.conf")), "{local}");
+        let lp = std::path::Path::new(&local);
+        assert_eq!(lp.file_name().unwrap(), "app.conf");
+        assert!(lp.parent().unwrap().parent().unwrap().ends_with(std::path::Path::new("edit-locally").join("s-1")), "{local}");
+        assert_ne!(m.local_path("/opt/app.conf".into()).unwrap(), local, "same name, other folder");
         std::fs::write(&local, "a").unwrap();
         m.watch(local.clone(), "/srv/app.conf".into()).unwrap();
         assert!(m.poll().changed.is_empty());

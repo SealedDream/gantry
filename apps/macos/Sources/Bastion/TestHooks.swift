@@ -1,10 +1,18 @@
 import Foundation
+#if BASTION_TEST_HOOKS
+import AppKit
+#endif
 
 /// Test hooks (the UI driver, `Snapshot`, test-only environment variables) exist only in a test
 /// build: `swift build -c release -Xswiftc -DBASTION_TEST_HOOKS` (`uitests/build-app.sh`). Any
 /// other build, owner builds and bundles included, has none of that code and ignores the
 /// variables, whatever the environment says.
 enum TestHooks {
+    /// The UI driver's `appearance` step for this run (not saved). While set, windows and sheets that appear later keep
+    /// it instead of re-applying the saved mode (a sheet's root re-set NSApp.appearance to "system": dark sheets in light runs).
+    #if BASTION_TEST_HOOKS
+    @MainActor static var appearanceOverride: NSAppearance?? = nil
+    #endif
     #if BASTION_TEST_HOOKS
     static let compiled = true
     #else

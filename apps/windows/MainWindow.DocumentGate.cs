@@ -51,8 +51,11 @@ public sealed partial class MainWindow
             AutomationProperties.SetAutomationId(_gate, "DocumentGate");
             // Tab and Shift+Tab stay on the start window: nothing behind the gate is reachable by keyboard (Codex W05).
             _gate.TabFocusNavigation = Microsoft.UI.Xaml.Input.KeyboardNavigationMode.Cycle;
-            Grid.SetRow(_gate, 1);
-            Grid.SetRowSpan(_gate, 2);
+            // One block from the window's top edge, as on the Mac: under the transparent title bar (ZIndex -1, as
+            // SidebarBackdrop), whose caption buttons stay clickable; the halves pad down past it (CreateStartLayout).
+            Grid.SetRow(_gate, 0);
+            Grid.SetRowSpan(_gate, 3);
+            Canvas.SetZIndex(_gate, -1);
             // Under ModalHost, so the Open dialog opens on top of the gate.
             RootGrid.Children.Insert(RootGrid.Children.IndexOf(ModalHost), _gate);
         }
@@ -61,6 +64,8 @@ public sealed partial class MainWindow
         HideBehindGate(true);
         BuildStartWindow(card, pinned);
         _gate.Visibility = Visibility.Visible;
+        UpdateCompactLibraryWidth();
+        RefreshCaptionButtons();
         UpdatePanes();
         // Nothing of the library is reachable until a document is open.
         SetToolbarEnabled(false);
@@ -128,7 +133,7 @@ public sealed partial class MainWindow
     private void HideGate()
     {
         StopGateCountdown();
-        if (_gate is not null) { _gate.Visibility = Visibility.Collapsed; _gate.Children.Clear(); _startPane = null; UpdatePanes(); }
+        if (_gate is not null) { _gate.Visibility = Visibility.Collapsed; _gate.Children.Clear(); _startPane = null; UpdatePanes(); UpdateCompactLibraryWidth(); RefreshCaptionButtons(); }
         _startCreating = false;
         SetTornOffCovered(false);
         HideBehindGate(false);
@@ -151,7 +156,7 @@ public sealed partial class MainWindow
     private static Button GateButton(string text, RoutedEventHandler click, bool accent = false)
     {
         var b = new Button { Content = text, HorizontalAlignment = HorizontalAlignment.Stretch };
-        if (accent) b.Style = Ui.Style("AccentButtonStyle");
+        if (accent) SolidAccent(b); // solid accent, white text, both themes (as the Mac)
         AutomationProperties.SetName(b, text.TrimEnd('…'));
         b.Click += click;
         return b;
@@ -191,12 +196,17 @@ public sealed partial class MainWindow
         var unlock = new Button { Content = Glyph(""), MinWidth = 40, VerticalAlignment = VerticalAlignment.Stretch };
         AutomationProperties.SetName(unlock, "Unlock");
         ToolTipService.SetToolTip(unlock, "Unlock (Enter)");
-        unlock.Click += (_, _) => GateUnlockPassword(doc, password, error);
+        // Mac parity ("Use Touch ID next time"): offered only while this document has no Hello unlock yet.
+        var helloNext = new CheckBox { Content = "Use Windows Hello next time", IsChecked = false };
+        AutomationProperties.SetName(helloNext, "Use Windows Hello next time");
+        AutomationProperties.SetAutomationId(helloNext, "UnlockHelloNextTime");
+        ToolTipService.SetToolTip(helloNext, "Keeps this document's key on this PC, protected by Windows. Never the password.");
+        unlock.Click += (_, _) => GateUnlockPassword(doc, password, error, helloNext);
         password.KeyDown += (_, e) =>
         {
             if (e.Key != Windows.System.VirtualKey.Enter) return;
             e.Handled = true;
-            GateUnlockPassword(doc, password, error);
+            GateUnlockPassword(doc, password, error, helloNext);
         };
         var field = new Grid { ColumnSpacing = Ui.Double("Space8") };
         field.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -220,7 +230,10 @@ public sealed partial class MainWindow
             pane.Children.Add(OrDivider("or password"));
         }
         pane.Children.Add(Stack(field, wait, error));
-        pane.Children.Add(keep);
+        // The two choices sit together, as the Mac's toggles (one tight group, not the pane's 16 px rhythm).
+        var choices = new StackPanel { Spacing = Ui.Double("Space4"), Children = { keep } };
+        if (!info.Biometric && DocumentClient.BiometricUnlockAllowed) choices.Children.Add(helloNext);
+        pane.Children.Add(choices);
         if (!DocumentClient.BiometricUnlockAllowed) pane.Children.Add(PolicyNote());
         ShowGate(pane, $"Unlock {info.Name}");
         StartGateCountdown(doc, wait, unlock, password);
@@ -234,12 +247,20 @@ public sealed partial class MainWindow
 
     /// <summary>
     /// Run <paramref name="action"/> now when the window is already on screen, otherwise on its first activation.
-    /// The launch gate is built in the constructor, before App activates the window: a Windows Hello request made then
-    /// has no visible owner window and Windows shows no prompt (live run on Win10, 2026-11-26).
+    /// The launch gate is built before the window has painted: a Windows Hello request made before App activated the
+    /// window had no visible owner window and Windows showed no prompt (live run on Win10, 2026-11-26).
     /// </summary>
     private void WhenShown(Action action)
     {
-        if (_everActivated) { action(); return; }
+        // After the activation finishes, so the prompt is owned by a painted, foreground window.
+        void AfterActivation() => DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () => { if (!_closed) action(); });
+        if (_everActivated)
+        {
+            // WIN-SPEED-STARTUP: the launch gate is built just after the activation (ShowFirstTree), before the first
+            // frames; it waits at low priority as it did when it was built before the activation.
+            if (_firstFramesDone) action(); else AfterActivation();
+            return;
+        }
         TypedEventHandler<object, WindowActivatedEventArgs>? once = null;
         TypedEventHandler<object, WindowEventArgs>? closed = null;
         void Unhook() { Activated -= once; Closed -= closed; }
@@ -249,8 +270,7 @@ public sealed partial class MainWindow
             if (e.WindowActivationState == WindowActivationState.Deactivated || _closed) return;
             Unhook();
             _everActivated = true;
-            // After the activation finishes, so the prompt is owned by a painted, foreground window.
-            DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () => { if (!_closed) action(); });
+            AfterActivation();
         };
         Activated += once;
         Closed += closed;
@@ -278,12 +298,13 @@ public sealed partial class MainWindow
         catch (BastionException) { return null; }
     }
 
-    private void GateUnlockPassword(DocumentClient doc, PasswordBox password, TextBlock error)
+    private void GateUnlockPassword(DocumentClient doc, PasswordBox password, TextBlock error, CheckBox helloNext)
     {
         if (password.Password.Length == 0) { Fail(error, "Type the document password."); return; }
         try
         {
             doc.Unlock(password.Password);
+            if (helloNext.IsChecked == true && helloNext.Parent is not null) EnrolHello(doc);
             _ = FinishGateAsync(doc, signIn: true);
         }
         catch (BastionException ex) { Fail(error, ex.Message); }
@@ -309,6 +330,16 @@ public sealed partial class MainWindow
         if (why.Length > 0) Fail(error, why);
         else error.Visibility = Visibility.Collapsed;
         FocusGate();
+    }
+
+    /// <summary>
+    /// After a password unlock with "Use Windows Hello next time": the core seals the document key with DPAPI (as Create
+    /// does with its Hello box); the password is never kept. A failure leaves the document open and says why.
+    /// </summary>
+    private void EnrolHello(DocumentClient doc)
+    {
+        try { doc.SetHello(true); doc.Save(); }
+        catch (BastionException ex) { Announce("Windows Hello unlock could not be saved: " + ex.Message); }
     }
 
     /// <summary>While the core's back-off runs, Unlock is disabled and the wait counts down.</summary>
@@ -375,10 +406,14 @@ public sealed partial class MainWindow
         var newDoc = GateButton("New document", (_, _) => ShowCreate(), accent: true);
         newDoc.MinHeight = 36;
         AutomationProperties.SetName(newDoc, "New document");
+        var openDoc = GateButton("Open document…", (_, _) => _ = GateOpenAsync(null));
+        openDoc.MinHeight = 36;
+        var buttons = Stack(newDoc, openDoc); // two stacked, New the default (the Mac's welcome)
+        buttons.Spacing = Ui.Double("Space8");
         var pane = Stack(
             first ? StartTitle("Welcome to Gantry", "A document holds folders, connections and credentials, encrypted.")
                   : StartTitle("No document selected", "Pick one on the left, or start another."),
-            newDoc,
+            buttons,
             error);
         pane.Spacing = Ui.Double("Space16");
         ShowGate(pane, "Welcome");
@@ -417,7 +452,7 @@ public sealed partial class MainWindow
         locate.HorizontalAlignment = remove.HorizontalAlignment = HorizontalAlignment.Left;
         buttons.Children.Add(locate);
         buttons.Children.Add(remove);
-        var pane = Stack(StartTitle(name, r.Path), what, buttons);
+        var pane = Stack(StartTitle(name, FriendlyPath(r.Path)), what, buttons);
         pane.Spacing = Ui.Double("Space16");
         ShowGate(pane, "Welcome");
     }
@@ -447,15 +482,16 @@ public sealed partial class MainWindow
     {
         StopGateCountdown();
         _startCreating = true;
-        var name = new TextBox { Header = "Name", Text = "My Connections" };
+        var name = new TextBox { Text = "My Connections" };
         AutomationProperties.SetName(name, "Document name");
         var path = PathBox(Path.Combine(DocumentsFolder, "My Connections." + DocumentExtension));
+        path.Box.Header = null; // the row's own "File" label
+        // Browse… keeps the standard button height (as Create); centred on the field now that the label is beside it.
+        foreach (var b in path.Row.Children.OfType<Button>()) b.VerticalAlignment = VerticalAlignment.Center;
         name.TextChanged += (_, _) => path.Box.Text = Path.Combine(Path.GetDirectoryName(path.Box.Text) ?? DocumentsFolder, name.Text.Trim() + "." + DocumentExtension);
-        var location = Stack(Ui.Text("Location", "BodyTextStyle"), path.Row);
-        location.Spacing = Ui.Double("Space4");
-        var password = new PasswordBox { Header = "Password" };
+        var password = new PasswordBox { PlaceholderText = "Password" };
         AutomationProperties.SetName(password, "Document password");
-        var confirm = new PasswordBox { Header = "Confirm password" };
+        var confirm = new PasswordBox { PlaceholderText = "Confirm password" };
         AutomationProperties.SetName(confirm, "Confirm document password");
         var meter = new ProgressBar { Maximum = 3, Value = 0, MinHeight = 3 };
         AutomationProperties.SetName(meter, "Password strength");
@@ -467,21 +503,33 @@ public sealed partial class MainWindow
         var policyNote = PolicyNote();
         policyNote.Visibility = DocumentClient.BiometricUnlockAllowed ? Visibility.Collapsed : Visibility.Visible;
         var error = DocError();
-        var cancel = new Button { Content = "Cancel" };
+        var cancel = new Button { Content = "Cancel", MinWidth = 80 };
         cancel.Click += (_, _) => LeaveCreate();
-        var create = new Button { Content = "Create", Style = Ui.Style("AccentButtonStyle") };
+        var create = SolidAccentButton("Create");
         AutomationProperties.SetName(create, "Create");
         create.Click += (_, _) => _ = GateCreateAsync(name, path.Box, password, confirm, hello, error);
         confirm.KeyDown += (_, e) => { if (e.Key == Windows.System.VirtualKey.Enter) { e.Handled = true; _ = GateCreateAsync(name, path.Box, password, confirm, hello, error); } };
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = Ui.Double("Space8"), HorizontalAlignment = HorizontalAlignment.Right };
         buttons.Children.Add(cancel);
         buttons.Children.Add(create);
-        var strengthRow = Stack(meter, strength);
+        var strengthRow = Stack(password, meter, strength);
         strengthRow.Spacing = Ui.Double("Space4");
+        // The Mac's form (StartCreatePane): labels in a 72 px trailing column, the checkbox and notes under the fields.
+        var indent = new Thickness(FirstLaunchLabelWidth + Ui.Double("Space8"), 0, 0, 0);
+        hello.Margin = policyNote.Margin = error.Margin = indent;
+        var fields = new StackPanel { Spacing = Ui.Double("Space8") };
+        fields.Children.Add(FirstLaunchField("Name", name));
+        fields.Children.Add(FirstLaunchField("File", path.Row));
+        fields.Children.Add(FirstLaunchField("Password", strengthRow, top: true));
+        fields.Children.Add(FirstLaunchField("Confirm", confirm));
+        fields.Children.Add(hello);
+        fields.Children.Add(policyNote);
+        fields.Children.Add(error);
         // Cancel / Create stay pinned under the scroller, so a short window scrolls the fields, never the actions.
-        var pane = Stack(StartTitle("New document", "Encrypted with its own password."), name, location, password, strengthRow, confirm, hello, policyNote, error);
+        var pane = Stack(StartTitle("New document", "Encrypted with its own password."), fields);
+        pane.Spacing = Ui.Double("Space16");
         ShowGate(pane, "New document", buttons);
-        name.Loaded += (_, _) => { name.Focus(FocusState.Programmatic); name.SelectAll(); };
+        name.Loaded += (_, _) => { HideClearButton(name); name.Focus(FocusState.Programmatic); name.SelectAll(); };
     }
 
     /// <summary>The create form's Cancel (Esc): back to the selected document's unlock, or the welcome.</summary>
@@ -529,5 +577,12 @@ public sealed partial class MainWindow
         var classes = new[] { pw.Any(char.IsLower), pw.Any(char.IsUpper), pw.Any(char.IsDigit), pw.Any(c => !char.IsLetterOrDigit(c)) }.Count(b => b);
         var score = (pw.Length >= 16 ? 2 : pw.Length >= 10 ? 1 : 0) + (classes >= 3 ? 1 : 0);
         return "Strength: " + score switch { >= 3 => "strong", 2 => "good", 1 => "fair", _ => "weak" };
+    }
+
+    /// <summary>Repaint the caption buttons when the start window shows or hides (transparent over it).</summary>
+    private void RefreshCaptionButtons()
+    {
+        _titleBarTheme = null;
+        ApplyTitleBarTheme();
     }
 }

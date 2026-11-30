@@ -1,4 +1,4 @@
-using Microsoft.UI.Xaml;
+﻿using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls;
@@ -47,7 +47,6 @@ internal sealed class SessionBar
         _address.VerticalAlignment = VerticalAlignment.Center;
         _address.TextTrimming = TextTrimming.CharacterEllipsis;
         _address.IsTextSelectionEnabled = true;
-        _address.FontFamily = new FontFamily("Cascadia Mono, Consolas");
         AutomationProperties.SetName(_address, "Address " + address);
         _reconnect = BarButton("GlyphRefresh", "Reconnect");
         ToolTipService.SetToolTip(_reconnect, reconnectTip ?? "Close this session and connect again");
@@ -151,7 +150,9 @@ internal sealed class SessionBar
             _ => ("CriticalBrush", "Disconnected"),
         };
         _dot.Fill = Ui.Brush(_scope, brush);
+        // U95: the dot (and the tab's dot) already say Connected; the word shows only for Connecting and Disconnected.
         _stateText.Text = word;
+        _stateText.Visibility = state == SessionBarState.Connected ? Visibility.Collapsed : Visibility.Visible;
         AutomationProperties.SetItemStatus(_bar, word);
         Refresh();
         // Screen readers hear the change once; the dot colour alone never carries the state.
@@ -165,6 +166,8 @@ internal sealed class SessionBar
         Root.Visibility = Pinned || State == SessionBarState.Disconnected ? Visibility.Visible : Visibility.Collapsed;
         // Disconnected: an outline marks Reconnect as the next step; otherwise it is as quiet as the rest of the bar.
         var outline = State == SessionBarState.Disconnected;
+        // U95: Reconnect only once the session is down (the tree and tab menus still offer it any time).
+        _reconnect.Visibility = outline ? Visibility.Visible : Visibility.Collapsed;
         _reconnect.BorderThickness = new Thickness(outline ? OutlineWidth : 0);
         _reconnect.Foreground = Ui.Brush(_scope, outline ? "SessionForegroundBrush" : "SessionSecondaryForegroundBrush");
         _pin.Visibility = Pinned ? Visibility.Visible : Visibility.Collapsed;

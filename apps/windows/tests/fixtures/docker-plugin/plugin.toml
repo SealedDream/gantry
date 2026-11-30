@@ -1,8 +1,8 @@
 schema = 1
 id = "com.example.docker"
 name = "Docker fixture"
-version = "0.1.0"
-api = "1.5"
+version = "0.2.0"
+api = "1.6"
 publisher = "Example tests"
 description = "Docker over SSH: containers, images, volumes, networks, logs and a shell. Read-only unless the entry allows changes."
 license = "Apache-2.0"
@@ -36,6 +36,12 @@ argv = ["docker", "volume", "ls", "--format", "{{json .}}"]
 [[exec]]
 id = "networks"
 argv = ["docker", "network", "ls", "--no-trunc", "--format", "{{json .}}"]
+
+# Read only: one network's settings, for its subnet (0.2).
+[[exec]]
+id = "network-inspect"
+argv = ["docker", "network", "inspect", "--format", "{{json .}}", "{id}"]
+args = { id = "name" }
 
 [[exec]]
 id = "logs"
@@ -75,7 +81,7 @@ interactive = true
 
 [[connection_types]]
 id = "host"
-name = "Docker host"
+name = "Docker fixture"
 default_port = 22
 
 [[connection_types.fields]]

@@ -61,7 +61,7 @@ private struct VaultwardenSetupFlow: View {
                 }
             }
         }
-        .formStyle(.grouped)
+        .dsForm()
         .sourceHeader("Set up Vaultwarden", status: step == .server ? "Step 1 of 2 · Server" : "Step 2 of 2 · Sign in") {
             if canCancel { Button("Cancel", action: onDone) }
         }
@@ -146,7 +146,7 @@ private struct VaultwardenStatusPane: View {
                     .disabled(vaultwarden.isBusy || password.isEmpty || (vaultwarden.needsCode && code.count != 6))
             }
         }
-        .formStyle(.grouped)
+        .dsForm()
     }
 
     private var shown: [VaultwardenItemView] {
@@ -163,6 +163,7 @@ private struct VaultwardenStatusPane: View {
                 TableColumn("Username") { Text($0.username ?? "—").foregroundStyle(.secondary) }
                 TableColumn("Used by") { Text(usedBy($0.id).joined(separator: ", ")).foregroundStyle(.secondary) }
             }
+            .dsTable()
             .overlay { if shown.isEmpty { ContentUnavailableView.search(text: query) } }
             if vaultwarden.skipped > 0 {
                 Text("\(vaultwarden.skipped) organisation or unreadable items not shown")

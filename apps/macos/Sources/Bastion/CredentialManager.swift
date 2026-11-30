@@ -145,6 +145,7 @@ private struct LocalVaultPane: View {
                 TableColumn("Folder", value: \.folder) { r in Text(r.folder).foregroundStyle(.secondary) }
                 TableColumn("Type", value: \.type) { r in Text(r.type).foregroundStyle(.secondary) }.width(70)
             }
+            .dsTable()
             .contextMenu(forSelectionType: String.self) { ids in
                 Button("Copy Username") { copyUsernames(ids) }.disabled(ids.isEmpty)
                 Divider()
@@ -242,10 +243,11 @@ private struct CredentialEditor: View {
                 }
             }
             if !usedBy.isEmpty {
-                Section("Used by") { Text(usedBy.joined(separator: ", ")).foregroundStyle(.secondary) }
+                // Design audit U24: one row per connection, not a comma-joined line.
+                Section("Used by") { ForEach(Array(usedBy.enumerated()), id: \.offset) { Text($0.element).foregroundStyle(.secondary) } }
             }
         }
-        .formStyle(.grouped)
+        .dsForm()
         // The commit button sits under the form like a dialog's, not inside a grouped box of its own.
         .safeAreaInset(edge: .bottom, spacing: 0) {
             HStack {

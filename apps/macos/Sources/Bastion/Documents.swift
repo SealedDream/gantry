@@ -645,7 +645,7 @@ private extension String {
 struct DocumentStrip: View {
     @Environment(LibraryModel.self) private var model
     @Environment(SettingsModel.self) private var settings
-    private var compactAlone: Bool { HeaderStyle.isCompact(settings) && model.documents.isEmpty }
+    private var compactAlone: Bool { model.documents.isEmpty }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 1) {
@@ -653,6 +653,7 @@ struct DocumentStrip: View {
             // documents are open (they carry lock state and per-document actions).
             if !compactAlone {
             row(id: nil, name: model.personalName, symbol: "person.crop.circle", lock: nil, dirty: false)
+                .help(model.personalFileURL?.path ?? model.personalName)
             }
             ForEach(model.documents) { d in
                 row(id: d.id, name: d.info.name, symbol: "doc.text",
@@ -701,7 +702,11 @@ struct DocumentStrip: View {
             Divider()
             Button("Close Document") { model.closeDocument(id) }
         } else {
+            Button("Show in Finder") { model.showPersonalInFinder() }
             Button("Rename…") { model.renameDocument(personal: true) }
+            Button("Change Password…") { model.editMasterPassword() }
+            Button("Back Up") { model.backUpPersonal() }
+            Divider()
             Button("Document Properties…") { model.showProperties(nil) }
         }
     }

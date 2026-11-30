@@ -39,6 +39,7 @@ struct HostStatusPanel: View {
                         Text(r.checkedAt.map(Self.relative) ?? "—").font(DS.Font.caption).foregroundStyle(.secondary)
                     }
                 }
+                .dsTable()
                 .contextMenu(forSelectionType: String.self) { ids in
                     if let id = ids.first, model.connection(id: id) != nil { Button("Connect") { connect(id) } }
                 } primaryAction: { ids in ids.first.map(connect) }

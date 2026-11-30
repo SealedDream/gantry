@@ -51,14 +51,32 @@ public sealed partial class MainWindow
         _ = ReloadPluginsAsync();
     }
 
+    /// <summary>Settings › Plugins shows the manager inline, as the Mac (PluginsView in SettingsView, parity row 64).</summary>
+    private bool PluginsInSettings => _pageKind != "plugins" && SettingsOpen && _settingsCategory == PluginsCategory && _settingsQuery.Length == 0;
+
     private void ShowPluginsPage()
     {
-        if (_pageKind != "plugins") return;
+        // U36: the manager fills the page (the table takes the free height), as the other table pages.
+        if (_pageKind == "plugins") ShowPage(null, "Plugins", PluginsContent(), fill: true);
+        else if (PluginsInSettings) ShowSettingsPage();
+    }
+
+    /// <summary>The manager: Installed / Catalogue / Updates, the policy banner, the list and the footer.</summary>
+    private Grid PluginsContent()
+    {
         var content = new Grid { RowSpacing = Ui.Double("Space8") };
         foreach (var h in new[] { GridLength.Auto, GridLength.Auto, new GridLength(1, GridUnitType.Star), GridLength.Auto })
             content.RowDefinitions.Add(new RowDefinition { Height = h });
 
-        content.Children.Add(PluginViewBar());
+        // U36: the actions sit beside the view tabs (as the Mac's footer actions sit with the list), not under the table.
+        var head = new Grid { ColumnSpacing = Ui.Double("Space8") };
+        head.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        head.Children.Add(PluginViewBar());
+        var actions = PluginActions();
+        actions.VerticalAlignment = VerticalAlignment.Center;
+        AddCell(head, actions, 1);
+        content.Children.Add(head);
 
         if (_pluginPolicy is { } pol && PluginsText.PolicyBanner(pol) is { } banner)
         {
@@ -82,7 +100,7 @@ public sealed partial class MainWindow
         var footer = PluginFooter();
         Grid.SetRow(footer, 3);
         content.Children.Add(footer);
-        ShowPage(null, "Plugins", content);
+        return content;
     }
 
     private SelectorBar PluginViewBar()
@@ -127,17 +145,28 @@ public sealed partial class MainWindow
     }
 
     /// <summary>A header row and a scrolling list below it; <paramref name="empty"/> shows when there are no rows.</summary>
-    private static Grid PluginTable(GridLength[] widths, string[] names, string listName, string empty, IEnumerable<Grid> rows)
+    /// <summary>A header row and a scrolling list below it; with no rows, <paramref name="empty"/> (an empty state) in
+    /// place of both (U36: was a header over a one-cell "No plugins installed" row).</summary>
+    private static Grid PluginTable(GridLength[] widths, string[] names, string listName, FrameworkElement empty, IEnumerable<Grid> rows)
     {
         var panel = new Grid { RowSpacing = 4 };
         panel.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         panel.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
-        var header = PluginColumns(widths);
-        for (var i = 0; i < names.Length; i++) AddCell(header, Ui.Text(names[i], "CaptionTextStyle"), i);
-        panel.Children.Add(header);
         var list = new StackPanel { Spacing = 2 };
         foreach (var r in rows) list.Children.Add(r);
-        if (list.Children.Count == 0) list.Children.Add(Ui.Text(empty, "BodyTextStyle"));
+        if (list.Children.Count == 0)
+        {
+            // The empty state sits in the named list, so the view keeps its name (plug06b finds "Installed plugins").
+            empty.VerticalAlignment = VerticalAlignment.Center;
+            var none = new ScrollViewer { Content = empty, VerticalContentAlignment = VerticalAlignment.Center };
+            AutomationProperties.SetName(none, listName);
+            Grid.SetRowSpan(none, 2);
+            panel.Children.Add(none);
+            return panel;
+        }
+        var header = PluginColumns(widths);
+        for (var i = 0; i < names.Length; i++) AddCell(header, Ui.Text(names[i], "CaptionSecondaryTextStyle"), i);
+        panel.Children.Add(header);
         var scroll = new ScrollViewer { Content = list };
         AutomationProperties.SetName(scroll, listName);
         Grid.SetRow(scroll, 1);
@@ -145,7 +174,12 @@ public sealed partial class MainWindow
         return panel;
     }
 
-    private Grid PluginInstalledView() => PluginTable(InstalledWidths, ["Plugin", "Version", "Badge", "Status", ""], "Installed plugins", "No plugins installed",
+    private Grid PluginInstalledView() => PluginTable(InstalledWidths, ["Plugin", "Version", "Badge", "Status", ""], "Installed plugins",
+        SheetEmptyState("GlyphLibrary", "No plugins installed", "Plugins add views for Proxmox, VMware, PostgreSQL and more.", "Browse Catalogue", () =>
+        {
+            _pluginView = "Catalogue";
+            ShowPluginsPage();
+        }),
         _pluginRows.Select(r =>
         {
             var g = PluginColumns(InstalledWidths);
@@ -168,7 +202,8 @@ public sealed partial class MainWindow
             return g;
         }).ToList());
 
-    private Grid PluginUpdatesView() => PluginTable(UpdateWidths, ["Plugin", "From", "To", "Note"], "Plugin updates", "No updates",
+    private Grid PluginUpdatesView() => PluginTable(UpdateWidths, ["Plugin", "From", "To", "Note"], "Plugin updates",
+        SheetEmptyState("GlyphRefresh", "No updates", "Installed plugins are up to date."),
         _pluginUpdates.Select(u =>
         {
             var g = PluginColumns(UpdateWidths);
@@ -203,15 +238,18 @@ public sealed partial class MainWindow
         AutomationProperties.SetAutomationId(msg, "plugins-message");
         if (_pluginMessage is { Length: > 0 } m) ToolTipService.SetToolTip(msg, m);
         g.Children.Add(msg);
+        return g;
+    }
 
+    /// <summary>Refresh Catalogue and Install from File, beside the view tabs.</summary>
+    private StackPanel PluginActions()
+    {
         var off = _pluginBusy || _pluginPolicy is null || _pluginPolicy.PluginsDisabled;
         var refresh = new Button { Content = "Refresh Catalogue", IsEnabled = !off }.Quiet("GlyphRefresh", "Fetch the signed plugin catalogue");
         refresh.Click += (_, _) => _ = RefreshPluginsAsync();
-        AddCell(g, refresh, 1);
         var install = new Button { Content = "Install from File…", IsEnabled = !off }.Quiet("GlyphImport", "Install a .gantryplugin file");
         install.Click += (_, _) => _ = PickPluginFileAsync();
-        AddCell(g, install, 2);
-        return g;
+        return new StackPanel { Orientation = Orientation.Horizontal, Spacing = Ui.Double("Space8"), Children = { refresh, install } };
     }
 
     // ---- Actions ----

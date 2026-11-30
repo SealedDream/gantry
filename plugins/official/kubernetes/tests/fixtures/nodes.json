@@ -1,4 +1,4 @@
 {"kind":"NodeList","apiVersion":"v1","items":[
- {"metadata":{"name":"k3s-1","creationTimestamp":"2026-11-01T00:00:00Z"},"status":{"conditions":[{"type":"MemoryPressure","status":"False"},{"type":"Ready","status":"True"}],"nodeInfo":{"kubeletVersion":"v1.31.4+k3s1"}}},
+ {"metadata":{"name":"k3s-1","creationTimestamp":"2026-11-01T00:00:00Z","labels":{"kubernetes.io/hostname":"k3s-1","node-role.kubernetes.io/control-plane":"true","node-role.kubernetes.io/master":"true"}},"status":{"conditions":[{"type":"MemoryPressure","status":"False"},{"type":"Ready","status":"True"}],"addresses":[{"type":"InternalIP","address":"10.0.0.11"},{"type":"Hostname","address":"k3s-1"}],"capacity":{"cpu":"4","memory":"8148336Ki","pods":"110"},"nodeInfo":{"kubeletVersion":"v1.31.4+k3s1"}}},
  {"metadata":{"name":"k3s-2","creationTimestamp":"2026-11-02T00:00:00Z"},"status":{"conditions":[{"type":"Ready","status":"Unknown"}],"nodeInfo":{"kubeletVersion":"v1.31.4+k3s1"}}}
 ]}

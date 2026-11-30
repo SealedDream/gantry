@@ -99,7 +99,7 @@ pub unsafe extern "C" fn bastion_sysview_info_json(v: *const BastionSysView, err
     })
 }
 
-/// Services: `[{name, description, state, sub, startType}]`.
+/// Services: `[{name, description, state, sub, load, startType}]`.
 ///
 /// # Safety
 /// `v` live; `err` NULL or writable. Free with `bastion_string_free`.
@@ -107,7 +107,7 @@ pub unsafe extern "C" fn bastion_sysview_info_json(v: *const BastionSysView, err
 pub unsafe extern "C" fn bastion_sysview_services_json(v: *const BastionSysView, err: *mut *mut c_char) -> *mut c_char {
     guarded(err, null_mut(), || {
         let rows = view(v)?.services().map_err(|e| e.to_string())?;
-        let out: Vec<Value> = rows.iter().map(|r| json!({ "name": r.name, "description": r.description, "state": r.state, "sub": r.sub, "startType": r.start_type })).collect();
+        let out: Vec<Value> = rows.iter().map(|r| json!({ "name": r.name, "description": r.description, "state": r.state, "sub": r.sub, "load": r.load, "startType": r.start_type })).collect();
         Ok(to_c(Value::Array(out).to_string()))
     })
 }
@@ -144,7 +144,7 @@ pub unsafe extern "C" fn bastion_sysview_tail_json(v: *const BastionSysView, fil
         let num = |k: &str| f.get(k).and_then(Value::as_u64).and_then(|n| u8::try_from(n).ok());
         let filter = SysEventFilter { unit: text("unit"), priority: num("priority"), log: text("log"), level: num("level") };
         let rows = view(v)?.tail(filter).map_err(|e| e.to_string())?;
-        let out: Vec<Value> = rows.iter().map(|r| json!({ "cursor": r.cursor, "time": r.time, "level": r.level, "source": r.source, "message": r.message })).collect();
+        let out: Vec<Value> = rows.iter().map(|r| json!({ "cursor": r.cursor, "time": r.time, "level": r.level, "source": r.source, "event_id": r.event_id, "message": r.message })).collect();
         Ok(to_c(Value::Array(out).to_string()))
     })
 }

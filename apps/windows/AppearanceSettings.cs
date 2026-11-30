@@ -10,7 +10,7 @@ namespace Bastion.Shell;
 /// </summary>
 internal sealed partial class AppearanceSettings
 {
-    internal sealed record Stored(string? TerminalTheme, bool NavHidden = false, bool NavAutoHide = false, bool FullScreenAutoDock = true, bool InspectorShown = false, int Version = 1);
+    internal sealed record Stored(string? TerminalTheme, bool NavHidden = false, bool NavAutoHide = false, bool FullScreenAutoDock = true, bool InspectorShown = false, int Version = 1, bool ApplicationHidden = false);
 
     /// <summary>
     /// Version 2: a stored terminal theme is the user's own pick. Version 1 files wrote the old default (Bastion Dark) on
@@ -38,6 +38,9 @@ internal sealed partial class AppearanceSettings
     /// <summary>In full screen, the navigation pane leaves its column and slides in over the sessions from the left edge.</summary>
     public bool FullScreenAutoDock { get; private set; } = true;
 
+    /// <summary>The Application section is closed (its heading menu or ⋯ › Application section brings it back).</summary>
+    public bool ApplicationHidden { get; private set; }
+
     /// <summary>The details pane is open (one global choice; hidden for a new profile).</summary>
     public bool InspectorShown { get; private set; }
 
@@ -55,6 +58,7 @@ internal sealed partial class AppearanceSettings
             s.NavAutoHide = stored?.NavAutoHide ?? false;
             s.FullScreenAutoDock = stored?.FullScreenAutoDock ?? true;
             s.InspectorShown = stored?.InspectorShown ?? false;
+            s.ApplicationHidden = stored?.ApplicationHidden ?? false;
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException) { /* defaults */ }
         return s;
@@ -80,6 +84,12 @@ internal sealed partial class AppearanceSettings
         if (save) Save();
     }
 
+    public void SetApplicationHidden(bool hidden, bool save)
+    {
+        ApplicationHidden = hidden;
+        if (save) Save();
+    }
+
     public void SetInspector(bool shown, bool save)
     {
         InspectorShown = shown;
@@ -88,7 +98,7 @@ internal sealed partial class AppearanceSettings
 
     private void Save()
     {
-        try { File.WriteAllText(_path, JsonSerializer.Serialize(new Stored(TerminalTheme == MatchAppTheme ? null : TerminalTheme, NavHidden, NavAutoHide, FullScreenAutoDock, InspectorShown, CurrentVersion), StoredJson.Default.Stored)); }
+        try { File.WriteAllText(_path, JsonSerializer.Serialize(new Stored(TerminalTheme == MatchAppTheme ? null : TerminalTheme, NavHidden, NavAutoHide, FullScreenAutoDock, InspectorShown, CurrentVersion, ApplicationHidden), StoredJson.Default.Stored)); }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
     }
 

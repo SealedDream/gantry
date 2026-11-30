@@ -134,6 +134,7 @@ public sealed partial class MainWindow
                 : item.HasSidebarTree && item.SessionCount == 0 ? _sidebarViews.ContainsKey(item.Id)
                 : item.Connection is not null
                 ? (_query.Length > 0 ? _searchOpen.Contains(item.Id) : !_sessionCollapsed.Contains(item.Id))
+                : item.IsHeading ? !_collapsedSections.Contains(item.Id) // a click on a heading shows or hides it (Mac)
                 : (item.IsGroup && (!item.IsAppRow || item.Id == TreeItem.CredentialsGroupId)) || (_query.Length > 0 ? _searchOpen.Contains(item.Id) : _expanded.Contains(item.Id));
             MarkExpandedCore(item.Children);
         }
@@ -142,6 +143,7 @@ public sealed partial class MainWindow
     private void Tree_Expanding(LibraryTree sender, LibraryTreeExpandEventArgs args)
     {
         if (args.Item is not TreeItem item) return;
+        if (item.IsHeading) _collapsedSections.Remove(item.Id);
         if (item.Connection is not null) _sessionCollapsed.Remove(item.Id);
         if (_query.Length == 0 && item.IsFolder) SaveExpanded(item.Id, true);
         if (item.HasSidebarTree) OpenPluginSidebar(item);
@@ -151,11 +153,15 @@ public sealed partial class MainWindow
     private void Tree_Collapsed(LibraryTree sender, LibraryTreeExpandEventArgs args)
     {
         if (args.Item is not TreeItem item) return;
+        if (item.IsHeading) _collapsedSections.Add(item.Id);
         if (item.Connection is not null && item.SessionCount > 0) _sessionCollapsed.Add(item.Id);
         if (_query.Length == 0 && item.IsFolder) SaveExpanded(item.Id, false);
         if (item.HasSidebarTree) ClosePluginSidebar(item.Id);
         else if (item.IsPluginRow) CollapsePluginRow(item);
     }
+
+    /// <summary>Section headings (Favorites, Library, Other sessions) the user hid this run; open by default, as on the Mac.</summary>
+    private readonly HashSet<string> _collapsedSections = [];
 
     private void SaveExpanded(string id, bool on)
     {
@@ -203,6 +209,12 @@ public sealed partial class MainWindow
     /// nor lost for good. What the folder dashboard calls Connected.</summary>
     private IEnumerable<string> LiveConnectionIds => _tabs
         .Where(t => t.ConnectionId is not null && SessionState(t) is SessionRowState.Connected or SessionRowState.Connecting)
+        .Select(t => t.ConnectionId!).Distinct();
+
+    /// <summary>Connections whose link is being re-established (or paused while the PC sleeps): the folder dashboard's
+    /// "Reconnecting", as the Mac shows it while a pane relinks.</summary>
+    private IEnumerable<string> ReconnectingConnectionIds => _tabs
+        .Where(t => t.ConnectionId is not null && t.Link?.Status.State is SessionLinkState.Reconnecting or SessionLinkState.Suspended)
         .Select(t => t.ConnectionId!).Distinct();
 
     private void Tree_ContextRequested(UIElement sender, ContextRequestedEventArgs args)
@@ -281,8 +293,9 @@ public sealed partial class MainWindow
             return;
         }
         if (_contextTarget is { IsPluginRow: true, PluginMenu.Count: 0 }) return; // a status row of a plugin's tree
-        // A section heading has no commands; task rows under Application > Tasks have the task menu (TABBAR-WIN).
-        if (_contextTarget is { IsGroup: true } && !IsCredentialTarget(_contextTarget) && !IsTaskRow(_contextTarget)) return;
+        // The Library heading acts on the library root, as empty space does (Mac LibraryOutline); other headings have no commands.
+        if (_contextTarget is { IsLibrarySection: true }) { _contextTarget = null; container = null; }
+        if (_contextTarget is { IsGroup: true } && !IsCredentialTarget(_contextTarget)) return;
         SelectForMenu(_contextTarget);
         if (_contextTarget is null) UpdateInspector(null);
         var options = new FlyoutShowOptions();
@@ -314,6 +327,7 @@ public sealed partial class MainWindow
             // Empty space means the library root: clear the selection here too, not in ContextRequested, where the
             // deselection's work closed the just-opened root menu (q869l: 'right-click on empty space' failed).
             if (FindAncestor<LibraryRow>(e.OriginalSource as DependencyObject) is not { } row) { SelectForMenu(null); return; }
+            if (Tree.ItemFromContainer(row) is TreeItem { IsLibrarySection: true }) { SelectForMenu(null); return; } // the root menu
             if (Tree.ItemFromContainer(row) is not TreeItem { IsGroup: false } item) return;
             SelectForMenu(item);
         }), true);
@@ -342,45 +356,90 @@ public sealed partial class MainWindow
     /// </summary>
     private List<MenuFlyoutItemBase> MenuEntries(TreeItem? target)
     {
-        if (TaskRowMenu(target) is { } taskMenu) return taskMenu; // TABBAR-WIN: task rows in Application > Tasks
         var full = target is null ? null : TreeItem.Find(_roots, target.Id) ?? target;
         List<MenuItemDto> items;
         try { items = _library.Menu(full?.Id, Handled, ConnectedIds); }
         catch (BastionException) { items = []; }
         if (full is null && items.Count == 0) return RootMenuEntries();
         var result = new List<MenuFlyoutItemBase>();
+        MenuFlyoutSubItem? copy = null;
+        // Coordinator, #1587: the menu ran past a 768 px window. The rarer actions fold into "Organise ›" and
+        // "More ›" so about a dozen rows stay at the top level.
+        var organise = GroupMenu("Organise", "GlyphEdit", "ConnectionOrganiseMenu");
+        var more = GroupMenu("More", "GlyphMore", "ConnectionMoreMenu");
+        int? lastSection = null;
         for (var i = 0; i < items.Count; i++)
         {
             var m = items[i];
-            if (i > 0 && items[i - 1].Section != m.Section) result.Add(new MenuFlyoutSeparator());
-            result.Add(m.Id == "add-to-workspace" && full?.Connection is { } c ? AddToWorkspaceMenu(m, c) : MenuEntry(m, full));
+            MenuFlyoutItemBase entry = m.Id == "add-to-workspace" && full?.Connection is { } c ? AddToWorkspaceMenu(m, c) : MenuEntry(m, full);
+            if (OrganiseIds.Contains(m.Id)) { organise.Items.Add(entry); continue; }
+            if (MoreIds.Contains(m.Id)) { more.Items.Add(entry); continue; }
+            if (lastSection is not null && lastSection != m.Section) result.Add(new MenuFlyoutSeparator());
+            lastSection = m.Section;
+            // Audit U50: the Copy actions (two or more) are one "Copy ›" submenu; the menu had 25+ rows and ran off screen.
+            if (IsCopyItem(m) && items.Count(IsCopyItem) > 1)
+            {
+                if (copy is null) { copy = GroupMenu("Copy", "GlyphCopy", "ConnectionCopyMenu"); result.Add(copy); }
+                copy.Items.Add(entry);
+                continue;
+            }
+            result.Add(entry);
         }
         if (full?.Connection is not null)
         {
+            if (ProtocolMenu(full.Connection) is { } protocol) more.Items.Add(protocol);
+            if (WakeEntry(full.Connection) is { } wake) more.Items.Add(wake);
+            if (IsSsh(full)) more.Items.Add(ExtraEntry("Connect as…", "credential", (_, _) => _ = ConnectAsync(full, connectAs: true)));
+            if (RunTaskMenu(full) is { } runTask) more.Items.Add(runTask);
+            more.Items.Add(ExtraEntry("Attached Tasks…", "task", (_, _) => _ = EditTaskHooksAsync(full)));
+            var tools = new List<MenuFlyoutItemBase>();
+            AddSystemViewEntries(tools, full);
+            foreach (var t in tools) more.Items.Add(t);
             result.Add(new MenuFlyoutSeparator());
-            if (ProtocolMenu(full.Connection) is { } protocol) result.Add(protocol);
-            if (WakeEntry(full.Connection) is { } wake) result.Add(wake);
-            if (IsSsh(full)) result.Add(ExtraEntry("Connect as…", "credential", (_, _) => _ = ConnectAsync(full, connectAs: true)));
-            if (RunTaskMenu(full) is { } runTask) result.Add(runTask);
-            result.Add(ExtraEntry("Attached Tasks…", "task", (_, _) => _ = EditTaskHooksAsync(full)));
-            AddSystemViewEntries(result, full);
-            result.Add(ExtraEntry("Assign credential…", "credential", (_, _) => _ = AssignCredentialAsync()));
-            result.Add(ExtraEntry("Logins…", "credential", (_, _) => _ = ShowLoginsDialogAsync(full.Connection.Id, full.Name)));
-            result.Add(ExtraEntry("Assign Vaultwarden login…", "vault", (_, _) => _ = AssignVaultwardenAsync()));
+            if (organise.Items.Count > 0) result.Add(organise);
+            if (more.Items.Count > 0) result.Add(more);
+            // Audit U50: the Windows-only credential entries are one "Credentials ›" submenu (the Mac has them in the
+            // inspector, not the menu).
+            var creds = GroupMenu("Credentials", "GlyphKey", "ConnectionCredentialsMenu");
+            creds.Items.Add(ExtraEntry("Assign credential…", "credential", (_, _) => _ = AssignCredentialAsync()));
+            creds.Items.Add(ExtraEntry("Logins…", "credential", (_, _) => _ = ShowLoginsDialogAsync(full.Connection.Id, full.Name)));
+            creds.Items.Add(ExtraEntry("Assign Vaultwarden login…", "vault", (_, _) => _ = AssignVaultwardenAsync()));
+            result.Add(creds);
         }
-        else if (full?.Folder is not null)
+        else
+        {
+            if (organise.Items.Count > 0 || more.Items.Count > 0) result.Add(new MenuFlyoutSeparator());
+            if (organise.Items.Count > 0) result.Add(organise);
+            if (more.Items.Count > 0) result.Add(more);
+        }
+        if (full?.Folder is not null)
         {
             result.Add(new MenuFlyoutSeparator());
             if (RunTaskMenu(full) is { } runTask) result.Add(runTask);
             result.Add(ExtraEntry("Attached Tasks…", "task", (_, _) => _ = EditTaskHooksAsync(full)));
+            result.Add(ExtraEntry("Logins…", "credential", (_, _) => _ = ShowFolderKeysDialogAsync(full)));
             result.Add(ExtraEntry("Assign credential…", "credential", (_, _) => _ = AssignCredentialAsync()));
             AddDynamicFolderEntries(result, full);
         }
         return result;
     }
 
+    /// <summary>Registry actions under "Organise ›" and "More ›" (the core's ids).</summary>
+    private static readonly HashSet<string> OrganiseIds = ["rename", "duplicate", "save-as-template", "move", "copy", "customize-appearance"];
+    private static readonly HashSet<string> MoreIds = ["connect-new-window", "connect-with-options", "full-screen", "open-via-gateway", "connect-as", "reconnect-as", "run-task"];
+
+    private static bool IsCopyItem(MenuItemDto m) => m.Label.StartsWith("Copy ", StringComparison.Ordinal);
+
+    private static MenuFlyoutSubItem GroupMenu(string text, string glyphKey, string automationId)
+    {
+        var sub = new MenuFlyoutSubItem { Text = text, Icon = MenuIcon((string)Application.Current.Resources[glyphKey]) };
+        AutomationProperties.SetName(sub, text);
+        AutomationProperties.SetAutomationId(sub, automationId);
+        return sub;
+    }
+
     private static FontIcon MenuIcon(string glyph) =>
-        new() { Glyph = glyph, FontFamily = (FontFamily)Application.Current.Resources["SymbolFontFamily"] };
+        new() { Glyph = glyph, FontFamily = FluentIcons.FamilyFor(glyph) }; // U28: Nerd Font glyphs name their font
 
     private MenuFlyoutItem MenuEntry(MenuItemDto m, TreeItem? target)
     {
@@ -453,7 +512,7 @@ public sealed partial class MainWindow
         if (item.Confirm is { } question && item.Id != "delete")
         {
             var body = Ui.Text(target?.Name ?? "Library", "BodyTextStyle");
-            if (!await ShowModal(question, body, primary: item.Label.Replace("…", ""), cancel: "Cancel", focusCancel: item.Destructive)) return;
+            if (!await ShowModal(question, body, primary: item.Label.Replace("…", ""), cancel: "Cancel", focusCancel: item.Destructive, destructive: item.Destructive)) return;
         }
         await RunAsync(item.Id, target);
     }
@@ -691,6 +750,7 @@ public sealed partial class MainWindow
     {
         var item = (sender as FrameworkElement)?.DataContext as TreeItem;
         if (item is { IsSession: true } || item?.Id == TreeItem.OtherSessionsId) { args.Cancel = true; return; } // UI-05: not a drag source
+        if (DragBlockedByElevation(args)) return;
         TraceDrag($"start {item?.Name} [{item?.Id}] credential={item?.Credential is not null} vaultOpen={_credentials is not null}");
         // W12: a vault row (credential or credential folder) drags too; CredentialDragOver/Drop below decide what it does.
         if (item?.Credential is { } cred && _credentials is not null)
@@ -748,7 +808,7 @@ public sealed partial class MainWindow
         }
         var target = _dragId is { } id && DropTarget(sender) is { } t && t.Id != id && !IsInside(t, id) ? t : null;
         e.AcceptedOperation = target is null ? DataPackageOperation.None : DataPackageOperation.Move;
-        if (target is not null) e.DragUIOverride.Caption = target.IsFolder ? "Move into " + target.Name : "Move before " + target.Name;
+        if (target is not null) e.DragUIOverride.Caption = target.IsLibrarySection ? "Move to the top level" : target.IsFolder ? "Move into " + target.Name : "Move before " + target.Name;
         e.Handled = true;
     }
 
@@ -770,7 +830,8 @@ public sealed partial class MainWindow
     /// <summary>Move <paramref name="id"/> into a folder (at the end) or before a connection, keeping the library order.</summary>
     internal Task MoveAsync(string id, TreeItem target)
     {
-        var (parent, before) = target.IsFolder ? (target.Id, (string?)null) : (target.ParentId, target.Id);
+        // The Library heading stands for the library root: the item goes to the end of the top level (Mac LibraryOutline).
+        var (parent, before) = target.IsLibrarySection ? ((string?)null, (string?)null) : target.IsFolder ? (target.Id, (string?)null) : (target.ParentId, target.Id);
         if (target.IsFolder) SaveExpanded(target.Id, true); // show where it went
         return Mutate(() => { _library.MoveBefore(id, parent, before); return id; }, "Could not move the item");
     }
@@ -783,8 +844,12 @@ public sealed partial class MainWindow
         return false;
     }
 
-    private TreeItem? DropTarget(object sender) =>
-        sender is FrameworkElement { DataContext: TreeItem { IsGroup: false, IsMirror: false, IsSession: false } item } ? TreeItem.Find(_roots, item.Id) : null;
+    private TreeItem? DropTarget(object sender) => sender switch
+    {
+        FrameworkElement { DataContext: TreeItem { IsLibrarySection: true } library } => library,
+        FrameworkElement { DataContext: TreeItem { IsGroup: false, IsMirror: false, IsSession: false } item } => TreeItem.Find(_roots, item.Id),
+        _ => null,
+    };
 
     // ---- Snapshot mode hooks (SnapshotRunner, BASTION_SNAPSHOT_TREE) ----
 
@@ -825,7 +890,7 @@ public sealed partial class MainWindow
     internal void CloseTreeMenuForSnapshot() => TreeMenu.Hide();
 
     /// <summary>Snapshot only: open the inspector's More actions menu.</summary>
-    internal void OpenInspectorMoreForSnapshot() { EnsureInspector(); InspectorMoreButton.Flyout.ShowAt(InspectorMoreButton); }
+    internal void OpenInspectorMoreForSnapshot() { EnsureInspector(); FillInspectorMore(); InspectorMoreButton.Flyout.ShowAt(InspectorMoreButton); }
 
     internal void CloseInspectorMoreForSnapshot() => InspectorMoreMenu.Hide();
 

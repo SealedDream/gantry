@@ -46,7 +46,7 @@ public sealed partial class MainWindow
                 return false;
             }
         }
-        if (!await ShowModal("New from template", form.Body, primary: "Create connection", cancel: "Cancel",
+        if (!await ShowModal("New from template", form.Body, primary: "Add Connection", cancel: "Cancel",
                 caption: DestinationCaption(parent), validate: Create, focus: form.FirstField)) return;
         if (parent is not null) SaveExpanded(parent.Id, true);
         await Mutate(() => created, "Could not create the connection");
@@ -76,7 +76,8 @@ public sealed partial class MainWindow
     {
         if (_modal is not null) return;
         var form = new TemplatesForm(_library);
-        await ShowModal("Templates", form.Body, primary: "Done", cancel: null, validate: form.SaveIfChanged, focus: form.List, wide: true);
+        // U38: Save is a footer button beside Done (it keeps the dialog open); Delete is a quiet icon under the list.
+        await ShowModal("Templates", form.Body, primary: "Done", cancel: null, validate: form.SaveIfChanged, focus: form.List, wide: true, extra: form.SaveButton);
         if (form.Changed) SaveLibrary();
     }
 }
@@ -143,12 +144,15 @@ internal sealed class TemplatesForm
     private List<TemplateDto> _templates = [];
     private readonly TextBox _name = new() { Header = "Name", IsSpellCheckEnabled = false };
     private readonly TextBox _host = new() { Header = "Host", IsSpellCheckEnabled = false };
-    private readonly TextBox _port = new() { Header = "Port", IsSpellCheckEnabled = false };
-    private readonly TextBox _user = new() { Header = "User name", IsSpellCheckEnabled = false };
+    private readonly TextBox _port = new() { Header = "Port", IsSpellCheckEnabled = false, PlaceholderText = "Protocol default" };
+    private readonly TextBox _user = new() { Header = "User name", IsSpellCheckEnabled = false, PlaceholderText = "Ask when connecting" };
     private readonly TextBox _notes = new() { Header = "Notes" };
     private readonly FieldMessage _error = new();
     private readonly Button _save = new() { Content = "Save" };
-    private readonly Button _delete = new() { Content = "Delete" };
+    private readonly Button _delete = new Button { Content = "Delete" }.Quiet("GlyphDelete", "Delete this template");
+
+    /// <summary>The footer's Save (ShowModal extra): saves the selected template and keeps the dialog open.</summary>
+    public Button SaveButton => _save;
 
     public ListView List { get; } = new() { SelectionMode = ListViewSelectionMode.Single, Height = 220 };
     public Grid Body { get; }
@@ -160,13 +164,20 @@ internal sealed class TemplatesForm
         ToolTipService.SetToolTip(_host, "Computer name or URL. $Token$ allowed.");
         ToolTipService.SetToolTip(_port, "Number or $Token$. Empty: protocol default.");
         AutomationProperties.SetName(List, "Templates");
-        var fields = new StackPanel { Spacing = Ui.Double("Space8"), Children = { _name, _host, _port, _user, _notes, _error.Element,
-            new StackPanel { Orientation = Orientation.Horizontal, Spacing = Ui.Double("Space8"), Children = { _save, _delete } } } };
+        AutomationProperties.SetName(_delete, "Delete");
+        var fields = new StackPanel { Spacing = Ui.Double("Space8"), Children = { _name, _host, _port, _user, _notes, _error.Element } };
+        var left = new Grid { RowSpacing = Ui.Double("Space4") };
+        left.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        left.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        left.Children.Add(List);
+        Grid.SetRow(_delete, 1);
+        _delete.HorizontalAlignment = HorizontalAlignment.Left;
+        left.Children.Add(_delete);
         Body = new Grid { ColumnSpacing = Ui.Double("Space16") };
         Body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         Body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(2, GridUnitType.Star) });
         Grid.SetColumn(fields, 1);
-        Body.Children.Add(List);
+        Body.Children.Add(left);
         Body.Children.Add(fields);
         List.SelectionChanged += (_, _) => Load();
         _save.Click += (_, _) => Save();

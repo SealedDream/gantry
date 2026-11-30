@@ -41,6 +41,8 @@ public sealed class EditLocalCopies : IDisposable
     private readonly string _base;
     private readonly string _session = Guid.NewGuid().ToString("N");
     private IntPtr _handle = EditLocalNative.bastion_edit_watcher_new();
+    // Active edits by full remote path (ordinal: remote names are case-sensitive). ER-C03.
+    private readonly Dictionary<string, string> _active = new(StringComparer.Ordinal);
 
     public EditLocalCopies(string dataDir) => _base = dataDir;
 
@@ -55,6 +57,17 @@ public sealed class EditLocalCopies : IDisposable
     {
         if (EditLocalNative.bastion_edit_watcher_watch(H, local, remote, out var err) != 0)
             throw new BastionException(LibraryClient.TakeError(err, "could not watch the copy"));
+        _active[remote] = local;
+    }
+
+    /// <summary>The copy of <paramref name="remote"/> already being edited, if it still exists; reopening it must
+    /// not download over unsaved or not-yet-uploaded changes.</summary>
+    public string? ActiveCopy(string remote)
+    {
+        if (!_active.TryGetValue(remote, out var local)) return null;
+        if (File.Exists(local)) return local;
+        _active.Remove(remote);
+        return null;
     }
 
     /// <summary>Copies saved since the last poll; copies that disappeared are dropped by the core.</summary>
@@ -62,6 +75,9 @@ public sealed class EditLocalCopies : IDisposable
     {
         var json = LibraryClient.TakeString(EditLocalNative.bastion_edit_watcher_poll(H, out var err), err);
         using var doc = JsonDocument.Parse(json);
+        if (doc.RootElement.TryGetProperty("gone", out var gone))
+            foreach (var g in gone.EnumerateArray())
+                if (g.TryGetProperty("remote", out var r) && r.GetString() is { } rs) _active.Remove(rs);
         if (!doc.RootElement.TryGetProperty("changed", out var changed)) return [];
         return changed.EnumerateArray()
             .Select(c => new EditCopy(c.GetProperty("local").GetString() ?? "", c.GetProperty("remote").GetString() ?? ""))

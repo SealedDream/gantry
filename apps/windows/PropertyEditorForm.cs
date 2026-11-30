@@ -21,21 +21,19 @@ internal abstract record EditorTarget
 /// For defaults the caption lists the connections a value would reach. Save applies every change through the core,
 /// which validates it; on the first refusal the earlier changes are rolled back and the message shows under the field.
 /// </summary>
-internal sealed class PropertyEditorForm
+internal sealed partial class PropertyEditorForm
 {
     private readonly LibraryClient _library;
     private readonly EditorTarget _target;
     private readonly List<Field> _fields = new();
-    private readonly ListView _pages;
     private readonly TextBox _search;
-    private readonly TextBlock _noMatch;
     /// <summary>Icon and custom properties (connections only).</summary>
     private readonly ItemExtrasPage? _extras;
     private readonly PluginEntryPage? _plugin;
 
     /// <summary>
     /// One editor row: a text box, or for <c>choice</c> a combo box and for <c>toggle</c> a switch (core kinds). <c>Row</c> is
-    /// what the page list and search show or hide; <c>Overridden</c> holds the badge and Reset link, shown while the row has its own value.
+    /// what the tabs and Find show or hide; <c>Overridden</c> is the blue dot (Reset), shown while the row has its own value.
     /// </summary>
     private sealed record Field(PropertyDefDto Def, Control Control, Func<string?> Read, FieldMessage Error, string? Own,
         FrameworkElement Row, FrameworkElement Overridden, InheritFlag Inherit);
@@ -45,6 +43,9 @@ internal sealed class PropertyEditorForm
 
     public FrameworkElement Body { get; }
     public Control? FirstField => _search;
+
+    /// <summary>Saves without closing; the caller puts it in the dialog's command row, left of Cancel and Save.</summary>
+    public Button ApplyButton { get; }
 
     /// <summary>Called after Apply saved the changes without closing, so the caller can save the library and refresh the tree.</summary>
     public Action? Applied { get; init; }
@@ -57,9 +58,11 @@ internal sealed class PropertyEditorForm
     private Func<string?>? _readUser;
 
     /// <param name="plugin">PVE-TLS: the installed type and data folder when the target is a plugin entry.</param>
+    /// <param name="typeLabel">The type's name in the header for a plugin entry ("Proxmox VE"); else the protocol.</param>
+    /// <param name="location">The folder path shown in the header ("Production / Web"), or null at the root.</param>
     public PropertyEditorForm(LibraryClient library, EditorTarget target, IReadOnlyList<CredentialDto>? credentials = null,
         (PluginTypeDto Type, string DataDir)? plugin = null, Action? pluginRuleChanged = null,
-        Func<string, int, Func<ProbeStepDto>?>? pluginLoginTest = null)
+        Func<string, int, Func<ProbeStepDto>?>? pluginLoginTest = null, string? location = null, string? typeLabel = null)
     {
         _library = library;
         _credentials = credentials ?? [];
@@ -73,24 +76,13 @@ internal sealed class PropertyEditorForm
         };
         var byKey = values.ToDictionary(v => v.Key);
 
-        var intro = target switch
-        {
-            EditorTarget.Folder => "Connections and sub-folders inside inherit these unless they set their own.",
-            EditorTarget.Type t => $"Applies to every {t.Label} connection unless a folder or the connection sets its own.",
-            _ => "Leave a field empty to inherit it.",
-        };
-        var introText = Ui.Text(intro, "BodySecondaryTextStyle");
-        introText.TextWrapping = TextWrapping.Wrap;
-
-        _search = new TextBox { PlaceholderText = "Search settings" };
+        _search = new TextBox { PlaceholderText = "Find a setting (Ctrl+F)" };
         AutomationProperties.SetName(_search, "Search settings");
         _search.TextChanged += (_, _) => Filter();
 
-        var list = new StackPanel { Spacing = Ui.Double("Space12") };
-        var categories = new List<string>();
         foreach (var group in defs.GroupBy(PageOf))
         {
-            categories.Add(group.Key);
+            var section = AddSection(group.Key);
             foreach (var def in group)
             {
                 byKey.TryGetValue(def.Key, out var v);
@@ -108,27 +100,25 @@ internal sealed class PropertyEditorForm
                 };
                 AutomationProperties.SetName(control, def.Label);
                 AutomationProperties.SetHelpText(control, def.Help);
-                var caption = Ui.Text(Caption(def, v), "CaptionSecondaryTextStyle");
-                caption.TextWrapping = TextWrapping.Wrap;
-                var overridden = OverriddenRow(def, control, inherit);
-                overridden.Visibility = v?.Own is null ? Visibility.Collapsed : Visibility.Visible;
-                var row = new StackPanel { Spacing = 2, Children = { control, overridden, caption, error.Element } };
-                if (def.Key == AlgorithmsKey && control is TextBox algorithms) row.Children.Insert(1, AlgorithmsPreview(algorithms, v));
+                var dot = ResetDot(def, control, inherit, v);
+                dot.Visibility = v?.Own is null ? Visibility.Collapsed : Visibility.Visible;
+                var below = new List<FrameworkElement>();
+                if (def.Key == AlgorithmsKey && control is TextBox algorithms) below.Add(AlgorithmsPreview(algorithms, v));
+                below.Add(error.Element);
+                FrameworkElement row = FieldRow(def.Label, SourceText(v), Caption(def, v), control, below, dot);
                 if (def.Key == "username" && target is EditorTarget.Connection)
                 {
-                    // Same row as the user name, so the page filter keeps them together and nothing typed is lost
-                    // when switching pages (a hidden row keeps its value).
-                    _password = new PasswordBox { Header = "Password", PlaceholderText = "Unchanged" };
+                    // Its own row under the user name, kept together with it by tabs and Find, so nothing typed is lost
+                    // when switching tabs (a hidden row keeps its value).
+                    _password = new PasswordBox { PlaceholderText = "Unchanged" };
                     AutomationProperties.SetName(_password, "Password");
                     AutomationProperties.SetHelpText(_password, "Saved encrypted in this library and used when connecting, so no password is asked.");
-                    row.Children.Add(_password);
-                    var note = Ui.Text("Saved encrypted in this library; connecting will not ask again.", "CaptionSecondaryTextStyle");
-                    note.TextWrapping = TextWrapping.Wrap; // was clipped at the field width
-                    row.Children.Add(note);
+                    var passwordRow = FieldRow("Password", null, "Saved encrypted in this library; connecting will not ask again.", _password, [], null);
+                    row = new StackPanel { Children = { row, passwordRow } };
                     _readUser = read;
                 }
-                list.Children.Add(row);
-                _fields.Add(new Field(def, control, () => inherit.On ? null : read(), error, v?.Own, row, overridden, inherit));
+                section.Add(row);
+                _fields.Add(new Field(def, control, () => inherit.On ? null : read(), error, v?.Own, row, dot, inherit));
             }
         }
 
@@ -140,43 +130,32 @@ internal sealed class PropertyEditorForm
                 RuleChanged = pluginRuleChanged,
                 LoginTest = pluginLoginTest,
             };
-            categories.Insert(0, _plugin.PageName);
-            list.Children.Insert(0, _plugin.Body);
+            AddSection(_plugin.PageName, _plugin.Body, first: true);
         }
 
         if (target is EditorTarget.Connection conn)
         {
             _extras = new ItemExtrasPage(library, conn.Id, conn.OwnIcon);
-            categories.Add(ItemExtrasPage.PageName);
-            list.Children.Add(_extras.Body);
+            AddSection(ItemExtrasPage.PageName, _extras.Body);
         }
 
-        _pages = new ListView { ItemsSource = categories, SelectionMode = ListViewSelectionMode.Single, Width = 168 };
-        AutomationProperties.SetName(_pages, "Setting pages");
-        _pages.SelectionChanged += (_, _) => Filter();
-        _noMatch = Ui.Text("No setting matches.", "BodySecondaryTextStyle");
-        _noMatch.Visibility = Visibility.Collapsed;
-
-        var fields = new ScrollViewer { Content = new StackPanel { Spacing = Ui.Double("Space12"), Children = { list, _noMatch } },
-            MaxHeight = 420, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Padding = new Thickness(0, 0, 12, 0) };
-        var columns = new Grid { ColumnSpacing = Ui.Double("Space12") };
-        columns.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        columns.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        Grid.SetColumn(fields, 1);
-        columns.Children.Add(_pages);
-        columns.Children.Add(fields);
-
-        var apply = new Button { Content = "Apply" };
-        AutomationProperties.SetHelpText(apply, "Save the changes and keep the dialog open");
-        apply.Click += (_, _) =>
+        ApplyButton = new Button { Content = "Apply" };
+        AutomationProperties.SetHelpText(ApplyButton, "Save the changes and keep the dialog open");
+        ApplyButton.Click += (_, _) =>
         {
             if (!Apply()) return;
             Applied?.Invoke();
             Refresh();
         };
 
-        Body = new StackPanel { Spacing = Ui.Double("Space8"), Children = { introText, _search, columns, apply } };
-        _pages.SelectedIndex = categories.Count > 0 ? 0 : -1;
+        var hint = target switch
+        {
+            EditorTarget.Folder => "Connections and sub-folders inside inherit these unless they set their own.",
+            EditorTarget.Type t => $"Applies to every {t.Label} connection unless a folder or the connection sets its own.",
+            _ => "Grey values are inherited.",
+        } + " A blue dot marks a value set here: click it to inherit again.";
+        Body = BuildSheet(Header(target, byKey, location, typeLabel), hint);
+        SelectPage(0);
     }
 
     /// <summary>Page title for the Fonts page (E2, same as Native Mac #1129).</summary>
@@ -190,63 +169,58 @@ internal sealed class PropertyEditorForm
         _ => def.Category,
     };
 
-    /// <summary>"Overridden" and a Reset link that empties the field, so Save or Apply hands the key back to inheritance.</summary>
-    private static FrameworkElement OverriddenRow(PropertyDefDto def, Control control, InheritFlag inherit)
+    /// <summary>
+    /// The blue dot beside a field with its own value (owner pick B, 2026-11-28): its tooltip says what it means, a click
+    /// (or Enter) empties the field so Save or Apply hands the key back to inheritance, and the row's context menu does the
+    /// same. A HyperlinkButton named "Reset …", as the old link was, so keyboard users and UI Automation reach it.
+    /// </summary>
+    private FrameworkElement ResetDot(PropertyDefDto def, Control control, InheritFlag inherit, PropertyValueDto? v)
     {
-        var badge = Ui.Text("Overridden", "CaptionTextStyle");
-        var reset = new HyperlinkButton { Content = "Reset", Padding = new Thickness(4, 0, 4, 0) };
-        AutomationProperties.SetName(reset, $"Reset {def.Label}");
-        var panel = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, Children = { badge, reset } };
-        reset.Click += (_, _) =>
+        var dot = new HyperlinkButton
+        {
+            Width = DotTarget, Height = DotTarget, Padding = new Thickness(0), MinWidth = 0, MinHeight = 0,
+            HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
+        };
+        var mark = new Microsoft.UI.Xaml.Shapes.Ellipse { Width = DotSize, Height = DotSize };
+        Themed(mark, "AccentBrush", b => mark.Fill = b);
+        dot.Content = mark;
+        AutomationProperties.SetName(dot, $"Reset {def.Label}");
+        ToolTipService.SetToolTip(dot, $"Set here. Click to inherit again{InheritedFrom(v)}.");
+        dot.Click += (_, _) =>
         {
             if (control is TextBox box) box.Text = "";
             else if (control is TagTokens tags) tags.Clear();
             else if (control is ComboBox combo && def.Kind is "gateway" or "terminaltheme" or "credential") combo.SelectedIndex = 0;
+            else if (control is ContentControl { Content: StackPanel { Children: [ComboBox picker, ..] } }) picker.SelectedIndex = 0; // credential picker + filter
             else if (control is ComboBox { IsEditable: true } free) { free.SelectedIndex = -1; free.Text = ""; }
             inherit.On = control is not (TextBox or TagTokens) && def.Kind is not ("gateway" or "terminaltheme" or "credential");
-            panel.Visibility = Visibility.Collapsed;
+            dot.Visibility = Visibility.Collapsed;
+            control.Focus(FocusState.Programmatic);
         };
-        return panel;
+        return dot;
     }
+
+    /// <summary>" from Production", " from the SSH defaults", or "" when nothing is inherited.</summary>
+    private static string InheritedFrom(PropertyValueDto? v) => v?.Source switch
+    {
+        "inherited" when v.From is { Length: > 0 } f => $" from {f}",
+        "typedefault" => $" from the {v.From?.ToUpperInvariant()} defaults",
+        "builtin" => " (built-in value)",
+        _ => "",
+    };
+
+    /// <summary>The short grey line under a label while the value is inherited: "from Production", "built-in".</summary>
+    private static string? SourceText(PropertyValueDto? v) => v is null || v.Own is not null ? null : v.Source switch
+    {
+        "inherited" when v.From is { Length: > 0 } f => $"from {f}",
+        "typedefault" => $"{v.From?.ToUpperInvariant()} defaults",
+        "builtin" => "built-in",
+        _ => null,
+    };
 
     /// <summary>The text field <paramref name="key"/> holds now (saved or typed), or null.</summary>
     private string? FieldText(string key) =>
         _fields.FirstOrDefault(f => f.Def.Key == key) is { } f && f.Read() is { Length: > 0 } t ? t.Trim() : null;
-
-    /// <summary>With search text, every matching setting from all pages; otherwise the selected page.</summary>
-    private void Filter()
-    {
-        var query = _search.Text.Trim();
-        var page = _pages.SelectedItem as string;
-        var shown = 0;
-        foreach (var f in _fields)
-        {
-            var visible = query.Length > 0
-                ? f.Def.Label.Contains(query, StringComparison.OrdinalIgnoreCase) || f.Def.Help.Contains(query, StringComparison.OrdinalIgnoreCase)
-                    || f.Def.Key.Contains(query, StringComparison.OrdinalIgnoreCase)
-                : PageOf(f.Def) == page;
-            f.Row.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
-            if (visible) shown++;
-        }
-        if (_plugin is not null)
-        {
-            var visible = query.Length > 0
-                ? "certificate tls test".Contains(query, StringComparison.OrdinalIgnoreCase)
-                : page == _plugin.PageName;
-            _plugin.Body.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
-            if (visible) shown++;
-        }
-        if (_extras is not null)
-        {
-            var visible = query.Length > 0
-                ? "icon custom properties".Contains(query, StringComparison.OrdinalIgnoreCase)
-                : page == ItemExtrasPage.PageName;
-            _extras.Body.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
-            if (visible) shown++;
-        }
-        _pages.Opacity = query.Length > 0 ? 0.5 : 1;
-        _noMatch.Visibility = shown == 0 ? Visibility.Visible : Visibility.Collapsed;
-    }
 
     /// <summary>After Apply: the saved values become each field's own value, so Unchanged and the badges start from them.</summary>
     private void Refresh()
@@ -266,7 +240,6 @@ internal sealed class PropertyEditorForm
         var multi = def.Kind == "multiline";
         var box = new TextBox
         {
-            Header = def.Label,
             Text = v?.Own ?? "",
             PlaceholderText = v?.Own is null && v?.Effective is { } eff ? eff : "",
             IsSpellCheckEnabled = multi,
@@ -321,7 +294,7 @@ internal sealed class PropertyEditorForm
     private static (Control, Func<string?>) TagsField(PropertyDefDto def, PropertyValueDto? v, FieldMessage error)
     {
         var placeholder = v?.Own is null && v?.Effective is { } eff ? eff : null;
-        var tags = new TagTokens(def.Label, v?.Own, placeholder);
+        var tags = new TagTokens("", v?.Own, placeholder);
         tags.Changed += (_, _) => error.Hide();
         return (tags, () => tags.Value);
     }
@@ -332,7 +305,7 @@ internal sealed class PropertyEditorForm
         var options = def.Key == LocalShells.ShellKey
             ? LocalShells.Options(LocalShells.Distros(), includeHidden: false, v?.Own ?? v?.Effective).Select(o => new PropertyOptionDto(o.Id, o.Label)).ToList()
             : def.Options ?? [];
-        var combo = new ComboBox { Header = def.Label, ItemsSource = options.Select(o => o.Label).ToList(), HorizontalAlignment = HorizontalAlignment.Stretch };
+        var combo = new ComboBox { ItemsSource = options.Select(o => o.Label).ToList(), HorizontalAlignment = HorizontalAlignment.Stretch };
         combo.SelectedIndex = options.FindIndex(o => o.Id == (v?.Own ?? v?.Effective));
         combo.SelectionChanged += (_, _) => { error.Hide(); inherit.On = false; };
         if (def.Key == HostColorKey) return FreeChoice(combo, options, v, error, inherit);
@@ -387,9 +360,34 @@ internal sealed class PropertyEditorForm
             ids.Add(own);
             labels.Add(_credentials.Count == 0 ? "Locked credential" : "Missing credential");
         }
-        var combo = new ComboBox { Header = def.Label, ItemsSource = labels, HorizontalAlignment = HorizontalAlignment.Stretch, SelectedIndex = Math.Max(0, ids.IndexOf(v?.Own)) };
+        // CRED-PICK: a filter box narrows the list as the user types; Enter chooses the first match. The shown rows map
+        // back to `ids` through `shown`, and the current choice always stays in the list.
+        var shown = Enumerable.Range(0, ids.Count).ToList();
+        var combo = new ComboBox { ItemsSource = labels, HorizontalAlignment = HorizontalAlignment.Stretch, SelectedIndex = Math.Max(0, ids.IndexOf(v?.Own)) };
+        string? Chosen() => combo.SelectedIndex is >= 0 and var i && i < shown.Count ? ids[shown[i]] : null;
+        AutomationProperties.SetName(combo, def.Label); // the label sits beside the picker now; UIA and screen readers still read "Credential"
         combo.SelectionChanged += (_, _) => error.Hide();
-        return (combo, () => combo.SelectedIndex > 0 ? ids[combo.SelectedIndex] : null);
+        var filter = new TextBox { PlaceholderText = "Filter credentials", MinWidth = 160 };
+        AutomationProperties.SetName(filter, "Filter credentials");
+        ToolTipService.SetToolTip(filter, "Type part of a credential or username; Enter chooses the first match");
+        filter.TextChanged += (_, _) =>
+        {
+            var keep = Chosen();
+            shown = CredentialFilter.Rows(ids, labels, _credentials, filter.Text, keep);
+            combo.ItemsSource = shown.Select(i => labels[i]).ToList();
+            combo.SelectedIndex = Math.Max(0, shown.FindIndex(i => ids[i] == keep));
+        };
+        filter.KeyDown += (_, e) =>
+        {
+            if (e.Key != Windows.System.VirtualKey.Enter) return;
+            var first = CredentialFilter.FirstMatch(ids, shown, Chosen());
+            if (first is { } row) combo.SelectedIndex = row;
+            e.Handled = true;
+        };
+        var panel = new StackPanel { Spacing = 4 };
+        panel.Children.Add(combo);
+        panel.Children.Add(filter);
+        return (new ContentControl { Content = panel, HorizontalContentAlignment = HorizontalAlignment.Stretch, HorizontalAlignment = HorizontalAlignment.Stretch, IsTabStop = false }, Chosen);
     }
 
     private (Control, Func<string?>) GatewayField(PropertyDefDto def, PropertyValueDto? v, FieldMessage error)
@@ -409,7 +407,7 @@ internal sealed class PropertyEditorForm
             ids.Add(own);
             labels.Add("Missing gateway");
         }
-        var combo = new ComboBox { Header = def.Label, ItemsSource = labels, HorizontalAlignment = HorizontalAlignment.Stretch, SelectedIndex = Math.Max(0, ids.IndexOf(v?.Own)) };
+        var combo = new ComboBox { ItemsSource = labels, HorizontalAlignment = HorizontalAlignment.Stretch, SelectedIndex = Math.Max(0, ids.IndexOf(v?.Own)) };
         combo.SelectionChanged += (_, _) => error.Hide();
         return (combo, () => combo.SelectedIndex > 0 ? ids[combo.SelectedIndex] : null);
     }
@@ -428,7 +426,7 @@ internal sealed class PropertyEditorForm
         var labels = new List<string> { v?.Own is null && v?.Effective is { Length: > 0 } eff ? $"Inherited ({Name(eff)})" : "App theme" };
         foreach (var (id, name) in themes) { ids.Add(id); labels.Add(name); }
         if (v?.Own is { Length: > 0 } own && !ids.Contains(own)) { ids.Add(own); labels.Add("Missing theme"); }
-        var combo = new ComboBox { Header = def.Label, ItemsSource = labels, HorizontalAlignment = HorizontalAlignment.Stretch, SelectedIndex = Math.Max(0, ids.IndexOf(v?.Own)) };
+        var combo = new ComboBox { ItemsSource = labels, HorizontalAlignment = HorizontalAlignment.Stretch, SelectedIndex = Math.Max(0, ids.IndexOf(v?.Own)) };
         combo.SelectionChanged += (_, _) => error.Hide();
         return (combo, () => combo.SelectedIndex > 0 ? ids[combo.SelectedIndex] : null);
     }
@@ -439,7 +437,7 @@ internal sealed class PropertyEditorForm
     /// <summary>On or off, stored as <c>true</c> / <c>false</c> as the core parses it.</summary>
     private static (Control, Func<string?>) ToggleField(PropertyDefDto def, PropertyValueDto? v, FieldMessage error, InheritFlag inherit)
     {
-        var toggle = new ToggleSwitch { Header = def.Label, IsOn = (v?.Own ?? v?.Effective) == "true" };
+        var toggle = new ToggleSwitch { IsOn = (v?.Own ?? v?.Effective) == "true" };
         toggle.Toggled += (_, _) => { error.Hide(); inherit.On = false; };
         return (toggle, () => toggle.IsOn ? "true" : "false");
     }
@@ -479,8 +477,7 @@ internal sealed class PropertyEditorForm
     {
         if (row.Visibility == Visibility.Visible) return;
         _search.Text = "";
-        _pages.SelectedItem = PageOf(def);
-        Filter();
+        SelectPage(PageOf(def));
     }
 
     private static string? Normal(string text) => string.IsNullOrWhiteSpace(text) ? null : text.Trim();
@@ -530,12 +527,12 @@ internal sealed class PropertyEditorForm
         }
         if (_plugin is not null && !_plugin.Apply())
         {
-            _pages.SelectedItem = _plugin.PageName;
+            SelectPage(_plugin.PageName);
             return false;
         }
         if (_extras is not null && !_extras.Apply())
         {
-            _pages.SelectedItem = ItemExtrasPage.PageName;
+            SelectPage(ItemExtrasPage.PageName);
             return false;
         }
         if (_password is { Password.Length: > 0 } typed && SavePassword is { } save)

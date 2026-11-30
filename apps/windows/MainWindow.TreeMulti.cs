@@ -1,4 +1,4 @@
-using Bastion.Shell.Interop;
+﻿using Bastion.Shell.Interop;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
@@ -42,7 +42,6 @@ public sealed partial class MainWindow
         _inspectorStale = false;
         ReleaseNotes();
         InspectorBody.Children.Clear();
-        InspectorFooter.Visibility = Visibility.Collapsed;
         InspectorKind.Visibility = InspectorActions.Visibility = Visibility.Collapsed;
         InspectorTitle.Text = $"{items.Count} selected";
         if (items.Any(i => i.IsFolder))
@@ -118,7 +117,7 @@ public sealed partial class MainWindow
         names.TextWrapping = TextWrapping.Wrap;
         AutomationProperties.SetAutomationId(names, "tree-delete-names");
         body.Children.Add(new ScrollViewer { Content = names, MaxHeight = Ui.Double("DialogWidth") / 2 });
-        if (!await ShowModal($"Delete {items.Count} items?", body, primary: "Delete", cancel: "Cancel", focusCancel: true)) return;
+        if (!await ShowModal($"Delete {items.Count} items?", body, primary: "Delete", cancel: "Cancel", focusCancel: true, destructive: true)) return;
         var parentId = items[0].ParentId;
         // A folder's contents go with it: skip rows inside a selected folder so nothing is trashed twice.
         var ids = items.Select(i => i.Id).ToHashSet();

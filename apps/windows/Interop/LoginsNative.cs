@@ -74,6 +74,13 @@ internal static class LoginsNative
     [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
     internal static extern int bastion_credentials_edit_login(IntPtr v, IntPtr lib, [MarshalAs(U8)] string connectionId, [MarshalAs(U8)] string credentialId, int op, out IntPtr err);
 
+    // ABI 151: a node's own ordered logins (a folder's main key, then its backups) and their order.
+    [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern IntPtr bastion_credentials_node_logins_json(IntPtr v, IntPtr lib, [MarshalAs(U8)] string nodeId, out IntPtr err);
+
+    [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int bastion_credentials_reorder_logins(IntPtr v, IntPtr lib, [MarshalAs(U8)] string nodeId, [MarshalAs(U8)] string orderJson, out IntPtr err);
+
     [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
     internal static extern IntPtr bastion_credentials_release_login_json(IntPtr v, IntPtr lib, [MarshalAs(U8)] string connectionId, [MarshalAs(U8)] string credentialId, out IntPtr err);
 }
@@ -95,6 +102,28 @@ public sealed partial class CredentialStore
 
     /// <summary>Make a login the connection's default. Save the library.</summary>
     public void MakeDefaultLogin(LibraryClient library, string connectionId, string credentialId) => EditLogin(library, connectionId, credentialId, LoginMakeDefault);
+
+    /// <summary>A connection's or a folder's own logins in order (credential ids). A folder's first is its main key;
+    /// the rest are backups its connections try in that order when a key is refused.</summary>
+    public IReadOnlyList<string> NodeLogins(LibraryClient library, string nodeId)
+    {
+        var json = TakeString(LoginsNative.bastion_credentials_node_logins_json(H, library.NativeHandle, nodeId, out var err), err);
+        using var doc = JsonDocument.Parse(json);
+        return doc.RootElement.EnumerateArray().Select(e => e.GetString() ?? "").Where(id => id.Length > 0).ToList();
+    }
+
+    /// <summary>Put a connection's or a folder's logins in this order (each of its logins once). Save the library.</summary>
+    public void ReorderLogins(LibraryClient library, string nodeId, IReadOnlyList<string> order)
+    {
+        using var buffer = new MemoryStream();
+        using (var w = new Utf8JsonWriter(buffer))
+        {
+            w.WriteStartArray();
+            foreach (var id in order) w.WriteStringValue(id);
+            w.WriteEndArray();
+        }
+        Check(LoginsNative.bastion_credentials_reorder_logins(H, library.NativeHandle, nodeId, System.Text.Encoding.UTF8.GetString(buffer.ToArray()), out var err), err, "could not change the order of the logins");
+    }
 
     private void EditLogin(LibraryClient library, string connectionId, string credentialId, int op) =>
         Check(LoginsNative.bastion_credentials_edit_login(H, library.NativeHandle, connectionId, credentialId, op, out var err), err, "could not change the logins");

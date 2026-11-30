@@ -10,8 +10,6 @@ using Windows.System;
 
 namespace Bastion.Shell;
 
-public enum RemoteButton { Left, Right, Middle, WheelUp, WheelDown }
-
 /// <summary>What <see cref="RemoteDesktopView"/> needs from a protocol (RDP or VNC), as RemoteDesktop on macOS.</summary>
 public interface IRemoteDesktop : IDisposable
 {
@@ -55,6 +53,7 @@ public sealed partial class RemoteDesktopView : UserControl, IDisposable
     private int _width, _height;
     private bool _closed;
     private readonly RdpClipboard? _clipboard;
+    private readonly RemoteButtonGate _buttons;
 
     /// <summary>Raised once when the server or network ends the session.</summary>
     public event EventHandler<string>? Closed;
@@ -65,6 +64,7 @@ public sealed partial class RemoteDesktopView : UserControl, IDisposable
     {
         _desktop = desktop;
         _fit = fit;
+        _buttons = new RemoteButtonGate(desktop.MouseMove, (b, down) => { desktop.MouseButton(b, down); TestHooks.LogDesktopButton(b, down); });
         if (fit == DesktopFit.Fixed) _image.Stretch = Stretch.Fill; // sized to 1:1 device pixels in Poll
         if (desktop is RdpDesktop rdp) _clipboard = new RdpClipboard(rdp.Session);
         IsTabStop = true;
@@ -81,20 +81,21 @@ public sealed partial class RemoteDesktopView : UserControl, IDisposable
         Loaded += (_, _) => { _timer.Start(); Poll(); };
         Unloaded += (_, _) => { _timer.Stop(); _resizeTimer.Stop(); };
         PointerMoved += (_, e) => { if (Map(e) is { } p) _desktop.MouseMove(p.X, p.Y); };
-        PointerPressed += (_, e) => { Focus(FocusState.Pointer); CapturePointer(e.Pointer); Button(e, true); };
-        PointerReleased += (_, e) => { Button(e, false); ReleasePointerCapture(e.Pointer); };
+        PointerPressed += (_, e) => { Focus(FocusState.Pointer); if (Button(e, true)) CapturePointer(e.Pointer); };
+        PointerReleased += (_, e) => { Button(e, false); if (_buttons.HeldCount == 0) ReleasePointerCapture(e.Pointer); };
+        // ER-W06: capture lost (tab change, focus change, window switch) mid-drag: release what was sent, nothing else.
+        PointerCaptureLost += (_, _) => _buttons.ReleaseAll();
+        PointerCanceled += (_, _) => _buttons.ReleaseAll();
         PointerWheelChanged += (_, e) =>
         {
             var delta = e.GetCurrentPoint(this).Properties.MouseWheelDelta;
-            var b = delta > 0 ? RemoteButton.WheelUp : RemoteButton.WheelDown;
-            _desktop.MouseButton(b, true);
-            _desktop.MouseButton(b, false);
+            if (delta != 0) _buttons.Wheel(delta > 0, Map(e));
             e.Handled = true;
         };
         KeyDown += (_, e) => Key(e, true);
         KeyUp += (_, e) => Key(e, false);
         CharacterReceived += (_, e) => { if (_desktop.Character(e.Character)) e.Handled = true; };
-        LostFocus += (_, _) => (_desktop as RdpDesktop)?.ReleaseAll();
+        LostFocus += (_, _) => { _buttons.ReleaseAll(); (_desktop as RdpDesktop)?.ReleaseAll(); };
     }
 
     private double RasterScale => XamlRoot?.RasterizationScale is > 0 and var s ? s : 1.0;
@@ -185,7 +186,9 @@ public sealed partial class RemoteDesktopView : UserControl, IDisposable
         return DesktopFitRules.ToDesktop(_fit, _width, _height, ActualWidth, ActualHeight, RasterScale, pos.X, pos.Y);
     }
 
-    private void Button(PointerRoutedEventArgs e, bool down)
+    /// <summary>ER-W06: a press goes to the server only inside the picture; a release only for a button that was sent.
+    /// Returns true when a press was sent.</summary>
+    private bool Button(PointerRoutedEventArgs e, bool down)
     {
         RemoteButton? button = e.GetCurrentPoint(this).Properties.PointerUpdateKind switch
         {
@@ -194,10 +197,10 @@ public sealed partial class RemoteDesktopView : UserControl, IDisposable
             PointerUpdateKind.MiddleButtonPressed or PointerUpdateKind.MiddleButtonReleased => RemoteButton.Middle,
             _ => null,
         };
-        if (button is not { } b) return;
-        if (Map(e) is { } p) _desktop.MouseMove(p.X, p.Y);
-        _desktop.MouseButton(b, down);
-        e.Handled = true;
+        if (button is not { } b) return false;
+        var sent = down ? _buttons.Press(b, Map(e)) : _buttons.Release(b, Map(e));
+        if (sent) e.Handled = true;
+        return down && sent;
     }
 
     private void Key(KeyRoutedEventArgs e, bool down)

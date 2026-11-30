@@ -251,7 +251,8 @@ impl CredentialVault {
             .collect())
     }
 
-    /// Add a saved credential to a connection's logins (the default when it has none). Save the library.
+    /// Add a saved credential to a connection's or a folder's logins (the default, or a folder's
+    /// main login, when it has none; else the last backup). Save the library.
     pub fn add_login(&self, library: Arc<Library>, connection_id: String, credential_id: String) -> FfiResult<()> {
         let (conn, cred) = (parse_id(&connection_id)?, parse_id(&credential_id)?);
         let mut doc = library.lock();
@@ -271,6 +272,19 @@ impl CredentialVault {
         let mut doc = library.lock();
         let vault = self.lock();
         Ok(logins::set_default_login(&mut doc, &vault, conn, cred)?)
+    }
+
+    /// A connection's or a folder's own logins in order (a folder's main login first, then its
+    /// backups, which its children try in that order). Credential ids.
+    pub fn node_logins(&self, library: Arc<Library>, node_id: String) -> FfiResult<Vec<String>> {
+        Ok(logins::node_logins(&library.lock(), parse_id(&node_id)?)?.into_iter().map(|c| c.to_string()).collect())
+    }
+
+    /// Put a connection's or a folder's logins in `order` (exactly the ones it has). Save the library.
+    pub fn reorder_logins(&self, library: Arc<Library>, node_id: String, order: Vec<String>) -> FfiResult<()> {
+        let node = parse_id(&node_id)?;
+        let order = order.iter().map(|c| parse_id(c)).collect::<FfiResult<Vec<_>>>()?;
+        Ok(logins::reorder_logins(&mut library.lock(), node, &order)?)
     }
 
     /// The password of one of the connection's password logins, for the in-process RDP client.

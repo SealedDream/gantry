@@ -40,13 +40,17 @@ public sealed partial class MainWindow
 
     private static StackPanel AlgorithmFailureBody(string message, NoCommonAlgorithmDto? outcome)
     {
-        var panel = new StackPanel { Spacing = Ui.Double("Space8"), MaxWidth = 460 };
-        panel.Children.Add(ErrorText(message));
-        if (outcome is null) return panel;
-        panel.Children.Add(Labelled($"The server offers ({KindLabel(outcome.Kind)})", string.Join(", ", outcome.ServerOffers)));
+        // Design audit U17: the panel follows the dialog's width; each algorithm is one line, weak ones marked.
+        var panel = new StackPanel { Spacing = Ui.Double("Space8") };
+        // The core's message repeats the lists below in prose (owner rule: no doubled messages), so with a parsed
+        // outcome the sheet shows one line and the lists; the raw message only when there is nothing to list.
+        if (outcome is null) { panel.Children.Add(ErrorText(message)); return panel; }
+        panel.Children.Add(ErrorText($"No algorithm in common with the server for {KindLabel(outcome.Kind)}."));
+        var weak = outcome.WeakAllowable.ToHashSet(StringComparer.Ordinal);
+        panel.Children.Add(Labelled($"The server offers ({KindLabel(outcome.Kind)})", outcome.ServerOffers, weak));
         if (outcome.WeakAllowable.Count > 0)
         {
-            panel.Children.Add(Labelled("Allowing turns on", string.Join(", ", outcome.WeakAllowable)));
+            panel.Children.Add(Labelled("Allowing turns on", outcome.WeakAllowable, weak));
             var warn = Ui.Text("These are weak. Allow them only for a host you cannot upgrade; the setting is saved on this connection under Properties › Advanced › Algorithms.", "CaptionSecondaryTextStyle");
             warn.TextWrapping = TextWrapping.Wrap;
             panel.Children.Add(warn);
@@ -54,12 +58,31 @@ public sealed partial class MainWindow
         return panel;
     }
 
-    private static StackPanel Labelled(string label, string value)
+    /// <summary>A caption, then one algorithm per line (mono), "weak" beside the weak ones; long lists scroll.</summary>
+    private static StackPanel Labelled(string label, IReadOnlyList<string> names, IReadOnlySet<string> weak)
     {
-        var text = ErrorText(value);
-        text.FontFamily = new Microsoft.UI.Xaml.Media.FontFamily("Cascadia Mono, Consolas");
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(text, label);
-        return new StackPanel { Spacing = 2, Children = { Ui.Text(label, "CaptionSecondaryTextStyle"), text } };
+        var mono = new Microsoft.UI.Xaml.Media.FontFamily("Cascadia Mono, Consolas");
+        var rows = new Grid { ColumnSpacing = Ui.Double("Space12") };
+        rows.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        rows.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        for (var i = 0; i < names.Count; i++)
+        {
+            rows.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            var name = Ui.Text(names[i], "BodyTextStyle");
+            name.FontFamily = mono;
+            name.IsTextSelectionEnabled = true;
+            Grid.SetRow(name, i);
+            rows.Children.Add(name);
+            if (!weak.Contains(names[i])) continue;
+            var mark = Ui.Text("weak", "CaptionSecondaryTextStyle");
+            mark.VerticalAlignment = VerticalAlignment.Center;
+            Grid.SetRow(mark, i);
+            Grid.SetColumn(mark, 1);
+            rows.Children.Add(mark);
+        }
+        var list = new ScrollViewer { Content = rows, MaxHeight = Ui.Double("DialogWidth") / 2, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(list, label + ": " + string.Join(", ", names));
+        return new StackPanel { Spacing = Ui.Double("Space4"), Children = { Ui.Text(label, "CaptionSecondaryTextStyle"), list } };
     }
 
     internal static string KindLabel(string kind) => kind switch

@@ -1,7 +1,7 @@
 schema = 1
 id = "dev.gantry.kubernetes"
 name = "Kubernetes"
-version = "0.1.0"
+version = "0.1.1"
 api = "1.4"
 publisher = "Gantry"
 description = "Kubernetes pods, deployments, services, nodes and logs. Delete, scale and restart when the entry allows changes."

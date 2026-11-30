@@ -93,7 +93,8 @@ const DDL: NodeId = 40;
 const DATA_TAB: NodeId = 41;
 const DATA_BAR: NodeId = 42;
 const FILTER: NodeId = 43;
-const APPLY: NodeId = 44;
+/// The Data tab's page line: the row count, then Previous and Next page at its right end.
+const PAGE_BAR: NodeId = 44;
 const PREV: NodeId = 45;
 const NEXT: NodeId = 46;
 const DATA_STATUS: NodeId = 47;
@@ -146,10 +147,10 @@ pub fn view_nodes(sql: &str) -> Vec<ui::Node> {
     assert_eq!(b.add(SQL_TAB, Component::Split(ui::Axis::Vertical)), SQL_SPLIT);
     assert_eq!(b.add(SQL_SPLIT, ui::stack()), EDITOR_TOP);
     assert_eq!(b.add(EDITOR_TOP, Component::Toolbar), EDITOR_BAR);
-    assert_eq!(b.add(EDITOR_BAR, ui::button("Run")), RUN);
-    assert_eq!(b.add(EDITOR_BAR, ui::button("Cancel")), CANCEL);
-    assert_eq!(b.add(EDITOR_BAR, ui::button("Explain")), EXPLAIN);
-    assert_eq!(b.add(EDITOR_BAR, ui::button("Explain Analyze")), ANALYZE);
+    assert_eq!(b.add(EDITOR_BAR, ui::icon_button("Run", "run", true)), RUN);
+    assert_eq!(b.add(EDITOR_BAR, ui::icon_button("Cancel", "stop", true)), CANCEL);
+    assert_eq!(b.add(EDITOR_BAR, ui::icon_button("Explain", "explain", true)), EXPLAIN);
+    assert_eq!(b.add(EDITOR_BAR, ui::icon_button("Explain Analyze", "explain-analyze", true)), ANALYZE);
     assert_eq!(b.add(EDITOR_BAR, Component::Toggle(ToggleField { label: "Allow changes".into(), value: false })), CHANGES);
     assert_eq!(b.add(EDITOR_BAR, number("Row limit", DEFAULT_MAX_ROWS as f64, MAX_ROWS_LIMIT as f64)), LIMIT);
     assert_eq!(b.add(EDITOR_BAR, number("Timeout (s)", DEFAULT_TIMEOUT_SECS as f64, MAX_TIMEOUT_SECS as f64)), TIMEOUT);
@@ -159,11 +160,11 @@ pub fn view_nodes(sql: &str) -> Vec<ui::Node> {
     assert_eq!(b.add(RESULT_TABS, Component::Tab("Results".into())), RESULTS_TAB);
     assert_eq!(b.add(RESULTS_TAB, Component::Toolbar), RESULTS_BAR);
     assert_eq!(b.add(RESULTS_BAR, set_picker(&[], 0)), SET_PICK);
-    assert_eq!(b.add(RESULTS_BAR, ui::button("Copy")), COPY);
-    assert_eq!(b.add(RESULTS_BAR, ui::button("Export CSV")), EXPORT);
+    assert_eq!(b.add(RESULTS_BAR, ui::icon_button("Copy", "copy", true)), COPY);
+    assert_eq!(b.add(RESULTS_BAR, ui::icon_button("Export CSV", "export", true)), EXPORT);
     assert_eq!(b.add(RESULTS_TAB, results_table(None)), RESULTS);
     assert_eq!(b.add(RESULT_TABS, Component::Tab("Messages".into())), MESSAGES_TAB);
-    assert_eq!(b.add(MESSAGES_TAB, ui::label("No messages.")), MESSAGES);
+    assert_eq!(b.add(MESSAGES_TAB, ui::label(NO_MESSAGES)), MESSAGES);
     assert_eq!(b.add(RESULT_TABS, Component::Tab("Plan".into())), PLAN_TAB);
     assert_eq!(b.add(PLAN_TAB, ui::label("Explain or Explain Analyze shows the plan here.")), PLAN_STATUS);
     assert_eq!(b.add(PLAN_TAB, plan_tree()), PLAN);
@@ -177,13 +178,51 @@ pub fn view_nodes(sql: &str) -> Vec<ui::Node> {
     assert_eq!(b.add(DDL_TAB, Component::CodeEditor(ui::CodeEditor { language: "sql".into(), text: String::new(), read_only: true })), DDL);
     assert_eq!(b.add(OBJ_TABS, Component::Tab("Data".into())), DATA_TAB);
     assert_eq!(b.add(DATA_TAB, Component::Toolbar), DATA_BAR);
-    assert_eq!(b.add(DATA_BAR, ui::text_field("Filter (WHERE)", "")), FILTER);
-    assert_eq!(b.add(DATA_BAR, ui::button("Apply")), APPLY);
-    assert_eq!(b.add(DATA_BAR, ui::button("Previous")), PREV);
-    assert_eq!(b.add(DATA_BAR, ui::button("Next")), NEXT);
-    assert_eq!(b.add(DATA_TAB, ui::label("Tables and views show their rows here.")), DATA_STATUS);
+    // Enter in the filter applies it (owner, #1578: no Apply button).
+    assert_eq!(b.add(DATA_BAR, filter_field()), FILTER);
+    assert_eq!(b.add(DATA_TAB, Component::Toolbar), PAGE_BAR);
+    assert_eq!(b.add(PAGE_BAR, page_button(false, false)), PREV);
+    assert_eq!(b.add(PAGE_BAR, page_button(true, false)), NEXT);
+    assert_eq!(b.add(PAGE_BAR, ui::label("Tables and views show their rows here.")), DATA_STATUS);
     assert_eq!(b.add(DATA_TAB, results_table(None)), DATA);
-    b.finish()
+    let mut nodes = b.finish();
+    one_tab_row(&mut nodes);
+    // The row count reads first on its line, the page buttons after it (ids stay in add order).
+    let status = nodes.iter().position(|n| n.id == DATA_STATUS).expect("status node");
+    let line = nodes.remove(status);
+    let prev = nodes.iter().position(|n| n.id == PREV).expect("prev node");
+    nodes.insert(prev, line);
+    nodes
+}
+
+/// Audit U83: one tab row. Properties, DDL and Data sit beside SQL Editor, and the selected
+/// object's name moves into the header. The builder keeps the ids (34 and 36, the old Object
+/// tab and its inner tabs, are dropped), so the tests' anchors stay.
+fn one_tab_row(nodes: &mut Vec<ui::Node>) {
+    nodes.retain(|n| n.id != OBJECT_TAB && n.id != OBJ_TABS);
+    for n in nodes.iter_mut() {
+        match n.id {
+            PROPS_TAB | DDL_TAB | DATA_TAB => n.parent = Some(TABS),
+            OBJ_TITLE => {
+                n.parent = Some(HEADER);
+                n.component = ui::label("");
+            }
+            _ => {}
+        }
+    }
+    let title = nodes.iter().position(|n| n.id == OBJ_TITLE).expect("title node");
+    let node = nodes.remove(title);
+    let after = nodes.iter().position(|n| n.id == TARGET).expect("target node") + 1;
+    nodes.insert(after, node);
+}
+
+fn filter_field() -> Component {
+    Component::TextField(ui::TextField { label: "Filter".into(), value: String::new(), placeholder: "WHERE \u{2026}".into(), multi_line: false })
+}
+
+/// Previous or Next page: an icon button (the label is its tooltip), off when there is no such page.
+fn page_button(next: bool, enabled: bool) -> Component {
+    if next { ui::icon_button("Next page", "next", enabled) } else { ui::icon_button("Previous page", "previous", enabled) }
 }
 
 fn navigator() -> Component {
@@ -201,13 +240,19 @@ fn parent_of(id: NodeId) -> NodeId {
         MESSAGES => MESSAGES_TAB,
         PLAN_STATUS | PLAN => PLAN_TAB,
         STATUS => RESULTS_AREA,
-        OBJ_TITLE => OBJECT_TAB,
+        OBJ_TITLE => HEADER,
         PROPS => PROPS_TAB,
         DDL => DDL_TAB,
-        FILTER..=NEXT => DATA_BAR,
-        DATA_STATUS | DATA => DATA_TAB,
+        FILTER => DATA_BAR,
+        PAGE_BAR | DATA => DATA_TAB,
+        PREV | NEXT | DATA_STATUS => PAGE_BAR,
         _ => 0,
     }
+}
+
+fn page_buttons(view: View, previous: bool, next: bool) {
+    patch(view, PREV, page_button(false, previous));
+    patch(view, NEXT, page_button(true, next));
 }
 
 fn patch(view: View, id: NodeId, component: Component) {
@@ -390,8 +435,8 @@ impl Postgres {
 
     fn status(&self, view: View, text: &str, error: bool) {
         let c = if error { ui::banner(BannerLevel::Error, text) } else { ui::label(text) };
+        // The outcome shows once, here; the Messages tab holds the server's notices.
         patch(view, STATUS, c);
-        patch(view, MESSAGES, ui::label(text));
     }
 
     async fn run(self: Rc<Self>, view: View, sql: String) {
@@ -434,6 +479,7 @@ impl Postgres {
             client.transport().0.clear_abort();
         }
         let ran_whole = self.with(view, |s| s.sql.trim() == sql.trim()).unwrap_or(false);
+        let mut messages = String::new();
         let (text, error, set, sets, current) = match outcome {
             Ok(out) => {
                 let current = out.sets.iter().rposition(|s| !s.columns.is_empty()).unwrap_or(out.sets.len().saturating_sub(1));
@@ -448,6 +494,7 @@ impl Postgres {
                     }
                     None => status_line(&summary(set.as_ref(), limit), took, changes),
                 };
+                messages = messages_text(&out.notices, out.error.as_ref());
                 let _ = view.mark_errors(EDITOR, &marks);
                 self.with(view, |s| s.query = Some(client));
                 (text, out.error.is_some(), set, out.sets, current)
@@ -464,6 +511,7 @@ impl Postgres {
             s.current = current;
         });
         patch(view, RESULTS, results_table(set.as_ref()));
+        patch(view, MESSAGES, ui::label(if messages.is_empty() { NO_MESSAGES } else { &messages }));
         self.status(view, &text, error);
     }
 
@@ -580,6 +628,7 @@ impl Postgres {
         let Some((obj, filter, order, offset)) = self.with(view, |s| (s.data_obj.clone(), s.filter.clone(), s.data_order.clone(), s.data_offset)) else { return };
         let Some(obj) = obj else {
             self.with(view, |s| s.data = None);
+            page_buttons(view, false, false);
             patch(view, DATA_STATUS, ui::label("Tables and views show their rows here."));
             patch(view, DATA, results_table(None));
             return;
@@ -598,6 +647,7 @@ impl Postgres {
             Some(Err(_)) => (None, "The filter must be one expression: no ';', comments, dollar quotes or unbalanced quotes and parentheses.".into(), true),
             None => (None, "Tables and views show their rows here.".into(), false),
         };
+        page_buttons(view, offset > 0, data.is_some() && self.with(view, |s| s.data_more).unwrap_or(false));
         patch(view, DATA_STATUS, if error { ui::banner(BannerLevel::Error, &text) } else { ui::label(&text) });
         patch(view, DATA, results_table(data.as_ref()));
         self.with(view, |s| s.data = data);
@@ -822,6 +872,18 @@ pub fn header_target(database: &str, user: &str) -> String {
 }
 
 /// The status line after a run: rows, time and whether the session may change data.
+const NO_MESSAGES: &str = "No messages.";
+
+/// The Messages tab: the run's notices, one per line, and an error's hint. The outcome
+/// itself is on the status line only, so it never shows twice.
+pub fn messages_text(notices: &[wire::ServerError], error: Option<&wire::ServerError>) -> String {
+    let mut lines: Vec<String> = notices.iter().map(ToString::to_string).collect();
+    if let Some(h) = error.and_then(|e| e.hint.as_ref()) {
+        lines.push(format!("HINT: {h}"));
+    }
+    lines.join("\n")
+}
+
 pub fn status_line(summary: &str, millis: u128, changes: bool) -> String {
     let mode = if changes { "Read and write" } else { "Read only" };
     format!("{} · {millis} ms · {mode}", summary.trim_end_matches('.'))
@@ -916,8 +978,14 @@ impl Plugin for Postgres {
             (EXPLAIN, Input::Pressed) => task(self.explain(view, false)),
             (ANALYZE, Input::Pressed) => task(self.explain(view, true)),
             (FILTER, Input::Text(t)) => {
-                self.with(view, |s| s.filter = t);
-                done()
+                // Enter (or the clear button) applies the filter; leaving the field unchanged does nothing.
+                let changed = self.with(view, |s| {
+                    let changed = s.filter != t;
+                    s.filter = t;
+                    if changed { s.data_offset = 0; }
+                    changed
+                });
+                if changed == Some(true) { task(async move { self.load_data(view).await }) } else { done() }
             }
             (FILTER, Input::Run(t)) => {
                 self.with(view, |s| {
@@ -926,16 +994,14 @@ impl Plugin for Postgres {
                 });
                 task(async move { self.load_data(view).await })
             }
-            (APPLY, Input::Pressed) => {
-                self.with(view, |s| s.data_offset = 0);
-                task(async move { self.load_data(view).await })
-            }
             (PREV, Input::Pressed) => task(self.data_page(view, false)),
             (NEXT, Input::Pressed) => task(self.data_page(view, true)),
             (DATA, Input::Sorted((col, asc))) => task(self.data_sort(view, col, asc)),
             (CHANGES, Input::Toggled(on)) => {
                 // Applied before the next run, on that run's session.
                 self.with(view, |s| s.allow_changes = on);
+                // Echo it: a host that redraws from the record must show what the session does.
+                patch(view, CHANGES, Component::Toggle(ToggleField { label: "Allow changes".into(), value: on }));
                 done()
             }
             (LIMIT, Input::Number(n)) => {

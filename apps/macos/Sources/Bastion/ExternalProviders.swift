@@ -188,6 +188,7 @@ struct ExternalProviderPane: View {
                         TableColumn("Username") { Text($0.username ?? "") }
                         TableColumn("Group") { Text($0.group.joined(separator: "/")) }
                     }
+                    .dsTable()
                     .frame(minHeight: 160)
                 }
             }
@@ -203,7 +204,7 @@ struct ExternalProviderPane: View {
             }
             if let e = providers.error { Text(e).foregroundStyle(.red) }
         }
-        .formStyle(.grouped)
+        .dsForm()
         .disabled(busy)
         .sourceHeader(kind.title, status: providers.status(kind)) {
             if providers.isReady(kind) {

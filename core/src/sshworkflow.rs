@@ -583,6 +583,7 @@ const SOURCE_KEYS: &[&str] = &[
     "UserKnownHostsFile",
     "StrictHostKeyChecking",
     "IdentityFile",
+    "IdentityFiles",
     "PubkeyAcceptedAlgorithms",
     "RequestTTY",
     "RemoteCommand",
@@ -672,6 +673,31 @@ fn refresh_connection(c: &mut Connection, h: &ResolvedHost) {
     c.metadata.remove(STATUS_KEY);
 }
 
+/// The key files an imported host names (`IdentityFile`, in OpenSSH order), with `~` and `%d`
+/// expanded, keeping only files that exist. Other `%` tokens are not expanded (the file is
+/// skipped). Used to sign in to an imported host that has no saved login, key after key.
+pub fn identity_files(conn: &Connection) -> Vec<PathBuf> {
+    identity_files_in(conn, crate::sshconfig::home_dir())
+}
+
+/// [`identity_files`] with `~` meaning `home`.
+pub fn identity_files_in(conn: &Connection, home: Option<PathBuf>) -> Vec<PathBuf> {
+    let all = conn.metadata.get("IdentityFiles").or_else(|| conn.metadata.get("IdentityFile"));
+    let mut out: Vec<PathBuf> = Vec::new();
+    for f in all.map(|v| v.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>()).unwrap_or_default() {
+        let expanded = match (f.strip_prefix("~/").or_else(|| f.strip_prefix("%d/")), &home) {
+            (Some(rest), Some(h)) => h.join(rest),
+            (Some(_), None) => continue,
+            (None, _) if f.contains('%') => continue,
+            (None, _) => PathBuf::from(f),
+        };
+        if expanded.is_file() && !out.contains(&expanded) {
+            out.push(expanded);
+        }
+    }
+    out
+}
+
 /// Most hops a ProxyJump chain may expand to (nested ProxyJumps included).
 pub const MAX_JUMP_HOPS: usize = 8;
 
@@ -692,7 +718,9 @@ pub fn prepare_connection(store: &WorkflowStore, imported: &HashMap<String, Conn
         if !e.ready() {
             return Err(CoreError::NeedsConfiguration { missing: e.unresolved });
         }
-        if let Some(spec) = &e.proxy_jump {
+        // A ProxyCommand that only runs `ssh -W %h:%p <jump>` is what ProxyJump does: read it as one.
+        let spec = e.proxy_jump.clone().or_else(|| conn.metadata.get("ProxyCommand").and_then(|c| proxy_command_jump(c)));
+        if let Some(spec) = &spec {
             let mut seen = vec![conn.name.to_ascii_lowercase()];
             jumps = expand_jumps(spec, store, imported, &mut seen, conn)?;
         }
@@ -708,6 +736,61 @@ pub fn prepare_connection(store: &WorkflowStore, imported: &HashMap<String, Conn
     }
     check_proxy_command(conn, &jumps)?;
     Ok(jumps)
+}
+
+/// The jump host of a ProxyCommand that is exactly an OpenSSH stdio forward through one host,
+/// `ssh [-q] [-A] [-a] [-T] [-C] [-x] [-4|-6] [-p port] [-l user] -W %h:%p [user@]host` (flags may be
+/// combined, as in `-qAW`), as a ProxyJump entry `[user@]host[:port]`. Anything else (another
+/// program, other options, shell syntax, a fixed target) is `None`: such a command stays inert
+/// and the host is refused (THREAT_MODEL T16). Nothing is ever run.
+pub fn proxy_command_jump(cmd: &str) -> Option<String> {
+    const FLAGS: &str = "qAaTCx46";
+    let mut words = cmd.split_whitespace();
+    let prog = words.next()?;
+    let name = prog.rsplit(['/', '\\']).next()?;
+    if !(name.eq_ignore_ascii_case("ssh") || name.eq_ignore_ascii_case("ssh.exe")) {
+        return None;
+    }
+    let (mut target_ok, mut user, mut port, mut host) = (false, None::<String>, None::<u16>, None::<String>);
+    while let Some(w) = words.next() {
+        let Some(opts) = w.strip_prefix('-') else {
+            if host.is_some() {
+                return None;
+            }
+            host = Some(w.to_string());
+            continue;
+        };
+        let mut chars = opts.char_indices();
+        while let Some((i, c)) = chars.next() {
+            if FLAGS.contains(c) {
+                continue;
+            }
+            let attached = &opts[i + c.len_utf8()..];
+            let value = if attached.is_empty() { words.next()?.to_string() } else { attached.to_string() };
+            match c {
+                'W' => target_ok = matches!(value.as_str(), "%h:%p" | "[%h]:%p"),
+                'p' => port = Some(value.parse().ok().filter(|p| *p > 0)?),
+                'l' => user = Some(value),
+                _ => return None,
+            }
+            break;
+        }
+    }
+    let host = host?;
+    if !target_ok {
+        return None;
+    }
+    let (inline_user, bare) = match host.rsplit_once('@') {
+        Some((u, h)) => (Some(u.to_string()), h.to_string()),
+        None => (None, host),
+    };
+    let user = inline_user.or(user);
+    let plain = |v: &str| !v.is_empty() && v.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'));
+    if !plain(&bare) || user.as_deref().is_some_and(|u| !plain(u)) {
+        return None;
+    }
+    let spec = format!("{}{}{}", user.map(|u| format!("{u}@")).unwrap_or_default(), bare, port.map(|p| format!(":{p}")).unwrap_or_default());
+    parse_jump(&spec).ok().map(|_| spec)
 }
 
 /// Longest ProxyCommand quoted back in an error.
@@ -760,7 +843,8 @@ fn expand_jumps(spec: &str, store: &WorkflowStore, imported: &HashMap<String, Co
                 if !e.ready() {
                     return Err(CoreError::NeedsConfiguration { missing: e.unresolved });
                 }
-                if let Some(nested) = &e.proxy_jump {
+                let nested = e.proxy_jump.clone().or_else(|| alias.metadata.get("ProxyCommand").and_then(|c| proxy_command_jump(c)));
+                if let Some(nested) = &nested {
                     out.extend(expand_jumps(nested, store, imported, seen, target)?);
                 }
                 let mut c = alias.clone();

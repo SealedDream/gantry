@@ -18,6 +18,8 @@ public sealed partial class LibraryRow : ContentControl
 {
     /// <summary>The chevron column (WinUI TreeView's glyph cell).</summary>
     private const double ChevronWidth = 24;
+    /// <summary>A section heading's text inset: in line with the first level's chevron, as the Mac's group rows are.</summary>
+    private const double HeadingInset = 0; // the row content's 8 px column gap puts the text over the chevron column
 
     private static ControlTemplate? s_template;
 
@@ -94,11 +96,14 @@ public sealed partial class LibraryRow : ContentControl
     internal void UpdateState()
     {
         if (_tree is null || Item is not { } item || _chevron is null || _presenter is null || _hoverFill is null || _selectedFill is null || _bar is null) return;
-        var indent = _tree.DepthOf(item) * LibraryTree.IndentPerLevel;
+        // Section headings sit at the left with no chevron, and their rows start at the first level (the Mac's source
+        // list): a heading adds no indent of its own. A click on the heading shows or hides it (LibraryTree.RowInvoked).
+        var level = item.IsHeading ? 0 : Math.Max(0, _tree.DepthOf(item) - (_tree.UnderHeading(item) ? 1 : 0));
+        var indent = level * LibraryTree.IndentPerLevel;
         _chevron.Margin = new Thickness(indent, 0, 0, 0);
-        _chevron.Visibility = item.Children.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        _chevron.Visibility = item.Children.Count > 0 && !item.IsHeading ? Visibility.Visible : Visibility.Collapsed;
         _chevron.Glyph = item.Expanded ? "" : "";
-        _presenter.Margin = new Thickness(indent + ChevronWidth, 0, 0, 0);
+        _presenter.Margin = new Thickness(item.IsHeading ? HeadingInset : indent + ChevronWidth, 0, 0, 0);
         var selected = _tree.IsSelected(item);
         _bar.Visibility = selected ? Visibility.Visible : Visibility.Collapsed;
         if (_bar is Microsoft.UI.Xaml.Shapes.Shape shape)
@@ -126,7 +131,10 @@ public sealed partial class LibraryRow : ContentControl
         if (!now.Properties.IsLeftButtonPressed) { _pressAt = null; return; }
         if (Math.Abs(now.Position.X - start.X) < DragThreshold && Math.Abs(now.Position.Y - start.Y) < DragThreshold) return;
         _pressAt = null;
-        _ = StartDragAsync(now); // raises DragStarting (MainWindow decides what may move) and DropCompleted
+        // Raises DragStarting (MainWindow decides what may move) and DropCompleted. A failure (Windows refuses OLE drag in
+        // an elevated app) is observed here, so it never reaches the unhandled-exception path.
+        _ = StartDragAsync(now).AsTask().ContinueWith(t => AppLog.Error($"Row drag failed: {t.Exception?.GetBaseException().Message}"),
+            TaskContinuationOptions.OnlyOnFaulted);
     }
 
     private void Row_Tapped(object sender, TappedRoutedEventArgs e)
@@ -177,7 +185,7 @@ public sealed partial class LibraryRow : ContentControl
         <ControlTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
                          xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" TargetType="ContentControl">
             <Grid Margin="4,1,4,1" CornerRadius="4" Background="Transparent">
-                <Border x:Name="SelectedFill" Background="{ThemeResource SubtleFillColorSecondaryBrush}" Opacity="0" />
+                <Border x:Name="SelectedFill" Background="{ThemeResource SelectionFillBrush}" Opacity="0" />
                 <Border x:Name="HoverFill" Background="{ThemeResource SubtleFillColorSecondaryBrush}" Opacity="0" />
                 <Rectangle x:Name="Bar" Width="3" Height="16" RadiusX="1.5" RadiusY="1.5" HorizontalAlignment="Left" VerticalAlignment="Center"
                            Fill="{ThemeResource AccentFillColorDefaultBrush}" Visibility="Collapsed" />

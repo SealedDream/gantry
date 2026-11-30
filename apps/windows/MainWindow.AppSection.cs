@@ -4,8 +4,9 @@ using Microsoft.UI.Xaml.Controls;
 
 namespace Bastion.Shell;
 
-// Royal TS layout: one navigation tree. Under the library sits the Application section with Tasks and Triggers (Default Settings moved to Settings, the ⋯ menu and Go to, as on the Mac); a click or Enter on a row opens its
-// page. Below the tree, the bottom bar: Add, Settings and Connect menus, the favourite toggle and Connect.
+// The Application section (Tasks, Triggers) is pinned under the library tree, above Credentials, as its own collapsible
+// section (owner 2026-11-27, WIN-PANEL-PARITY; MainWindow.ApplicationPane.cs). A click or Enter on a row opens its page.
+// Below it, the bottom bar: Add, then Hide Library. AppRow also makes dynamic folders' generated rows.
 public sealed partial class MainWindow
 {
     /// <summary>The Application section, or null while a search matches none of its rows.</summary>
@@ -18,6 +19,7 @@ public sealed partial class MainWindow
         tasks.Children.AddRange(TaskRows()); // TABBAR-WIN: each task, right-click for Run, Edit…, Restore Default
         rows.Add(tasks);
         rows.Add(AppRow("app:triggers", "Triggers", FluentIcons.Object("app-triggers"), "Triggers: rules that run on terminal output", () => _ = TriggersAsync()));
+        foreach (var r in rows) r.InitExpanded(_applicationExpanded.Contains(r.Id)); // Tasks closed unless opened
         if (_query.Length > 0)
             rows = rows.Where(r => r.Name.Contains(_query, StringComparison.OrdinalIgnoreCase) || r.Children.Count > 0).ToList();
         if (rows.Count == 0) return null;
@@ -28,6 +30,7 @@ public sealed partial class MainWindow
             Description = "Application: tasks and triggers",
         };
         section.Children.AddRange(rows);
+        section.InitExpanded(!_applicationCollapsed); // the heading shows or hides its rows, as Credentials does
         return section;
     }
 
@@ -68,6 +71,11 @@ public sealed partial class MainWindow
         {
             args.Handled = true;
             InvokeSessionRow(session); // UI-05: focus the tab, never a new session
+            return;
+        }
+        if (args.InvokedItem is TreeItem { Connection: not null, IsMirror: false } connection && ReferenceEquals(connection, sender.SelectedItem))
+        {
+            ShowSelectedConnection(connection); // WIN-RDP-REOPEN: a click on the selected row shows its page or tab again
             return;
         }
         if (args.InvokedItem is not TreeItem { Open: { } open }) return;
@@ -123,13 +131,15 @@ public sealed partial class MainWindow
 
     // ---- Snapshot hooks (BASTION_SNAPSHOT_ROYAL_LAYOUT) ----
 
-    /// <summary>Snapshot only: run an Application row's Open as a click would.</summary>
+    /// <summary>Snapshot only: open an Application row's page (Tasks, Triggers), as a click on the row does.</summary>
     internal bool OpenAppRowForSnapshot(string id)
     {
-        var row = Flatten(_shown).FirstOrDefault(i => i.Id == id);
-        if (row?.Open is not { } open) return false;
-        open();
-        return true;
+        switch (id)
+        {
+            case "app:tasks": OpenTaskManager(); return true;
+            case "app:triggers": _ = TriggersAsync(); return true;
+            default: return false;
+        }
     }
 
     /// <summary>Snapshot only: select a library row by name and report the bottom bar's state.</summary>

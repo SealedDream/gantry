@@ -29,6 +29,9 @@ enum WindowPanel: String, Identifiable, CaseIterable {
     case importReport = "import-report"
     /// KeePass import; the request is `Commands.keepassRequest`.
     case keepass = "import-keepass"
+    /// The connect forms (SSH, RDP, VNC, web, FTPS); the request is `Commands.connectRequest`. A sheet's open and
+    /// close animation held the main thread 360 and 200 ms per connect (stress-sessions, 2026-11-29).
+    case connect = "connect"
 
     var id: String { rawValue }
 
@@ -36,7 +39,7 @@ enum WindowPanel: String, Identifiable, CaseIterable {
     /// (a query, a command, an export or import in progress): a stray click must not lose it.
     var closesOnOutsideClick: Bool {
         switch self {
-        case .runOnHosts, .export, .keepass, .snippets, .triggers, .gateways, .tunnels: false
+        case .runOnHosts, .export, .keepass, .snippets, .triggers, .gateways, .tunnels, .connect: false
         default: true
         }
     }
@@ -62,8 +65,16 @@ enum WindowPanel: String, Identifiable, CaseIterable {
         case .export: "Export"
         case .importReport: "Import"
         case .keepass: "KeePass Import"
+        case .connect: "Connect"
         }
     }
+
+    /// The dim behind the card. The connect form sits over the connection page, whose controls must not read
+    /// through beside it (owner review of #1638).
+    var scrimOpacity: Double { self == .connect ? 0.28 : 0.12 }
+
+    /// The connect form is centred in the content area, beside the library sidebar, never over it.
+    var keepsClearOfSidebar: Bool { self == .connect }
 
     /// The UI driver waits for this probe to time an open.
     var probe: String { "panel-" + rawValue }
@@ -107,8 +118,8 @@ struct WindowPanelHost: ViewModifier {
     /// re-ran ContentView.body (MAC-NEWCONN-STALL, 2026-11-16). From the environment, so the modifier
     /// has a dynamic property and its own body: one made only of `let`s is evaluated inline.
     @Environment(Commands.self) private var commands
-    private var panel: WindowPanel? { commands.panel }
-    private var close: @MainActor @Sendable () -> Void { { [commands] in commands.panel = nil } }
+    private var panel: WindowPanel? { commands.shownPanel }
+    private var close: @MainActor @Sendable () -> Void { { [commands] in commands.closeShownPanel() } }
     private static let cornerRadius: CGFloat = 10
     private static let margin: CGFloat = 16
 
@@ -118,7 +129,7 @@ struct WindowPanelHost: ViewModifier {
             .overlay {
                 if let panel {
                     ZStack {
-                        Color.black.opacity(0.12)
+                        Color.black.opacity(panel.scrimOpacity)
                             .contentShape(Rectangle())
                             // A click outside the panel closes it, as Esc does (owner round 2, item 2).
                             .onTapGesture { if panel.closesOnOutsideClick { close() } }
@@ -133,6 +144,8 @@ struct WindowPanelHost: ViewModifier {
                             .accessibilityLabel(panel.title)
                             .accessibilityAddTraits(.isModal)
                             .uiProbe(panel.probe)
+                            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { [panel] in PanelFocus.shared.frames[panel] = $0 }
+                            .padding(.leading, panel.keepsClearOfSidebar ? PanelLayout.shared.contentLeading : 0)
                             .id(panel)
                             // Never wider or taller than the window: a sheet could overhang it, a panel cannot.
                             .padding(Self.margin)
@@ -140,7 +153,7 @@ struct WindowPanelHost: ViewModifier {
                     .transaction { $0.animation = nil }
                 }
             }
-            .onChange(of: panel) { old, new in PanelFocus.shared.move(open: new != nil, wasOpen: old != nil) }
+            .onChange(of: panel) { old, new in PanelFocus.shared.move(open: new != nil, wasOpen: old != nil, panel: new) }
     }
 
     @ViewBuilder private func panelContent(_ panel: WindowPanel) -> some View {
@@ -164,7 +177,73 @@ struct WindowPanelHost: ViewModifier {
         case .export: if let r = commands.exportRequest { ExportSheet(request: r) }
         case .importReport: if let r = commands.importReport { ImportReportSheet(report: r) }
         case .keepass: if let r = commands.keepassRequest { KeePassImportSheet(request: r) }
+        case .connect: if let c = commands.connectRequest { ConnectForm(request: c) }
         }
+    }
+}
+
+/// Where the content area starts: the library sidebar's trailing edge while it is shown (0 when hidden).
+@MainActor @Observable final class PanelLayout {
+    static let shared = PanelLayout()
+    var contentLeading: CGFloat = 0
+}
+
+/// A connect form's actions at its foot, right-aligned: the sheet toolbar they had shows nothing in a window panel.
+struct ConnectFormFooter<Actions: View>: View {
+    /// Why the primary action is off, on the left (nil: none).
+    var status: String? = nil
+    @ViewBuilder var actions: Actions
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Divider()
+            HStack(spacing: DS.Space.s) {
+                Text(status ?? "").font(DS.Font.callout).foregroundStyle(.secondary).lineLimit(2)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                actions
+            }
+            .padding(.horizontal, DS.Space.m).padding(.vertical, DS.Space.xs)
+            .uiProbe("connect-footer")
+        }
+    }
+}
+
+/// What the open SSH connect form's Connect button shows, for the UI driver (SwiftUI buttons are no NSButtons).
+@MainActor enum ConnectFormState {
+    static var primaryEnabled = false
+}
+
+/// The connect forms, shown in the `.connect` window panel.
+struct ConnectForm: View {
+    let request: ConnectRequest
+
+    var body: some View {
+        VStack(spacing: 0) {
+            // What the card is for: the connection and its type (owner review of #1638).
+            HStack(spacing: DS.Space.s) {
+                ConnectionIcon(proto: request.connection.protocol, own: request.connection.ownIcon, size: 16)
+                Text("Connect to \(request.connection.name) · \(Icons.info(request.connection.protocol).label)")
+                    .font(DS.Font.headline).lineLimit(1).truncationMode(.middle)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, DS.Space.m).padding(.top, DS.Space.m).padding(.bottom, DS.Space.xs)
+            .accessibilityElement(children: .combine).accessibilityAddTraits(.isHeader)
+            form
+        }
+        // At most the form's width, narrower when the content area is (never over the sidebar); the height is the
+        // form's own. The footer is a full-width row, so the width must be bounded here, not left to the window.
+        .frame(maxWidth: ConnectSheet.width)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    @ViewBuilder private var form: some View {
+        let c = request
+        // Services/Processes/Event Log of an RDP connection sign in over SSH (point 11).
+        if c.connection.protocol == "rdp" && c.mode != .system { RdpConnectSheet(connection: c.connection, autoConnect: c.autoConnect, failure: c.failure) }
+        else if c.connection.protocol == "vnc" { VncConnectSheet(connection: c.connection, quickLibrary: c.library) }
+        else if c.connection.protocol == "web" { WebGatewaySheet(connection: c.connection, quickLibrary: c.library) }
+        else if c.connection.protocol == "ftps" { FtpsConnectSheet(connection: c.connection) }
+        else { ConnectSheet(connection: c.connection, mode: c.mode, quickLibrary: c.library, layout: c.layout, tunnelId: c.tunnelId, systemView: c.systemView, connectAs: c.connectAs, replacing: c.replacing, filePanelFor: c.filePanelFor, autoConnectAllowed: c.autoConnect) }
     }
 }
 
@@ -177,7 +256,8 @@ final class PanelFocus {
     private weak var window: NSWindow?
     private weak var previous: NSResponder?
 
-    func move(open: Bool, wasOpen: Bool) {
+    func move(open: Bool, wasOpen: Bool, panel: WindowPanel? = nil) {
+        self.open = panel
         if open && !wasOpen {
             guard let w = NSApp.mainWindow ?? NSApp.keyWindow ?? NSApp.windows.first(where: { $0.isVisible && $0.canBecomeMain }) else { return }
             window = w
@@ -185,10 +265,50 @@ final class PanelFocus {
             // The window itself: key equivalents (the panel's .defaultAction / .cancelAction) and
             // cancelOperation (onExitCommand) then reach the panel first.
             w.makeFirstResponder(nil)
+            focusFirstField(in: w)
         } else if !open && wasOpen {
             defer { window = nil; previous = nil }
             guard let w = window, let view = previous as? NSView, view.window === w else { return }
             w.makeFirstResponder(view)
         }
+    }
+
+    /// As a sheet's first key view: the first editable field inside the open panel (a connect form's user or
+    /// password), once SwiftUI has built it. A panel with no field keeps the window as first responder.
+    /// Each panel's frame in the window's content view (SwiftUI global space), from `WindowPanelHost`. Per panel: one
+    /// panel closing and another opening must not leave the first one's frame in use (p0-gateways).
+    var frames: [WindowPanel: CGRect] = [:]
+    var panelFrame: CGRect { open.flatMap { frames[$0] } ?? .zero }
+    /// The panel shown now (set by `move`).
+    private var open: WindowPanel?
+
+    private func focusFirstField(in w: NSWindow) {
+        Task { @MainActor in
+            for _ in 0..<20 {
+                try? await Task.sleep(for: .milliseconds(25))
+                guard let root = w.contentView, !panelFrame.isEmpty else { continue }
+                let fields = Self.fields(in: root).filter { f in
+                    f.isEditable && !f.isHiddenOrHasHiddenAncestor && panelFrame.intersects(f.convert(f.bounds, to: root))
+                }
+                guard let first = fields.min(by: { a, b in
+                    let ra = a.convert(a.bounds, to: root), rb = b.convert(b.bounds, to: root)
+                    return ra.minY != rb.minY ? ra.minY < rb.minY : ra.minX < rb.minX
+                }) else { continue }
+                if w.firstResponder === w || w.firstResponder == nil { w.makeFirstResponder(first) }
+                return
+            }
+        }
+    }
+
+    private static func fields(in view: NSView) -> [NSTextField] {
+        view.subviews.flatMap { v in ((v as? NSTextField).map { [$0] } ?? []) + fields(in: v) }
+    }
+}
+
+extension View {
+    /// A connect form's Cancel: the plain bordered button, never the accent. Glass buttons under the window's accent
+    /// tint drew Cancel as blue as Connect (owner review of #1638), so two primaries sat side by side.
+    func connectFormSecondary() -> some View {
+        buttonStyle(.bordered).buttonBorderShape(.capsule).tint(.primary)
     }
 }

@@ -458,12 +458,14 @@ struct TaskHooksSheet: View {
                 TableColumn("After disconnect") { t in toggle(t.id, "after_disconnect") }.width(110)
                 TableColumn("All hosts") { t in toggle(t.id, "after_connect", target: "multi_host").disabled(!isFolder) }.width(70)
             }
+            .dsTable()
             .frame(minHeight: 180)
             if !snippets.isEmpty {
                 Table(snippets) {
                     TableColumn("Snippet", value: \.name)
                     TableColumn("After connect") { s in toggle(s.id, "after_connect", target: "snippet") }.width(100)
                 }
+                .dsTable()
                 .frame(minHeight: 100)
             }
             if let error { Text(error).foregroundStyle(.red).font(DS.Font.caption) }

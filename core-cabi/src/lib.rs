@@ -89,6 +89,7 @@ pub mod dynfolder;
 pub mod templates;
 pub mod sysview;
 pub mod personal;
+pub mod inline;
 pub use agent::*;
 pub use ansible::*;
 pub use activity::*;
@@ -356,7 +357,16 @@ pub use tasks::*;
 /// `bastion_plugin_exec_terminal_library` and the `bastion_plugin_exec_cancel_*` handle. Additive.
 /// 149: Save as Connection (plugin API 1.6 `library.propose`): `bastion_library_plugin_propose_duplicates_json`,
 /// `bastion_library_plugin_propose_save_json` (in `pluginopen`). Additive. Number assigned 2026-11-23.
-pub const ABI_VERSION: u32 = 149;
+/// 150: `bastion_library_node_view_json` (patch one tree node after an edit). Additive. Number assigned 2026-11-27.
+/// 152: first-launch library document: `bastion_personal_set_master_password`,
+/// `bastion_personal_remove_master_password`, `bastion_personal_unlock` (in `personal`). Additive. Number reserved 2026-11-27.
+/// 153: multi-key folders: `bastion_credentials_node_logins_json`, `bastion_credentials_reorder_logins` (in `credtree`);
+/// `bastion_session_identity_files_json` (in `session`), `bastion_library_has_vault_login` (in `credtree`); `bastion_credentials_edit_login` also takes a folder id. Additive. Number assigned 2026-11-28 (was 151).
+/// 154: New Connection password (parity batch 2): `bastion_credentials_set_inline_password`,
+/// `bastion_library_set_inline_marker` (in `inline`). Additive. Number assigned 2026-11-28.
+/// 155: ER-C04 `bastion_sftp_upload_cancellable`,
+/// `bastion_sftp_download_cancellable` (in `sftp`); transfer job state "cancelling". Additive. Number assigned 2026-11-29.
+pub const ABI_VERSION: u32 = 155;
 
 /// Success value for `i32`-returning calls.
 pub(crate) fn set_ok() -> Result<i32, String> {
@@ -605,6 +615,33 @@ pub unsafe extern "C" fn bastion_library_tree_json(lib: *const BastionLibrary, e
     guarded(err, null_mut(), || {
         let tree = handle(lib)?.tree();
         Ok(to_c(folder_json(&tree).to_string()))
+    })
+}
+
+/// One node as `bastion_library_tree_json` shows it, with its parent and place, for patching the
+/// tree after an edit instead of reading all of it: `{parentId,index,folder,connection}` where
+/// exactly one of `folder` (a tree folder object) and `connection` (a tree connection object) is
+/// non-null and `index` counts only same-kind siblings. Returns the JSON `null` when `id` is not in
+/// the library (deleted).
+///
+/// # Safety
+/// `id` must be valid NUL-terminated; `lib` live; `err` NULL or writable. Free the result with [`bastion_string_free`].
+#[no_mangle]
+pub unsafe extern "C" fn bastion_library_node_view_json(lib: *const BastionLibrary, id: *const c_char, err: *mut *mut c_char) -> *mut c_char {
+    guarded(err, null_mut(), || {
+        let id = required(id, "id")?;
+        let v = handle(lib)?.node_view(id).map_err(|e| e.to_string())?;
+        Ok(to_c(node_view_json(v.as_ref()).to_string()))
+    })
+}
+
+fn node_view_json(v: Option<&bastion_ffi::NodeView>) -> Value {
+    let Some(v) = v else { return Value::Null };
+    serde_json::json!({
+        "parentId": v.parent_id,
+        "index": v.index,
+        "folder": v.folder.as_ref().map(folder_json),
+        "connection": v.connection.as_ref().map(connection_json),
     })
 }
 

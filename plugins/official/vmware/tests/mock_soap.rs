@@ -52,6 +52,11 @@ fn the_host_and_its_vms_with_rest_shaped_ids() {
     assert_eq!(vms.iter().map(|v| v.vm.as_str()).collect::<Vec<_>>(), vec!["vm-1", "vm-2", "vm-3"]);
     assert_eq!((vms[0].name.as_str(), vms[0].power(), vms[0].cpu_count, vms[0].memory_mib), ("web01", PowerState::Running, Some(2), Some(4096)));
     assert_eq!(vms[2].power(), PowerState::Stopped);
+    // Design audit U89: guest OS, Tools' IP and uptime come with the same inventory call.
+    assert_eq!(vms[0].guest_os.as_deref(), Some("Ubuntu Linux (64-bit)"));
+    assert_eq!(vms[0].ip, Some("192.0.2.11".parse().unwrap()));
+    assert_eq!(vms[0].uptime_secs, Some(93720));
+    assert_eq!((vms[2].ip, vms[2].uptime_secs), (None, None), "no Tools address and no uptime when off");
     assert!(c.vms_on("host-other").is_err(), "a standalone host has one host");
     assert_eq!(c.transport().host.logins, 1, "one login for every call");
 }

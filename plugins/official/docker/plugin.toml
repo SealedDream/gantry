@@ -1,8 +1,8 @@
 schema = 1
 id = "dev.gantry.docker"
 name = "Docker"
-version = "0.1.0"
-api = "1.5"
+version = "0.2.0"
+api = "1.6"
 publisher = "Gantry"
 description = "Docker over SSH: containers, images, volumes, networks, logs and a shell. Read-only unless the entry allows changes."
 license = "Apache-2.0"
@@ -36,6 +36,12 @@ argv = ["docker", "volume", "ls", "--format", "{{json .}}"]
 [[exec]]
 id = "networks"
 argv = ["docker", "network", "ls", "--no-trunc", "--format", "{{json .}}"]
+
+# Read only: one network's settings, for its subnet (0.2).
+[[exec]]
+id = "network-inspect"
+argv = ["docker", "network", "inspect", "--format", "{{json .}}", "{id}"]
+args = { id = "name" }
 
 [[exec]]
 id = "logs"

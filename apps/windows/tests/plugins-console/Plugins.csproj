@@ -26,5 +26,7 @@
     <Compile Include="..\..\LoginReuseTimes.cs" />
     <Compile Include="..\activity-console\LeakProbeStub.cs" />
     <Compile Include="..\..\DesktopFit.cs;..\..\ExternalProviders.cs" />
+    <!-- Interop\PersonalNative.cs reads LibraryFile since #1533. -->
+    <Compile Include="..\activity-console\LibraryFileStub.cs" />
   </ItemGroup>
 </Project>

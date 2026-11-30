@@ -21,7 +21,21 @@
             <SolidColorBrush x:Key="AccentTextFillColorPrimaryBrush" Color="#204BB3" />
             <SolidColorBrush x:Key="AccentTextFillColorSecondaryBrush" Color="#193B8C" />
             <SolidColorBrush x:Key="AccentTextFillColorTertiaryBrush" Color="#2752D9" />
+            <!-- Design audit U27/U39: keyboard focus is the accent ring, not Fluent's black-and-white 2 px box, on every
+                 control at once (tree and dashboard rows, pickers, dialog buttons). High contrast keeps the system's. -->
+            <StaticResource x:Key="SystemControlFocusVisualPrimaryBrush" ResourceKey="AccentFillColorDefaultBrush" />
+            <SolidColorBrush x:Key="SystemControlFocusVisualSecondaryBrush" Color="Transparent" />
             <StaticResource x:Key="AccentButtonBackground" ResourceKey="AccentFillColorDefaultBrush" />
+            <!-- Design rule SELECTION: a selected row (library tree, lists, settings pages, dashboards) is an accent tint,
+                 not Fluent's grey; the text keeps its colour (well over 4.5:1 on the tint). Recoloured with the accent
+                 (MainWindow.Appearance.cs AccentBrushes); the opacity is the tint. -->
+            <SolidColorBrush x:Key="SelectionFillBrush" Color="#2752D9" Opacity="0.16" />
+            <StaticResource x:Key="ListViewItemBackgroundSelected" ResourceKey="SelectionFillBrush" />
+            <StaticResource x:Key="ListViewItemBackgroundSelectedPointerOver" ResourceKey="SelectionFillBrush" />
+            <StaticResource x:Key="ListViewItemBackgroundSelectedPressed" ResourceKey="SelectionFillBrush" />
+            <StaticResource x:Key="TreeViewItemBackgroundSelected" ResourceKey="SelectionFillBrush" />
+            <StaticResource x:Key="TreeViewItemBackgroundSelectedPointerOver" ResourceKey="SelectionFillBrush" />
+            <StaticResource x:Key="TreeViewItemBackgroundSelectedPressed" ResourceKey="SelectionFillBrush" />
             <StaticResource x:Key="ListViewItemSelectionIndicatorBrush" ResourceKey="AccentFillColorDefaultBrush" />
             <StaticResource x:Key="ListViewItemSelectionIndicatorPointerOverBrush" ResourceKey="AccentFillColorDefaultBrush" />
             <StaticResource x:Key="ListViewItemSelectionIndicatorPressedBrush" ResourceKey="AccentFillColorDefaultBrush" />
@@ -55,10 +69,36 @@
             <SolidColorBrush x:Key="AccentFillColorDefaultBrush" Color="#8FB0FF" />
             <SolidColorBrush x:Key="AccentFillColorSecondaryBrush" Color="#8FB0FF" Opacity="0.9" />
             <SolidColorBrush x:Key="AccentFillColorTertiaryBrush" Color="#8FB0FF" Opacity="0.8" />
+            <!-- U63: primaries and toggles are a solid accent with white text in dark too (the light theme's fill), not the
+                 pale accent with white text (under 4.5:1). Recoloured with the accent (MainWindow.Appearance.cs, Dark1). -->
+            <SolidColorBrush x:Key="AccentSolidFillBrush" Color="#2752D9" />
+            <SolidColorBrush x:Key="AccentSolidFillSecondaryBrush" Color="#2752D9" Opacity="0.9" />
+            <SolidColorBrush x:Key="AccentSolidFillTertiaryBrush" Color="#2752D9" Opacity="0.8" />
+            <SolidColorBrush x:Key="AccentSolidForegroundBrush" Color="White" />
+            <StaticResource x:Key="AccentButtonForeground" ResourceKey="AccentSolidForegroundBrush" />
+            <StaticResource x:Key="AccentButtonForegroundPointerOver" ResourceKey="AccentSolidForegroundBrush" />
+            <StaticResource x:Key="AccentButtonForegroundPressed" ResourceKey="AccentSolidForegroundBrush" />
+            <StaticResource x:Key="ToggleSwitchKnobFillOn" ResourceKey="AccentSolidForegroundBrush" />
+            <StaticResource x:Key="ToggleSwitchKnobFillOnPointerOver" ResourceKey="AccentSolidForegroundBrush" />
+            <StaticResource x:Key="ToggleSwitchKnobFillOnPressed" ResourceKey="AccentSolidForegroundBrush" />
             <SolidColorBrush x:Key="AccentTextFillColorPrimaryBrush" Color="#B3C9FF" />
             <SolidColorBrush x:Key="AccentTextFillColorSecondaryBrush" Color="#B3C9FF" />
             <SolidColorBrush x:Key="AccentTextFillColorTertiaryBrush" Color="#8FB0FF" />
-            <StaticResource x:Key="AccentButtonBackground" ResourceKey="AccentFillColorDefaultBrush" />
+            <!-- Design audit U27/U39: keyboard focus is the accent ring, not Fluent's black-and-white 2 px box, on every
+                 control at once (tree and dashboard rows, pickers, dialog buttons). High contrast keeps the system's. -->
+            <StaticResource x:Key="SystemControlFocusVisualPrimaryBrush" ResourceKey="AccentFillColorDefaultBrush" />
+            <SolidColorBrush x:Key="SystemControlFocusVisualSecondaryBrush" Color="Transparent" />
+            <StaticResource x:Key="AccentButtonBackground" ResourceKey="AccentSolidFillBrush" />
+            <!-- Design rule SELECTION: a selected row (library tree, lists, settings pages, dashboards) is an accent tint,
+                 not Fluent's grey; the text keeps its colour (well over 4.5:1 on the tint). Recoloured with the accent
+                 (MainWindow.Appearance.cs AccentBrushes); the opacity is the tint. -->
+            <SolidColorBrush x:Key="SelectionFillBrush" Color="#2752D9" Opacity="0.34" />
+            <StaticResource x:Key="ListViewItemBackgroundSelected" ResourceKey="SelectionFillBrush" />
+            <StaticResource x:Key="ListViewItemBackgroundSelectedPointerOver" ResourceKey="SelectionFillBrush" />
+            <StaticResource x:Key="ListViewItemBackgroundSelectedPressed" ResourceKey="SelectionFillBrush" />
+            <StaticResource x:Key="TreeViewItemBackgroundSelected" ResourceKey="SelectionFillBrush" />
+            <StaticResource x:Key="TreeViewItemBackgroundSelectedPointerOver" ResourceKey="SelectionFillBrush" />
+            <StaticResource x:Key="TreeViewItemBackgroundSelectedPressed" ResourceKey="SelectionFillBrush" />
             <StaticResource x:Key="ListViewItemSelectionIndicatorBrush" ResourceKey="AccentFillColorDefaultBrush" />
             <StaticResource x:Key="ListViewItemSelectionIndicatorPointerOverBrush" ResourceKey="AccentFillColorDefaultBrush" />
             <StaticResource x:Key="ListViewItemSelectionIndicatorPressedBrush" ResourceKey="AccentFillColorDefaultBrush" />
@@ -66,23 +106,23 @@
             <StaticResource x:Key="TreeViewItemSelectionIndicatorForegroundPointerOver" ResourceKey="AccentFillColorDefaultBrush" />
             <StaticResource x:Key="TreeViewItemSelectionIndicatorForegroundPressed" ResourceKey="AccentFillColorDefaultBrush" />
             <StaticResource x:Key="ComboBoxItemPillFillBrush" ResourceKey="AccentFillColorDefaultBrush" />
-            <StaticResource x:Key="ToggleSwitchFillOn" ResourceKey="AccentFillColorDefaultBrush" />
-            <StaticResource x:Key="ToggleSwitchStrokeOn" ResourceKey="AccentFillColorDefaultBrush" />
+            <StaticResource x:Key="ToggleSwitchFillOn" ResourceKey="AccentSolidFillBrush" />
+            <StaticResource x:Key="ToggleSwitchStrokeOn" ResourceKey="AccentSolidFillBrush" />
             <StaticResource x:Key="CheckBoxCheckBackgroundFillChecked" ResourceKey="AccentFillColorDefaultBrush" />
             <StaticResource x:Key="CheckBoxCheckBackgroundStrokeChecked" ResourceKey="AccentFillColorDefaultBrush" />
             <StaticResource x:Key="RadioButtonOuterEllipseCheckedFill" ResourceKey="AccentFillColorDefaultBrush" />
             <StaticResource x:Key="RadioButtonOuterEllipseCheckedStroke" ResourceKey="AccentFillColorDefaultBrush" />
             <StaticResource x:Key="ProgressBarForeground" ResourceKey="AccentFillColorDefaultBrush" />
-            <StaticResource x:Key="AccentButtonBackgroundPointerOver" ResourceKey="AccentFillColorSecondaryBrush" />
-            <StaticResource x:Key="ToggleSwitchFillOnPointerOver" ResourceKey="AccentFillColorSecondaryBrush" />
-            <StaticResource x:Key="ToggleSwitchStrokeOnPointerOver" ResourceKey="AccentFillColorSecondaryBrush" />
+            <StaticResource x:Key="AccentButtonBackgroundPointerOver" ResourceKey="AccentSolidFillSecondaryBrush" />
+            <StaticResource x:Key="ToggleSwitchFillOnPointerOver" ResourceKey="AccentSolidFillSecondaryBrush" />
+            <StaticResource x:Key="ToggleSwitchStrokeOnPointerOver" ResourceKey="AccentSolidFillSecondaryBrush" />
             <StaticResource x:Key="CheckBoxCheckBackgroundFillCheckedPointerOver" ResourceKey="AccentFillColorSecondaryBrush" />
             <StaticResource x:Key="CheckBoxCheckBackgroundStrokeCheckedPointerOver" ResourceKey="AccentFillColorSecondaryBrush" />
             <StaticResource x:Key="RadioButtonOuterEllipseCheckedFillPointerOver" ResourceKey="AccentFillColorSecondaryBrush" />
             <StaticResource x:Key="RadioButtonOuterEllipseCheckedStrokePointerOver" ResourceKey="AccentFillColorSecondaryBrush" />
-            <StaticResource x:Key="AccentButtonBackgroundPressed" ResourceKey="AccentFillColorTertiaryBrush" />
-            <StaticResource x:Key="ToggleSwitchFillOnPressed" ResourceKey="AccentFillColorTertiaryBrush" />
-            <StaticResource x:Key="ToggleSwitchStrokeOnPressed" ResourceKey="AccentFillColorTertiaryBrush" />
+            <StaticResource x:Key="AccentButtonBackgroundPressed" ResourceKey="AccentSolidFillTertiaryBrush" />
+            <StaticResource x:Key="ToggleSwitchFillOnPressed" ResourceKey="AccentSolidFillTertiaryBrush" />
+            <StaticResource x:Key="ToggleSwitchStrokeOnPressed" ResourceKey="AccentSolidFillTertiaryBrush" />
             <StaticResource x:Key="CheckBoxCheckBackgroundFillCheckedPressed" ResourceKey="AccentFillColorTertiaryBrush" />
             <StaticResource x:Key="CheckBoxCheckBackgroundStrokeCheckedPressed" ResourceKey="AccentFillColorTertiaryBrush" />
             <StaticResource x:Key="RadioButtonOuterEllipseCheckedFillPressed" ResourceKey="AccentFillColorTertiaryBrush" />

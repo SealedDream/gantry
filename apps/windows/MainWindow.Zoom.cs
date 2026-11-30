@@ -73,6 +73,7 @@ public sealed partial class MainWindow
         GrowToMinimum();
         ScaleToZoom(RootGrid, Bounds, z);
         _settingsWindow?.SetZoom(z);
+        SetToolWindowsZoom(z);
     }
 
     /// <summary>The applied zoom as a factor (1 = 100%); the minimum window size scales with it (MainWindow.MinSize.cs).</summary>

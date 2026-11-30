@@ -50,7 +50,7 @@ internal sealed partial class TagTokens : UserControl
             Spacing = 4,
             Children =
             {
-                Ui.Text(header, "BodyTextStyle"),
+                Ui.Text(header, "BodyTextStyle") is var label && header.Length == 0 ? new TextBlock { Visibility = Visibility.Collapsed } : label,
                 new ScrollViewer { Content = row, HorizontalScrollMode = ScrollMode.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalScrollMode = ScrollMode.Disabled },
                 _suggest,
             },

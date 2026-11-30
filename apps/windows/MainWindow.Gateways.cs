@@ -24,22 +24,24 @@ public sealed partial class MainWindow
     private void ShowGatewayManagerPage()
     {
         var content = new StackPanel { Spacing = Ui.Double("Space8") };
-        var note = Ui.Text("SSH hosts that connections are reached through. Choose one as a connection's, folder's or type's Gateway in Properties. Gateways hold no passwords: you sign in to the gateway when you connect.", "CaptionSecondaryTextStyle");
-        note.TextWrapping = TextWrapping.Wrap;
-        content.Children.Add(note);
+        // As the Mac sheet (parity rows 50, 52): the filter sits in the title row; the explanation is its tooltip.
+        FrameworkElement? filter = null;
         try
         {
             var all = _library.Gateways();
-            if (all.Count == 0) content.Children.Add(Ui.Text("No gateways yet.", "BodySecondaryTextStyle"));
+            if (all.Count == 0)
+                content.Children.Add(SheetEmptyState("GlyphConnect", "No gateways", "Add a jump host once and choose it in any SSH connection's properties.",
+                    "Add Gateway…", () => _ = EditGatewayAsync(null)));
             var rows = all.Select(g => ((UIElement)GatewayRow(g), new[] { g.Name, GatewayAddress(g) })).ToList();
-            if (all.Count > 0) content.Children.Add(ListFilterBox(_gatewayFilter, "Name or address", f => { _gatewayFilter = f; ApplyRowFilter(rows, f); }));
+            filter = ListFilterBox(_gatewayFilter, "Name or address", f => { _gatewayFilter = f; ApplyRowFilter(rows, f); });
+            ToolTipService.SetToolTip(filter, "SSH hosts that connections are reached through. Choose one as a connection's, folder's or type's Gateway in Properties. Gateways hold no passwords: you sign in to the gateway when you connect.");
             foreach (var (row, _) in rows) content.Children.Add(row);
             ApplyRowFilter(rows, _gatewayFilter);
         }
         catch (BastionException ex) { content.Children.Add(CodedErrorText("SSH", ex.Message)); }
-        var add = new Button { Content = "Add Gateway…" }.Quiet("GlyphAdd", "Add gateway");
+        var add = new Button { Content = "Add Gateway…" };
         add.Click += (_, _) => _ = EditGatewayAsync(null);
-        ShowPage(null, "Gateways", content, add);
+        ShowSheet("Gateways", content, meta: filter, leading: [add]);
     }
 
     private static string GatewayAddress(GatewayDto g) => $"{(g.Username is { Length: > 0 } u ? u + "@" : "")}{g.Host}:{g.Port ?? 22}";
@@ -50,9 +52,11 @@ public sealed partial class MainWindow
         row.ColumnDefinitions.Add(new ColumnDefinition());
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        var used = g.UsedBy.Count == 0 ? "not used" : "used by " + string.Join(", ", g.UsedBy.Take(4)) + (g.UsedBy.Count > 4 ? $" and {g.UsedBy.Count - 4} more" : "");
+        // Design audit U24: a count, not a run-on list; the names are in the tooltip, one per line.
+        var used = g.UsedBy.Count == 0 ? "not used" : g.UsedBy.Count == 1 ? "used by 1 connection" : $"used by {g.UsedBy.Count} connections";
         var detail = Ui.Text($"{GatewayAddress(g)} · {used}", "CaptionSecondaryTextStyle");
         detail.TextWrapping = TextWrapping.Wrap;
+        if (g.UsedBy.Count > 0) ToolTipService.SetToolTip(detail, string.Join("\n", g.UsedBy));
         row.Children.Add(new StackPanel { VerticalAlignment = VerticalAlignment.Center, Children = { Ui.Text(g.Name, "BodyTextStyle"), detail } });
         var edit = new Button { Content = "Edit…" }.Quiet("GlyphEdit", "Edit");
         AutomationProperties.SetName(edit, "Edit " + g.Name);
@@ -144,8 +148,8 @@ public sealed partial class MainWindow
                         Announce("Gateway route open " + result.Route!.Summary);
                         return (true, result.Route);
                     case ConnectOutcome.HostKeyUnknown when result.Fingerprint is { } fingerprint:
-                        if (!await ShowModal("Trust this host key?", HostKeyPrompt.Body(hop.Key, fingerprint, true),
-                                primary: "Connect and trust", cancel: "Cancel", focusCancel: true)) return (false, null);
+                        if (!await ShowModal(HostKeyPrompt.Title(), HostKeyPrompt.Body(hop.Key, fingerprint, true),
+                                primary: HostKeyPrompt.TrustAndConnect, cancel: "Cancel", focusCancel: true)) return (false, null);
                         trust = fingerprint;
                         askForLogin = false;
                         continue;

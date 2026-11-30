@@ -1,4 +1,4 @@
-using Microsoft.UI;
+﻿using Microsoft.UI;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
@@ -18,7 +18,7 @@ internal sealed class TaskResultsGrid
 {
     private const double DotSize = 10;
     private const double HostColumnWidth = 160;
-    private const double OutputMaxHeight = 220;
+    private const double OutputMaxHeight = 360;
     private const double ListMaxHeight = 420;
     private const string MonoFont = "Cascadia Mono, Consolas";
 
@@ -26,9 +26,10 @@ internal sealed class TaskResultsGrid
     private readonly Action<IReadOnlyList<string>> _openAll;
     private readonly ListView _list = new() { SelectionMode = ListViewSelectionMode.Extended, IsItemClickEnabled = true, MaxHeight = ListMaxHeight };
     private readonly CheckBox _group = new() { Content = "Group same output", IsChecked = true };
-    private readonly Button _compare = new() { Content = "Compare", IsEnabled = false };
-    private readonly Button _copy = new() { Content = "Copy All" };
-    private readonly Button _openAllButton = new() { Content = "Open All in Terminals" };
+    // U98: an icon toolbar (names and tooltips say what each does), not stock bordered text buttons.
+    private readonly Button _compare = ToolButton("GlyphSwap", "Compare", "Select two rows (Ctrl-click) to compare their output");
+    private readonly Button _copy = ToolButton("GlyphCopy", "Copy All", "Copy each host's output, labelled; only the selected rows when some are selected");
+    private readonly Button _openAllButton = ToolButton("GlyphTerminal", "Open All in Terminals", "Open a terminal on every host");
     private readonly Button _back = new() { Content = "Back to Results", Visibility = Visibility.Collapsed };
     private readonly ScrollViewer _diff = new() { MaxHeight = ListMaxHeight, Visibility = Visibility.Collapsed, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto };
     private readonly HashSet<string> _expanded = [];
@@ -48,8 +49,7 @@ internal sealed class TaskResultsGrid
         AutomationProperties.SetName(_list, "Task results");
         AutomationProperties.SetAutomationId(_list, "TaskResultsGrid");
         AutomationProperties.SetName(_diff, "Compare");
-        ToolTipService.SetToolTip(_compare, "Select two rows (Ctrl-click) to compare their output");
-        ToolTipService.SetToolTip(_copy, "Copy each host's output, labelled; only the selected rows when some are selected");
+        _compare.IsEnabled = false;
         _group.Checked += (_, _) => Rebuild(force: true);
         _group.Unchecked += (_, _) => Rebuild(force: true);
         _list.SelectionChanged += (_, _) => SyncButtons();
@@ -105,7 +105,7 @@ internal sealed class TaskResultsGrid
         var time = Ui.Text("", "CaptionSecondaryTextStyle");
         foreach (var t in new[] { host, summary, exit, time }) { t.TextTrimming = TextTrimming.CharacterEllipsis; t.VerticalAlignment = VerticalAlignment.Center; }
         var id = g.Id;
-        var open = new Button { Content = "Open in Terminal", Style = Ui.Style("SubtleButtonStyle") };
+        var open = ToolButton("GlyphTerminal", "Open in Terminal", "Open a terminal on this host");
         open.Click += (_, _) => OpenGroup(id);
         var output = new TextBox
         {
@@ -186,7 +186,6 @@ internal sealed class TaskResultsGrid
         var picked = SelectedGroups();
         _compare.IsEnabled = picked.Count == 2;
         var copy = picked.Count > 0 ? "Copy Selected" : "Copy All";
-        _copy.Content = copy;
         AutomationProperties.SetName(_copy, copy);
         _openAllButton.IsEnabled = _rows.Count > 0;
     }
@@ -227,5 +226,14 @@ internal sealed class TaskResultsGrid
         _diff.Visibility = Visibility.Collapsed;
         _back.Visibility = Visibility.Collapsed;
         _list.Visibility = Visibility.Visible;
+    }
+
+    /// <summary>A subtle icon button with an accessible name and a tooltip (U98).</summary>
+    private static Button ToolButton(string glyph, string name, string tip)
+    {
+        var b = new Button { Content = Ui.Icon(glyph), Style = Ui.Style("SubtleButtonStyle"), MinWidth = Ui.Double("MinHitTarget"), MinHeight = Ui.Double("MinHitTarget") };
+        AutomationProperties.SetName(b, name);
+        ToolTipService.SetToolTip(b, tip);
+        return b;
     }
 }

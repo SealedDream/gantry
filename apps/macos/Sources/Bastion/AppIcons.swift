@@ -22,7 +22,9 @@ enum AppIcons: String, CaseIterable {
 
     @MainActor static func image(_ icon: AppIcons, pointSize: CGFloat) -> NSImage? {
         let config = NSImage.SymbolConfiguration(pointSize: pointSize, weight: .regular)
-            .applying(.init(hierarchicalColor: .secondaryLabelColor))
+            // One palette colour, not hierarchical: hierarchical dims the symbol's secondary layers below the
+            // secondary label colour, so Tasks and Triggers read as nearly invisible (parity audit row 8).
+            .applying(.init(paletteColors: [.secondaryLabelColor]))
         return NSImage(systemSymbolName: icon.rawValue, accessibilityDescription: icon.label)?.withSymbolConfiguration(config)
     }
 }

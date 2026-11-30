@@ -86,15 +86,22 @@ public sealed partial class ConnectionIcon : Grid
     }
 
     /// <summary>The SVG text for a variant: tile (SSH edge on in dark), monochrome under High Contrast, outlines recoloured.</summary>
+    /// <summary>The near-black tile fill, and the slate it takes in the dark theme (U67).</summary>
+    private const string DarkTileFill = "#1F2937";
+    private const string DarkTileFillOnDark = "#4B5563";
+
     internal static string? Source(string art, bool dark, bool highContrast, FrameworkElement scope, Brush? tint)
     {
         if (IsOutline(art))
             return Recolor(art, tint is SolidColorBrush s ? Hex(s.Color) : BrushHex(scope, highContrast ? "TextPrimaryBrush" : "TextSecondaryBrush"), scope);
         if (highContrast) return Recolor(art + "-mono", BrushHex(scope, "TextPrimaryBrush"), scope);
         if (!ConnectionIconArt.Svg.TryGetValue(art, out var svg)) return null;
-        return dark && svg.Contains("class=\"dark-edge\"", StringComparison.Ordinal)
-            ? svg.Replace("stroke-opacity=\"0\"", "stroke-opacity=\".22\"", StringComparison.Ordinal)
-            : svg;
+        if (!dark || !svg.Contains("class=\"dark-edge\"", StringComparison.Ordinal)) return svg;
+        // Design audit U67: the near-black tile (SSH and its kin, #1F2937) all but vanished on the dark sidebar, so only
+        // its faint edge showed and it read as an outline. In dark it is a lighter slate, still a filled tile with the
+        // white glyph well over 4.5:1 on it.
+        return svg.Replace("stroke-opacity=\"0\"", "stroke-opacity=\".22\"", StringComparison.Ordinal)
+            .Replace("fill=\"" + DarkTileFill + "\"", "fill=\"" + DarkTileFillOnDark + "\"", StringComparison.Ordinal);
     }
 
     /// <summary>currentColor → <paramref name="hex"/>; the cut-out placeholder → the surface behind the icon.</summary>
@@ -108,6 +115,13 @@ public sealed partial class ConnectionIcon : Grid
     {
         var svg = Recolor(art + "-mono", hex, scope);
         return svg is null ? null : new Image { Source = Image($"mono|{art}|{hex}|{px}", svg, px), Width = px, Height = px };
+    }
+
+    /// <summary>An outline art (folder, credential) in <paramref name="hex"/>, <paramref name="px"/> square; null for unknown art.</summary>
+    internal static Image? Outline(string art, string hex, int px, FrameworkElement scope)
+    {
+        var svg = Recolor(art, hex, scope);
+        return svg is null ? null : new Image { Source = Image($"outline|{art}|{hex}|{px}", svg, px), Width = px, Height = px };
     }
 
     private static string BrushHex(FrameworkElement scope, string key)

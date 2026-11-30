@@ -93,7 +93,8 @@ pub fn from_connection(c: &Connection) -> Option<ResolvedHost> {
         user: c.settings.username.clone(),
         port: c.settings.port,
         server_alive_interval: c.settings.keepalive_secs,
-        identity_files: md("IdentityFile").into_iter().collect(),
+        // Every IdentityFile in order when the import kept them all; else the one it kept.
+        identity_files: md("IdentityFiles").map(|v| v.lines().map(String::from).collect()).or_else(|| md("IdentityFile").map(|f| vec![f])).unwrap_or_default(),
         proxy_jump: md("ProxyJump"),
         proxy_command: md("ProxyCommand"),
         identity_agent: md("IdentityAgent"),

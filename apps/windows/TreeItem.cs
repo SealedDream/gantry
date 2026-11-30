@@ -1,4 +1,4 @@
-using System.Collections.ObjectModel;
+﻿using System.Collections.ObjectModel;
 using System.ComponentModel;
 using Bastion.Shell.Interop;
 using Microsoft.UI.Xaml;
@@ -24,6 +24,10 @@ public sealed partial class TreeItem : INotifyPropertyChanged
     public bool IsAppRow { get; init; }
     /// <summary>What a click or Enter on an Application row opens (a manager page or a type's Default Settings).</summary>
     public Action? Open { get; init; }
+
+    /// <summary>A section heading with a "+" menu (Credentials while the vault is open, as on the Mac).</summary>
+    public bool HasAdd { get; set; }
+    public Visibility AddVisibility => HasAdd ? Visibility.Visible : Visibility.Collapsed;
     /// <summary>A Favorites row standing for a connection that lives in the library below.</summary>
     public bool IsMirror { get; init; }
     public string? ParentId { get; init; }
@@ -31,6 +35,8 @@ public sealed partial class TreeItem : INotifyPropertyChanged
     public string Glyph { get; init; } = "";
     /// <summary>The core's tint for the icon, for the current theme.</summary>
     public Brush? IconBrush { get; init; }
+    /// <summary>The favourite star's colour: the theme's "favorite" token (gold), as on the Mac.</summary>
+    public Brush? StarBrush { get; init; }
     /// <summary>The icon's full name from the core ("SSH Terminal"), for the icon's tooltip.</summary>
     public string IconLabel { get; init; } = "";
     /// <summary>One line for tooltips and screen readers, e.g. "SSH Terminal, ops@web-1.acme.example". Never holds secrets.</summary>
@@ -44,7 +50,7 @@ public sealed partial class TreeItem : INotifyPropertyChanged
         {
             if (_expanded == value) return;
             _expanded = value;
-            Changed(nameof(CountVisibility), nameof(AccessibleName), nameof(FolderCountVisibility), nameof(ConnectedMarkVisibility));
+            Changed(nameof(CountVisibility), nameof(AccessibleName), nameof(FolderCountText), nameof(FolderCountTip), nameof(ConnectedMarkVisibility));
             ExpandedChanged?.Invoke();
         }
     }
@@ -114,7 +120,9 @@ public sealed partial class TreeItem : INotifyPropertyChanged
     /// <summary>The D12 art id for the icon cell (a connection type, folder or credential), or null for a font glyph.</summary>
     public string? ArtId { get; init; }
     public Visibility ArtVisibility => ArtId is not null && !IsSession ? Visibility.Visible : Visibility.Collapsed;
-    public Visibility FontGlyphVisibility => ArtId is null && !IsSession && !ShowsFolder ? Visibility.Visible : Visibility.Collapsed;
+    public Visibility FontGlyphVisibility => ArtId is null && !IsSession && !ShowsFolder && !IsHeading ? Visibility.Visible : Visibility.Collapsed;
+    /// <summary>The icon cell: none on a section heading (Favorites, Library, Other sessions), as on the Mac.</summary>
+    public Visibility IconCellVisibility => IsHeading ? Visibility.Collapsed : Visibility.Visible;
 
     /// <summary>A row standing for an open tab (UI-05): status dot and the tab's title, a child of its connection.</summary>
     public bool IsSession { get; init; }
@@ -202,10 +210,14 @@ public sealed partial class TreeItem : INotifyPropertyChanged
     public int ConnectedInside
     {
         get => _connectedInside;
-        set { if (_connectedInside == value) return; _connectedInside = value; Changed(nameof(ConnectedInside), nameof(ConnectedMarkVisibility), nameof(LinkText), nameof(FolderCountText), nameof(FolderCountVisibility)); }
+        set { if (_connectedInside == value) return; _connectedInside = value; Changed(nameof(ConnectedInside), nameof(ConnectedMarkVisibility), nameof(LinkText), nameof(FolderCountText), nameof(FolderCountTip)); }
     }
-    public string FolderCountText => $"{_connectedInside}/{ConnectionCount}";
-    public Visibility FolderCountVisibility => IsFolder && !_expanded && _connectedInside > 0 ? Visibility.Visible : Visibility.Collapsed;
+    /// <summary>A folder's count, as on the Mac (OutlineCell): its connections at any depth, "2/5" while collapsed with
+    /// connected items inside. No count on an empty folder.</summary>
+    public string FolderCountText => !_expanded && _connectedInside > 0 ? $"{_connectedInside}/{ConnectionCount}" : ConnectionCount.ToString(System.Globalization.CultureInfo.CurrentCulture);
+    public Visibility FolderCountVisibility => IsFolder && ConnectionCount > 0 ? Visibility.Visible : Visibility.Collapsed;
+    public string FolderCountTip => !_expanded && _connectedInside > 0 ? $"{_connectedInside} connected of {Plural(ConnectionCount)}" : Plural(ConnectionCount);
+    private static string Plural(int n) => $"{n} connection{(n == 1 ? "" : "s")}";
 
     // ---- UI-01: the name in a text-safe tone of the identity colour ----
 
@@ -263,7 +275,7 @@ public sealed partial class TreeItem : INotifyPropertyChanged
         a.Id == b.Id && a.Name == b.Name && a.IsFolder == b.IsFolder && a.IsGroup == b.IsGroup && a.IsAppRow == b.IsAppRow
         && a.IsMirror == b.IsMirror && a.IsSession == b.IsSession && a.ParentId == b.ParentId && a.Glyph == b.Glyph
         && a.ArtId == b.ArtId && a.IconLabel == b.IconLabel && a.Description == b.Description && a.Badge == b.Badge
-        && ReferenceEquals(a.IconBrush, b.IconBrush) && a.HostColor == b.HostColor && a.Credential == b.Credential
+        && ReferenceEquals(a.IconBrush, b.IconBrush) && ReferenceEquals(a.StarBrush, b.StarBrush) && a.HostColor == b.HostColor && a.Credential == b.Credential
         && a.PluginEntryId == b.PluginEntryId && a.PluginKey == b.PluginKey && SameConnection(a.Connection, b.Connection);
 
     /// <summary>Record equality, with the tag list compared by its items (a list compares by reference).</summary>
@@ -280,11 +292,11 @@ public sealed partial class TreeItem : INotifyPropertyChanged
         var favorites = new List<TreeItem>();
         void Collect(IEnumerable<TreeItem> level)
         {
+            // As the Mac (TreeModel.build, parity row 21): a folder's own connections first, then its subfolders.
             foreach (var i in level)
-            {
                 if (i.Connection is { Favorite: true } c) favorites.Add(ConnectionItem(c, i.ParentId, tint, mirror: true, hostColor: i.HostColor));
-                Collect(i.Children);
-            }
+            foreach (var i in level)
+                if (i.Connection is null) Collect(i.Children);
         }
         Collect(items);
         if (favorites.Count == 0) return null;
@@ -301,7 +313,26 @@ public sealed partial class TreeItem : INotifyPropertyChanged
     public const string CredentialsGroupId = "group:credentials";
 
     /// <summary>The id of the Application section heading (Royal TS layout): Credentials, Tunnels, Workspaces, Default Settings.</summary>
+    /// <summary>The Application section heading (Tasks, Triggers), pinned under the tree like Credentials.</summary>
     public const string ApplicationGroupId = "group:application";
+    /// <summary>The Library section heading over the library's top-level rows (Mac TreeModel.libraryGroup).</summary>
+    public const string LibraryGroupId = "group:library";
+
+    /// <summary>The Library section over <paramref name="rows"/> (the library's top-level rows, unchanged: their
+    /// <see cref="ParentId"/> stays null, so commands and drops treat them as top level).</summary>
+    public static TreeItem Library(List<TreeItem> rows) => new()
+    {
+        Id = LibraryGroupId, Name = "Library", IsFolder = false, IsGroup = true, IconLabel = "Library",
+        Description = $"Library, {CountConnections(rows)} connection{(CountConnections(rows) == 1 ? "" : "s")}",
+        Children = new TreeChildren(rows),
+    };
+
+    /// <summary>The earlier Library section when it holds the very same row objects (WIN-TREE-REBUILD), else a new one.</summary>
+    internal static TreeItem KeepLibrary(TreeItem? old, List<TreeItem> rows) =>
+        old is { IsLibrarySection: true } && SameObjects(old.Children, rows) ? old : Library(rows);
+
+    /// <summary>The library section of shown rows, if any (its rows are the library's top level).</summary>
+    public bool IsLibrarySection => Id == LibraryGroupId;
 
     /// <summary>
     /// The Credentials section over the vault's rows (core order: folders, then credentials, by name). While searching,
@@ -313,7 +344,7 @@ public sealed partial class TreeItem : INotifyPropertyChanged
         var items = rows.ToDictionary(r => r.Id, r => CredentialItem(r, tint));
         var group = new TreeItem
         {
-            Id = CredentialsGroupId, Name = locked ? "Credentials (locked)" : "Credentials", IsFolder = false, IsGroup = true, Glyph = FluentIcons.Object("credential"),
+            Id = CredentialsGroupId, Name = "Credentials", IsFolder = false, IsGroup = true, Glyph = FluentIcons.Object("credential"),
             IconBrush = tint("icon.neutral"), IconLabel = "Credentials",
             Description = locked ? "Credentials, locked. Right-click to unlock." : $"Credentials, {rows.Count(r => !r.IsFolder)} saved",
         };
@@ -364,6 +395,7 @@ public sealed partial class TreeItem : INotifyPropertyChanged
             Glyph = FluentIcons.Object(c.OwnIcon ?? icon), ArtId = c.OwnIcon is null ? ConnectionIcon.Art(icon) ?? ConnectionIcon.Art(c.Protocol) : null, // plugin types: by type id
             IconBrush = tint(info?.Tint ?? "icon.neutral"), IconLabel = TypeLabel(c, c.IconLabel ?? info?.Label ?? c.Protocol.ToUpperInvariant()),
             Connection = c, Description = Describe(c), Expanded = false, HostColor = hostColor,
+            StarBrush = c.Favorite && !mirror ? tint("favorite") : null,
         };
     }
 

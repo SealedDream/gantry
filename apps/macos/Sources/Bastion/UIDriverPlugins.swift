@@ -98,12 +98,12 @@ extension Driver {
             while tries < 40, Self.helperCount() > 0 { try? await Task.sleep(nanoseconds: 250_000_000); tries += 1 }
             write("PLUGINS-CLOSE \(arg) helpers=\(Self.helperCount())")
         case "plugin-entry-add", "plugin-entry-row", "plugin-entry-open", "plugin-entry-tls", "plugin-entry-close", "plugin-open-sheet", "plugin-open-go",
-             "plugin-entry-trust", "plugin-select", "plugin-press", "plugin-open-answer", "plugin-rows", "plugin-connect-paths",
-             "plugin-banner", "plugin-banner-trust", "plugin-token-login", "plugin-rows-count", "plugin-select-match",
+             "plugin-entry-trust", "plugin-select", "plugin-dialog-close", "plugin-press", "plugin-open-answer", "plugin-rows", "plugin-connect-paths",
+             "plugin-banner", "plugin-banner-trust", "plugin-token-login", "plugin-rows-count", "plugin-select-match", "plugin-tab-select", "plugin-tree-select",
              "plugin-sidebar-wait", "plugin-sidebar-activate", "plugin-sidebar-sheet", "plugin-sidebar-open-answer", "plugin-helpers",
              "plugin-confirm-wording", "plugin-tree", "plugin-tree-menu", "plugin-confirm-answer", "plugin-select-many", "plugin-menu",
              "plugin-save-sheet", "plugin-save-answer", "plugin-sidebar-menu", "plugin-sidebar-save-answer",
-             "plugin-key-login", "plugin-known-host", "plugin-tree-shown":
+             "plugin-key-login", "plugin-known-host", "plugin-tree-shown", "plugin-error-once":
             await pluginEntryStep(cmd, arg)
         case "sql-editor", "sql-type", "sql-complete", "sql-key", "sql-run", "sql-comment", "sql-role":
             await sqlStep(cmd, arg)
@@ -204,6 +204,18 @@ extension Driver {
             let shown = banner().map(PluginBanner.isCertificateRefusal) ?? false
             let state = "trust=\(shown ? "shown" : "none")"
             write("\(state == a[1] ? "" : "FAIL ")PLUGIN-BANNER \(c.name) \(state) text=\(banner() ?? "none")")
+        case "plugin-error-once":
+            // `plugin-error-once <name>` (U77): waits (up to 10 s) for the view's error banner; FAIL when the same
+            // refusal also shows in the strip above the view, or when the shown text is not sentence case.
+            guard a.count == 1, let c = entry(a[0]), let m = PluginViewWindow.model(for: "entry:\(c.id)") else { return write("FAIL plugin-error-once: args or no tab") }
+            func banner() -> String? { (m.nodes.first { $0.kind == "banner" }?.value as? [String: Any])?["text"] as? String }
+            var tries = 0
+            while tries < 40, banner() == nil { try? await Task.sleep(nanoseconds: 250_000_000); tries += 1 }
+            guard let raw = banner() else { return write("FAIL PLUGIN-ERROR-ONCE \(c.name): no banner") }
+            let shown = PluginsText.refusal(raw)
+            let strip = m.message.map { m.showsBanner($0) ? "hidden" : "shown" } ?? "none"
+            let ok = strip != "shown" && shown.first.map { $0.isUppercase } == true
+            write("\(ok ? "" : "FAIL ")PLUGIN-ERROR-ONCE \(c.name) strip=\(strip) unlock=\(raw.contains(PluginsText.noLoginRefusal) ? "shown" : "none") text=\(shown)")
         case "plugin-banner-trust":
             // `plugin-banner-trust <name>`: presses the banner's Trust Certificate… and answers Trust
             // (the test stands in for the user's comparison); waits (up to 25 s) for the view to reopen.
@@ -253,6 +265,13 @@ extension Driver {
             m.selectRows(node: node, [i])
             await settle()
             write("PLUGIN-SELECT-MATCH \(c.name) row=\(i)")
+        case "plugin-tab-select":
+            // `plugin-tab-select <name> <tabs node> <title>`: shows that tab, as a click on its tab would.
+            guard a.count == 3, let c = entry(a[0]), let m = PluginViewWindow.model(for: "entry:\(c.id)"), let node = Int(a[1]),
+                  let tab = m.nodes.first(where: { $0.parent == node && ($0.value as? String) == a[2] }) else { return write("FAIL plugin-tab-select: args, no tab or no such title") }
+            m.shownTab[node] = tab.id
+            await settle()
+            write("PLUGIN-TAB-SELECT \(c.name) \(a[2])")
         case "plugin-rows":
             // `plugin-rows <name> <table node>`: the table's rows as the app drew them.
             guard a.count == 2, let c = entry(a[0]), let m = PluginViewWindow.model(for: "entry:\(c.id)"), let node = Int(a[1]) else { return write("FAIL plugin-rows: args or no tab") }
@@ -294,6 +313,20 @@ extension Driver {
             }
             let missing = want.filter { !keys.contains($0) }
             write("\(missing.isEmpty ? "" : "FAIL ")PLUGIN-TREE-SHOWN \(c.name) count=\((m.children[key] ?? []).count) missing=\(missing.joined(separator: ","))")
+        case "plugin-tree-select":
+            // `plugin-tree-select <name> <tree node> <key>`: selects a tree item, as a click on it does.
+            guard a.count == 3, let c = entry(a[0]), let m = PluginViewWindow.model(for: "entry:\(c.id)"), let node = Int(a[1]) else { return write("FAIL plugin-tree-select: args or no tab") }
+            // `@first`: the tree's first top-level item, once it has loaded.
+            var key = a[2]
+            if key == "@first" {
+                var tries = 0
+                while tries < 40, (m.children[PluginViewModel.childKey(node, nil)] ?? []).isEmpty { try? await Task.sleep(nanoseconds: 250_000_000); tries += 1 }
+                guard let k = m.children[PluginViewModel.childKey(node, nil)]?.first?["key"] as? String else { return write("FAIL plugin-tree-select: no items") }
+                key = k
+            }
+            m.selectTreeItem(node: node, key: key)
+            await settle()
+            write("PLUGIN-TREE-SELECT \(c.name) \(key)")
         case "plugin-tree":
             // `plugin-tree <name> <tree node> <parent key|-> [key,key…]`: asks the plugin for children as an expand
             // does; FAIL unless each key is there. Prints the keys and each item's menu ids.
@@ -332,6 +365,12 @@ extension Driver {
             m.answer(pending, confirmed: a[1] == "yes")
             await settle(1)
             write("PLUGIN-CONFIRM-ANSWER \(c.name) \(a[1])")
+        case "plugin-dialog-close":
+            // `plugin-dialog-close <name>`: closes the top plugin dialog, as its Close button does.
+            guard a.count == 1, let c = entry(a[0]), let m = PluginViewWindow.model(for: "entry:\(c.id)"), let d = m.dialogs.last else { return write("FAIL plugin-dialog-close: no tab or no dialog") }
+            m.dismissTopDialog()
+            await settle()
+            write("PLUGIN-DIALOG-CLOSE \(c.name) \(d.title) left=\(m.dialogs.count)")
         case "plugin-select":
             // `plugin-select <name> <table node> <row index>`: selects a row as a click would.
             guard a.count == 3, let c = entry(a[0]), let m = PluginViewWindow.model(for: "entry:\(c.id)"), let node = Int(a[1]), let i = Int(a[2]) else { return write("FAIL plugin-select: args or no tab") }
@@ -480,7 +519,7 @@ extension Driver {
             let m = PluginViewModel(pluginId: "com.example.mock")
             m.apply(["type": "confirm", "request": 1, "kind": p[0], "text": "Suspend web?", "entry": ["name": "vc-mock", "environment": p[1]]])
             let title = m.confirm?.title ?? "", entry = m.confirm?.entry ?? ""
-            write("\(title == p[2] && entry == p[3] ? "" : "FAIL ")PLUGIN-CONFIRM-WORDING title='\(title)' entry='\(entry)'")
+            write("\(title == p[2] && entry == p[3] ? "" : "FAIL ")PLUGIN-CONFIRM-WORDING title='\(title)' entry='\(entry)' action='\(m.confirm?.action ?? "")'")
         case "plugin-entry-close":
             guard let c = entry(a[0]) else { return write("FAIL plugin-entry-close: no \(a[0])") }
             if let t = PluginViewWindow.tab(for: "entry:\(c.id)") { commands.sessions.close(t) }

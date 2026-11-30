@@ -1,4 +1,4 @@
-using System.Runtime.InteropServices;
+﻿using System.Runtime.InteropServices;
 using Microsoft.UI.Input;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
@@ -36,23 +36,48 @@ public sealed partial class MainWindow
     /// the exe gives the theme variant; when it is missing or Windows refuses it, the icon built into Bastion.exe
     /// (ApplicationIcon) is used, so the taskbar never falls back to the generic one (Win11 runner, 2026-11-15).
     /// </summary>
-    private void InitAppIcon() => Startup.AfterFirstFrame(this, () =>
+    /// <remarks>
+    /// The exe's icon goes on at once (a resource, no disk read), so the window answers WM_GETICON from its first
+    /// frame: the first-run window answered none for 40 s after a per-user install (installer-test, q-m3j). The
+    /// theme's .ico follows after the first frame.
+    /// </remarks>
+    private void InitAppIcon()
     {
-        if (_titleBarClosed) return;
+        SetIconFromExe(Hwnd);
+        AppLog.Info($"icon set hwnd=0x{Hwnd:X} (window start{(OpenError is null ? "" : ", no library: " + OpenError.GetType().Name)})");
+        Startup.AfterFirstFrame(this, () => { if (!_titleBarClosed) SetWindowIcon(this); });
+    }
+
+    /// <summary>
+    /// Every app window's icon: the theme's .ico through AppWindow.SetIcon and also as WM_SETICON (big and small), so
+    /// WM_GETICON, Alt+Tab and the task switcher read it; the exe's icon when the file is missing or refused.
+    /// </summary>
+    internal static void SetWindowIcon(Window w)
+    {
+        var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(w);
         var path = AppIconPath();
         try
         {
-            if (File.Exists(path)) { AppWindow.SetIcon(path); return; }
-            System.Diagnostics.Debug.WriteLine($"Gantry: {path} missing; using the icon in Gantry.exe");
+            if (File.Exists(path))
+            {
+                w.AppWindow.SetIcon(path);
+                var big = LoadImageFile(IntPtr.Zero, path, ImageIcon, 0, 0, LrDefaultSize | LrLoadFromFile);
+                var small = LoadImageFile(IntPtr.Zero, path, ImageIcon, 16, 16, LrLoadFromFile);
+                if (big != IntPtr.Zero) SendMessage(hwnd, WmSetIcon, IconBig, big);
+                if (small != IntPtr.Zero) SendMessage(hwnd, WmSetIcon, IconSmall, small);
+                AppLog.Info($"window icon: hwnd 0x{hwnd:X} file {Path.GetFileName(path)} big 0x{big:X} small 0x{small:X}; WM_GETICON now 0x{SendMessage(hwnd, WmGetIcon, IconBig, IntPtr.Zero):X}");
+                if (big != IntPtr.Zero && small != IntPtr.Zero) return;
+            }
+            else System.Diagnostics.Debug.WriteLine($"Gantry: {path} missing; using the icon in Gantry.exe");
         }
         catch (Exception e) when (e is COMException or ArgumentException or IOException)
         {
             System.Diagnostics.Debug.WriteLine($"Gantry: app icon file not used: {e.Message}");
         }
-        SetIconFromExe(Hwnd);
-    });
+        SetIconFromExe(hwnd);
+    }
 
-    private const uint WmSetIcon = 0x0080, ImageIcon = 1, LrDefaultSize = 0x40, LrShared = 0x8000;
+    private const uint WmSetIcon = 0x0080, ImageIcon = 1, LrDefaultSize = 0x40, LrShared = 0x8000, LrLoadFromFile = 0x10, WmGetIcon = 0x007F;
     private const int IconSmall = 0, IconBig = 1, AppIconResourceId = 32512; // the id the SDK gives ApplicationIcon
 
     /// <summary>Sets the window's big and small icons from the exe's own icon resource (shared handles: never freed).</summary>
@@ -68,10 +93,12 @@ public sealed partial class MainWindow
         }
         if (big != IntPtr.Zero) SendMessage(hwnd, WmSetIcon, IconBig, big);
         if (small != IntPtr.Zero) SendMessage(hwnd, WmSetIcon, IconSmall, small);
+        AppLog.Info($"window icon: hwnd 0x{hwnd:X} from the exe, big 0x{big:X} small 0x{small:X}; WM_GETICON now 0x{SendMessage(hwnd, WmGetIcon, IconBig, IntPtr.Zero):X}");
     }
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] private static extern IntPtr GetModuleHandle(string? name);
     [DllImport("user32.dll", SetLastError = true)] private static extern IntPtr LoadImage(IntPtr instance, nint name, uint type, int cx, int cy, uint flags);
+    [DllImport("user32.dll", EntryPoint = "LoadImageW", CharSet = CharSet.Unicode, SetLastError = true)] private static extern IntPtr LoadImageFile(IntPtr instance, string name, uint type, int cx, int cy, uint flags);
     [DllImport("user32.dll")] private static extern IntPtr SendMessage(IntPtr hwnd, uint msg, nint wParam, IntPtr lParam);
 
     private void InitTitleBar()
@@ -106,7 +133,9 @@ public sealed partial class MainWindow
         if (Math.Abs(inset - _captionInset) > 0.5)
         {
             _captionInset = inset;
-            var pad = Ui.Thickness("ToolbarPadding");
+            // TitleBarPadding (WIN-MAIN-POLISH): no left padding, so the library pop-up's host starts at the window edge and
+            // its own inset (TitleBarSidebarPadding) equals the search field's (NavSearchMargin): the edges line up.
+            var pad = Ui.Thickness("TitleBarPadding");
             Toolbar.Padding = new Thickness(pad.Left + window.TitleBar.LeftInset / scale / zoom, pad.Top, pad.Right + inset, pad.Bottom);
             // The inset is part of the toolbar's width: decide labels-or-icons again with it, or a zoom change keeps
             // labels that no longer fit and pushes More options under the caption buttons.
@@ -116,7 +145,11 @@ public sealed partial class MainWindow
         var rects = new List<Windows.Graphics.RectInt32>();
         // The tab bar sits in the title bar: its buttons and the scroller (sized to the tabs, never past TabArea) take
         // clicks; TabArea's space past the last tab still drags the window.
-        var targets = Toolbar.Children.Where(c => c != TabBar).Concat(TabBar.Children.Where(c => c != TabArea)).Append(TabScroller);
+        // The library host spans the sidebar's width (its block, WIN-MAIN-POLISH): only the pop-up inside it takes clicks,
+        // so the sidebar top around the pop-up still drags the window, as on the Mac.
+        var targets = Toolbar.Children.Where(c => c != TabBar && c != CompactLibraryHost)
+            .Concat(CompactLibraryHost.Visibility == Visibility.Visible ? [CompactLibraryButton] : Array.Empty<UIElement>())
+            .Concat(TabBar.Children.Where(c => c != TabArea)).Append(TabScroller);
         foreach (var child in targets)
         {
             if (child is not FrameworkElement { Visibility: Visibility.Visible, ActualWidth: > 0 } e) continue;
@@ -161,11 +194,14 @@ public sealed partial class MainWindow
         // out of the toolbar into the workspace and back dropped the session title bars from the UIA tree.
         if (Toolbar.RowDefinitions.Count < 2)
         {
-            Toolbar.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            // Row 0 is the caption band: as tall as the caption buttons, so its controls centre on them (OFF-CENTRE: with
+            // the tabs on row 1, an Auto row 0 was only as tall as its buttons and sat 3 px above Minimize's centre).
+            Toolbar.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto, MinHeight = Ui.Double("TitleBarHeight") });
             Toolbar.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         }
         Grid.SetRow(TabBar, inTitleBar ? 0 : 1);
-        Grid.SetColumn(TabBar, inTitleBar ? 4 : 0);
+        Grid.SetColumn(TabBar, inTitleBar ? 1 : 0);
+        TabBar.Padding = Ui.Thickness(inTitleBar ? "TitleBarTabsPadding" : "TabStripPadding");
         Grid.SetColumnSpan(TabBar, inTitleBar ? 1 : Toolbar.ColumnDefinitions.Count);
         _passthrough = null; // the regions change with it
     }

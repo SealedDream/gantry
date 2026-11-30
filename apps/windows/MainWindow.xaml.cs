@@ -1,6 +1,5 @@
 ﻿using System.Runtime.InteropServices;
 using Bastion.Shell.Interop;
-using Microsoft.UI.Composition.SystemBackdrops;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Input;
 using Microsoft.UI.Windowing;
@@ -51,6 +50,8 @@ public sealed partial class MainWindow : Window
     /// <summary>The tree's ItemsSource: a copy of <see cref="_shown"/> whose single rows can be swapped (Other sessions, Application).</summary>
     private TreeChildren _shownSource = new();
     private string _query = "";
+    /// <summary>The <see cref="_query"/> the shown rows were filtered for (WIN-SPEED-CTRLF).</summary>
+    private string _appliedQuery = "";
     private TreeItem? _contextTarget;
 
     /// <summary>Opened on the first connect: the broker, audit log and known_hosts next to the library file.</summary>
@@ -99,12 +100,23 @@ public sealed partial class MainWindow : Window
         catch (Exception e)
         {
             ShowOpenError(e);
+            // The first-launch welcome and the unlock page come through here, before InitAppIcon below: give the
+            // window its icon too (#1644: no WM_GETICON on the first-run window; fine once a library had opened).
+            InitAppIcon();
             return;
         }
         StartupProbe.Mark("library");
-        // The first tree read (core tree JSON, parse, all host colours) runs on a worker while the window is set up; the
-        // core handle is shared and its reads take &self. Only the first Reload uses it; the rows are still built here.
-        _firstTree = Task.Run(() => (library.Tree(), LoadHostColorsFrom(library)));
+        // The first tree read (core tree JSON, parse, all host colours) runs on a worker while the window is set up and
+        // activated; the core handle is shared and its reads take &self. Only the first Reload (ShowFirstTree) uses it;
+        // the rows are still built on the UI thread.
+        _firstTree = Task.Run(() =>
+        {
+            var tree = library.Tree();
+            StartupProbe.Mark("tree-read"); // worker marks: when the read ends against the UI thread's reload-tree-prefetched
+            var colors = LoadHostColorsFrom(library);
+            StartupProbe.Mark("tree-colors");
+            return (tree, colors);
+        });
         _library = library;
         _personal = library;
         _demo = readOnlyDemo;
@@ -116,7 +128,8 @@ public sealed partial class MainWindow : Window
         StartupProbe.Mark("size");
         // The content goes into the title bar after the first frame (#145, owner: "FLASH OK"): extending costs ~170 ms
         // before the first frame on Windows 10, so the window shows a standard title bar for a moment first.
-        ApplyBackdrop();
+        // No Mica (WIN-THEME-SETTINGS, matching the Mac): the shell is the solid ShellBackgroundBrush in both themes,
+        // the Mac's layered greys, not the wallpaper tint that made dark mode look flat.
         StartupProbe.Mark("backdrop");
         // The title bar colours are applied on RootGrid.Loaded, before the first frame (Windows 10 drops them if set earlier).
         InitFullScreen();
@@ -151,6 +164,7 @@ public sealed partial class MainWindow : Window
             static void S(string name, Action step) => CloseTrace.Step(name, step);
             // The process ends at the bottom of this handler: write the open-session list one last time (a no-op when
             // nothing changed; every other setting and library save is already written synchronously).
+            S("commit-inline-rename", CommitInlineRename); // a folder name still in the editor is saved, not lost
             S("save-open-sessions", () => SaveOpenSessions());
             S("wait-session-saves", WaitSessionSaves); // the local-shell list is written off the UI thread
             S("save-window-frame", SaveWindowFrame); // Window at launch: Remember last size and position
@@ -204,7 +218,7 @@ public sealed partial class MainWindow : Window
         // XAML resources switch to the HighContrast dictionaries by themselves. AccessibilitySettings.HighContrastChanged
         // cannot be subscribed from a desktop app (0x80070490), so code-painted tab colours refresh on their next paint.
         RootGrid.ActualThemeChanged += (_, _) => OnThemeChanged();
-        RootGrid.Loaded += (_, _) => StartupProbe.Mark("loaded");
+        RootGrid.Loaded += (_, _) => { StartupProbe.Mark("loaded"); StartupProbe.MarkGc("loaded"); };
         // Before the first frame only a dark window sets its system title bar (a light one keeps the default, already
         // light: ApplyTitleBarPreference): the colours (a dozen AppWindow calls,
         // ~90 ms on a cold start) are applied after it, with the content moved into the title bar (StartDeferredServices),
@@ -231,8 +245,11 @@ public sealed partial class MainWindow : Window
         InitSessionTree();
         InitTreeRightPress();
         Tree.RowPrepared += row => { ApplyRowDensity(row); HookRowDrop(row); }; // as rows are created or recycled
+        // WIN-SPEED-NIGHT5: the warm-ups wait for the first row. WIN-SPEED-STARTUP: a row is prepared inside the first layout,
+        // before anything is painted, so they start after the first frames: their worker's allocations made the collector
+        // stop the UI thread in the middle of that layout (5,000 connections).
         Action<LibraryRow>? warm = null;
-        warm = prepared => { Tree.RowPrepared -= warm; PrewarmFilterPath(); PrewarmTerminal(); PrewarmDashboard(); _ = RefreshWslMenuAsync(); }; // WIN-SPEED-NIGHT5: after the first row is painted
+        warm = prepared => { Tree.RowPrepared -= warm; Startup.AfterFirstFrame(this, WarmAfterFirstRow); };
         Tree.RowPrepared += warm;
         if (StartupProbe.Active)
         {
@@ -245,13 +262,10 @@ public sealed partial class MainWindow : Window
         InitSettings();
         StartupProbe.Mark("settings");
         StartupProbe.Mark("init");
-        Reload(selectId: null);
-        StartupProbe.Mark("reload");
-        // Before the first frame: the zoom and the document gate change what is painted.
-        InitZoom();
-        MigrateKnownDocuments(); // A1-CORE-01-FU5: before the gate or a restore opens a document
-        InitDocumentGate();
-        InitSessionRestore();
+        StartupProbe.MarkGc("init");
+        // WIN-SPEED-STARTUP: the tree and what follows it run in ShowFirstTree, which App calls right after it activates
+        // the window: the first tree read (on its worker since "library") then overlaps the activation instead of the UI
+        // thread waiting for it here. Below: what must be in place before the window is shown or first activated.
         InitAppIcon();
         // The screen-lock hook as soon as the window has its handle: two system calls, no disk I/O. After the first frame
         // (deferred, low priority) a lock in the first seconds of a cold start was missed (lock-reopen wave 4).
@@ -274,6 +288,35 @@ public sealed partial class MainWindow : Window
         PerfTrace.StartStallWatch(DispatcherQueue); // test builds with BASTION_PERF_TRACE only
     }
 
+    /// <summary>
+    /// WIN-SPEED-STARTUP: the first tree and what depends on it, called by App right after it activates the window, on the
+    /// same call, so nothing is painted in between: the first frame still shows the tree, zoomed, behind the gate. The
+    /// activation (60-90 ms on the speed VM) used to run after the UI thread had waited ~100 ms for the 5,000-connection
+    /// tree read; the read now runs during it. Called once, and only when the library opened (no <see cref="OpenError"/>).
+    /// </summary>
+    internal void ShowFirstTree()
+    {
+        Reload(selectId: null);
+        StartupProbe.Mark("reload");
+        StartupProbe.MarkGc("reload");
+        // Before the first frame: the zoom and the document gate change what is painted.
+        InitZoom();
+        ModalHost.SizeChanged += ModalRoom_SizeChanged; // a Properties sheet re-fits as the window or zoom changes
+        MigrateKnownDocuments(); // A1-CORE-01-FU5: before the gate or a restore opens a document
+        InitDocumentGate();
+        InitSessionRestore();
+    }
+
+    /// <summary>The warm-ups that wait for the first tree row (WIN-SPEED-NIGHT5), once the first frames are painted.</summary>
+    private void WarmAfterFirstRow()
+    {
+        if (_closed) return;
+        PrewarmFilterPath();
+        PrewarmTerminal();
+        PrewarmDashboard();
+        _ = RefreshWslMenuAsync();
+    }
+
     private bool _closed;
 
     /// <summary>
@@ -294,9 +337,13 @@ public sealed partial class MainWindow : Window
         StartActivityHousekeeping();
         StartSessionLogPurge(); // LOG-CORE-02 retention, off the UI thread
         PurgeDeleted();
+        _ = CheckForUpdatesAtLaunchAsync();
         try
         {
             InitTitleBar();
+            // The custom title bar (ExtendsContentIntoTitleBar) can drop an icon set before it: set it again after
+            // (#1644: the first-run window answered no WM_GETICON with the icon set only before this point).
+            SetWindowIcon(this);
         }
         catch (Exception e) when (e is COMException or InvalidOperationException or ArgumentException)
         {
@@ -323,7 +370,6 @@ public sealed partial class MainWindow : Window
         catch (BastionException) { /* another Bastion window already serves this library; the CLI talks to that one */ }
         // Menus behind More › sub-items: nobody can open them before the first frame.
         BuildTerminalColorsMenu();
-        BuildTypeDefaultsMenu();
         BuildDocumentsMenu();
         BuildFullScreenMenu();
         InitTray();
@@ -359,22 +405,6 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    /// <summary>Mica on Windows 11 only (build 22000+ and supported); everywhere else the solid shell background.</summary>
-    private void ApplyBackdrop()
-    {
-        if (_demo) return; // snapshots need an opaque, deterministic background
-        try
-        {
-            if (Environment.OSVersion.Version.Build < 22000 || !MicaController.IsSupported()) return;
-            SystemBackdrop = new MicaBackdrop();
-            RootGrid.Background = _transparent;
-        }
-        catch
-        {
-            // Any failure leaves the solid background from the XAML in place.
-        }
-    }
-
     /// <summary>
     /// The system title bar takes the shell colours of the current theme, so title bar and toolbar read as one header
     /// (AppWindow.TitleBar colours; Windows 10 otherwise draws a white title bar over the dark theme, and the DWM
@@ -401,11 +431,13 @@ public sealed partial class MainWindow : Window
                 bar.ResetToDefault();
                 return;
             }
-            var background = Ui.ThemeColor(key, "ShellBackgroundBrush");
+            // WIN-MAIN-POLISH: the caption buttons sit on the toolbar, which is the content surface.
+            var background = Ui.ThemeColor(key, "LayerBackgroundBrush");
             var foreground = Ui.ThemeColor(key, "TitleBarForegroundColor");
             var inactive = Ui.ThemeColor(key, "TitleBarInactiveForegroundColor");
             bar.BackgroundColor = bar.InactiveBackgroundColor = background;
-            bar.ButtonBackgroundColor = bar.ButtonInactiveBackgroundColor = background;
+            // Start window (gate): the caption buttons sit on the start window's own surfaces, so no box behind them.
+            bar.ButtonBackgroundColor = bar.ButtonInactiveBackgroundColor = IsGated ? Microsoft.UI.Colors.Transparent : background;
             bar.ForegroundColor = bar.ButtonForegroundColor = bar.ButtonHoverForegroundColor = bar.ButtonPressedForegroundColor = foreground;
             bar.InactiveForegroundColor = bar.ButtonInactiveForegroundColor = inactive;
             bar.ButtonHoverBackgroundColor = Ui.ThemeColor(key, "TitleBarButtonHoverColor");
@@ -578,10 +610,10 @@ public sealed partial class MainWindow : Window
 
     private void UpdatePinButton()
     {
-        var label = _navWanted ? "Unpin navigation pane" : "Pin navigation pane";
-        ToolTipService.SetToolTip(NavPinButton, label + " (Ctrl+Alt+N). Unpinned, point at the left edge to show it.");
+        // Mac wording (LibrarySidebar "Hide Library"); shown over the content from the left edge it offers to keep it.
+        var label = _navWanted ? "Hide Library" : "Show Library";
+        ToolTipService.SetToolTip(NavPinButton, label + (_navWanted ? " (Ctrl+Alt+N). Point at the left edge to show it again." : " (Ctrl+Alt+N)"));
         AutomationProperties.SetName(NavPinButton, label);
-        ((FontIcon)NavPinButton.Content).Glyph = Ui.String(_navWanted ? "GlyphUnpin" : "GlyphPin");
     }
 
     private void ShowInspector(bool show)
@@ -610,10 +642,14 @@ public sealed partial class MainWindow : Window
         return $"visible={NavVisible} saved-hidden={_appearance.NavHidden} button=\"{AutomationProperties.GetName(NavPinButton)}\"";
     }
 
-    private void NavAutoHideToggle_Click(object sender, RoutedEventArgs e)
+    private void NavAutoHideToggle_Click(object sender, RoutedEventArgs e) => SetLibraryAutoHide(NavAutoHideToggle.IsChecked);
+
+    /// <summary>The ⋯ menu's toggle and Settings › General › Hide the library while sessions are open.</summary>
+    private void SetLibraryAutoHide(bool on)
     {
-        _appearance.SetNav(_appearance.NavHidden, NavAutoHideToggle.IsChecked, save: !_demo);
-        if (!NavAutoHideToggle.IsChecked && _navAutoHidden) { _navAutoHidden = false; UpdatePanes(); }
+        _appearance.SetNav(_appearance.NavHidden, on, save: !_demo);
+        NavAutoHideToggle.IsChecked = on;
+        if (!on && _navAutoHidden) { _navAutoHidden = false; UpdatePanes(); }
     }
 
     /// <summary>Auto-hide: focus moving into the open session collapses the navigation pane until it is shown again.</summary>
@@ -639,8 +675,6 @@ public sealed partial class MainWindow : Window
         MoreDelete.IsEnabled = Selected is not null;
         MoreSplitRight.IsEnabled = MoreSplitDown.IsEnabled = _active is not null;
         MoreFiles.IsEnabled = _active is { ConnectionId: not null };
-        MoreSendVariables.IsEnabled = _active is { ConnectionId: not null, Panes: not null };
-        MoreFiles.Text = _active?.Files is null ? "Show files (SFTP)" : "Hide files";
     }
 
     /// <summary>The library did not open: the window shows why, as App's own error window did before round 4.</summary>
@@ -648,6 +682,21 @@ public sealed partial class MainWindow : Window
     {
         OpenError = e;
         Title = "Gantry";
+        if (e is FirstLaunchRequiredException && Application.Current is App first)
+        {
+            Content = FirstLaunchPanel(first);
+            return;
+        }
+        if (e is PersonalLockedException locked && Application.Current is App unlockApp)
+        {
+            Content = PersonalUnlockPanel(unlockApp, locked.Message);
+            return;
+        }
+        if (LibraryRecovery.IsMissingDeviceKey(e.Message) && Application.Current is App app)
+        {
+            Content = LibraryRecoveryPanel(app);
+            return;
+        }
         Content = new TextBlock
         {
             Text = "Gantry could not open its library:\n\n" + e.Message,
@@ -732,14 +781,19 @@ public sealed partial class MainWindow : Window
         var filterT0 = PerfTrace.Now();
         var wanted = keepSelection ? CurrentSelectionId : selectId;
         var library = _query.Length == 0 ? _roots : TreeItem.Filter(_roots, _query);
+        _appliedQuery = _query;
         // WIN-TREE-REBUILD: the sections are made on every pass; an unchanged one stays the same object (and rows), when
         // the earlier one was made for the same theme and plugin types.
         var before = _shown;
         var sameContext = _sectionsContext == _rootsContext;
         _sectionsContext = _rootsContext;
         TreeItem? Previous(string id) => sameContext ? before.FirstOrDefault(i => i.Id == id) : null;
-        _shown = TreeItem.Favorites(library, IconBrush) is { } favorites ? [TreeItem.KeepSection(Previous(favorites.Id), favorites), .. library] : library;
-        if (ApplicationSection() is { } application) _shown = [.. _shown, TreeItem.KeepSection(Previous(application.Id), application)];
+        // Sections as on the Mac (TreeModel.build): Favorites when there are any, then Library over the library's rows.
+        // No Application section (owner 2026-11-27): Tasks and Triggers are in the ⋯ menu.
+        var librarySection = library.Count > 0 ? TreeItem.KeepLibrary(Previous(TreeItem.LibraryGroupId), library) : null;
+        _shown = [];
+        if (TreeItem.Favorites(library, IconBrush) is { } favorites) _shown.Add(TreeItem.KeepSection(Previous(favorites.Id), favorites));
+        if (librarySection is not null) _shown.Add(librarySection);
         StartupProbe.Mark("filter-sections");
         RefreshCredentialsPane();
         StartupProbe.Mark("filter-credentials");
@@ -753,12 +807,12 @@ public sealed partial class MainWindow : Window
         SyncSessionRows(); // UI-05: session rows onto the (possibly new) connection rows
         if (_query.Length == 0)
         {
-            NavMessage.Text = _roots.Count == 0 ? "No connections" : "";
+            NavMessage.Text = ""; // as on the Mac (parity row 35): an empty library says so in the main area, not the sidebar
         }
         else
         {
             var total = TreeItem.CountConnections(_roots);
-            Announce($"{TreeItem.CountConnections(_shown)} of {Plural(total, "connection")} match");
+            Announce($"{TreeItem.CountConnections(ShownLibrary)} of {Plural(total, "connection")} match");
             NavMessage.Text = _shown.Count == 0 ? $"No matches for “{_query}”" : "";
         }
         NavMessage.Visibility = NavMessage.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
@@ -878,6 +932,13 @@ public sealed partial class MainWindow : Window
             if (TabForRow(row) is { } tab && !ReferenceEquals(tab, _active)) ActivateTab(tab, focus: false);
             return;
         }
+        if (chosen is { IsMirror: true } mirror)
+        {
+            // A Favorites row selects its connection in the Library, as on the Mac (audit row 41): the library row is
+            // highlighted and the page follows it. Queued, so the tree finishes this selection change first.
+            var id = mirror.Id;
+            DispatcherQueue.TryEnqueue(() => SelectItem(id));
+        }
         UpdateInspector(chosen);
         ShowFolderDashboard(chosen); // DASH-01: a folder shows its dashboard (MainWindow.FolderDashboard.cs)
         ShowLiveSession(chosen);
@@ -889,8 +950,8 @@ public sealed partial class MainWindow : Window
         ? item.IsSession ? (item.ParentId is { } p && p != TreeItem.OtherSessionsId ? TreeItem.Find(_roots, p) : null) : item
         : null;
 
-    /// <summary>The shown rows without the Favorites section, whose rows mirror library rows.</summary>
-    private IEnumerable<TreeItem> ShownLibrary => _shown.Where(i => !i.IsGroup);
+    /// <summary>The shown library rows (the Library section's), not the Favorites mirrors or the Other sessions rows.</summary>
+    private IEnumerable<TreeItem> ShownLibrary => _shown.FirstOrDefault(i => i.IsLibrarySection)?.Children ?? Enumerable.Empty<TreeItem>();
 
     /// <summary>
     /// Focus the selected tree row (or the first). Keyboard paths pass FocusState.Keyboard so the focus rectangle shows;
@@ -900,7 +961,7 @@ public sealed partial class MainWindow : Window
     {
         DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () =>
         {
-            var target = Tree.SelectedItem as TreeItem ?? _shown.FirstOrDefault();
+            var target = Tree.SelectedItem as TreeItem ?? ShownLibrary.FirstOrDefault() ?? _shown.FirstOrDefault(); // a row, not the Library heading
             if (target is not null) Tree.FocusItem(target, how);
             else if (_shown.Count == 0) SearchBox.Focus(how);
         });
@@ -910,15 +971,20 @@ public sealed partial class MainWindow : Window
 
     private void FocusSearch()
     {
+        var t0 = PerfTrace.Now();
         if (!NavVisible) ShowNav(true);
         SearchBox.Focus(FocusState.Keyboard);
         SearchBox.SelectAll();
+        PerfTrace.AfterFrame("filter-open-frame", t0); // speed suite: Ctrl+F to the focused box on screen
     }
 
     private void SearchBox_TextChanged(object sender, TextChangedEventArgs e)
     {
-        _query = SearchBox.Text.Trim();
+        _query = SearchQuery.Normalize(SearchBox.Text);
         _searchTimer.Stop();
+        // WIN-SPEED-CTRLF: a clear that already ran its pass (Esc, a new item hidden by the search, an IPC open) or a
+        // change of blanks only shows the same rows: no second pass.
+        if (!SearchQuery.NeedsPass(_query, _appliedQuery)) return;
         _searchTimer.Start();
     }
 
@@ -992,7 +1058,6 @@ public sealed partial class MainWindow : Window
         _inspectorStale = false;
         ReleaseNotes();
         InspectorBody.Children.Clear();
-        UpdateInspectorFooter(item is { IsGroup: false } ? (TreeItem.Find(_roots, item.Id) ?? item).Connection : null);
         if (item is null or { IsGroup: true })
         {
             InspectorKind.Visibility = InspectorActions.Visibility = Visibility.Collapsed;
@@ -1013,7 +1078,10 @@ public sealed partial class MainWindow : Window
         var location = TreeItem.FolderPath(_roots, full.ParentId);
         if (full.Connection is { } c)
         {
-            InspectorKind.Text = full.IconLabel + (location is null ? "" : " in " + location);
+            // As the Mac header (parity row 12): the type under the name. The host is on the connection page and in
+            // Overview's Host row; a third copy here was design rule DOUBLED.
+            InspectorKind.Text = full.IconLabel;
+            ToolTipService.SetToolTip(InspectorKind, full.IconLabel + (location is null ? "" : " in " + location));
             // The values that apply, with where an inherited one comes from (folder or type defaults).
             Dictionary<string, PropertyValueDto> values;
             try { values = _library.PropertyValues(c.Id).ToDictionary(v => v.Key); }
@@ -1033,32 +1101,35 @@ public sealed partial class MainWindow : Window
             // An imported SSH host connects with its config values after the user's overrides and answers: show those.
             var imported = c.Protocol == "ssh" && c.Imported ? ImportedEffective(c) : null;
             var local = c.Protocol == "local";
-            var overview = new List<(string, string)> { ("Type", full.IconLabel) };
+            var overview = new List<(string, string)>();
             // A local shell has no host, port or login: its shell is what identifies it. Not checked against WSL here, so
             // selecting stays instant; opening it says when a distribution is gone.
             if (local) overview.Add(("Shell", LocalShells.Describe(values.GetValueOrDefault(LocalShells.ShellKey)?.Effective)));
             else overview.Add(("Host", Overridden(imported?.Hostname, c.Host)));
             // A web page's port is part of its address; the type default (443) would contradict an http://…:8080 URL.
             if (c.Protocol != "web" && !local) overview.Add(("Port", imported?.Port is { } port ? Overridden(port.ToString(), c.Port?.ToString() ?? "22") : Effective("port", c.Port?.ToString(), "Default")));
-            overview.Add(("Folder", location ?? "Library root"));
+            // Mac rows (parity rows 12, 13): Protocol as a picker; Folder as a "A › B" path, left out at the top level.
+            if (TreeItem.FolderPath(_roots, full.ParentId) is { } path) overview.Add(("Folder", path.Replace(" / ", " › ", StringComparison.Ordinal)));
             if (!string.IsNullOrEmpty(c.Group)) overview.Add(("Group", c.Group));
-            AddSection("Overview", overview.ToArray());
+            overview.Add(("Favorite", c.Favorite ? "Yes" : "No"));
+            AddControlSection("Overview", [("Protocol", ProtocolPicker(c, full.IconLabel ?? c.Protocol)), .. overview.Select(r => (r.Item1, (FrameworkElement)InspectorValue(r.Item2)))]);
             if (c.Protocol != "web" && !local)
             {
-                var auth = new List<(string, string)> { ("User", imported?.User is { Length: > 0 } user ? Overridden(user, c.Username ?? "") : Effective("username", c.Username, "Ask when connecting")) };
+                var auth = new List<(string, FrameworkElement)> { ("User", InspectorValue(imported?.User is { Length: > 0 } user ? Overridden(user, c.Username ?? "") : Effective("username", c.Username, "Ask when connecting"))) };
                 if (c.Protocol == "ssh")
                 {
-                    auth.Add(("Credential", EffectiveCredentialLabel(c)));
-                    auth.Add(("Vaultwarden login", VaultwardenLabel(c)));
+                    auth.Add(("Credential", CredentialPicker(c)));
+                    auth.Add(("Vaultwarden", InspectorValue(VaultwardenLabel(c))));
                 }
-                AddSection("Authentication", auth.ToArray());
+                AddControlSection("Authentication", auth.ToArray());
             }
             if (c.Protocol == "ssh") AddNetworkSection(c, imported);
             if (c.Protocol == "web") AddWebTunnelSection(c);
             if (PluginTypeOf(c) is not null) AddPluginTlsSection(c);
+            // Design audit U29: history is on the connection page; Activity keeps session state and favourite only.
             var open = _tabs.Count(t => IsTabOf(t, c.Id));
-            AddSection("Activity", ("Session", open == 0 ? "Not connected" : open == 1 ? "Connected in 1 tab" : $"Connected in {open} tabs"),
-                ("Favorite", c.Favorite ? "Yes" : "No"));
+            AddActivitySection(c, open == 0 ? "Not connected" : open == 1 ? "Connected in 1 tab" : $"Connected in {open} tabs");
+            if (c.Unavailable is null) AddIconSection(c, full.IconLabel ?? c.Protocol);
             AddHistorySection("connection", c.Id, c.Name);
             AddNotesSection(c);
             AddSection("Record",
@@ -1097,7 +1168,9 @@ public sealed partial class MainWindow : Window
         List<MenuItemDto> menu;
         try { menu = _library.Menu(item.Id, Handled, ConnectedIds); }
         catch (BastionException) { menu = []; }
-        _inspectorPrimary = item.IsFolder ? menu.FirstOrDefault(m => m.Id == "new-connection") : menu.FirstOrDefault(m => m.Primary);
+        // Design audit U29: a connection's primary action (Connect) is the connection page's; the details pane shows
+        // properties only. A folder keeps New Connection here.
+        _inspectorPrimary = item.IsFolder ? menu.FirstOrDefault(m => m.Id == "new-connection") : null;
         InspectorPrimaryButton.Visibility = _inspectorPrimary is null ? Visibility.Collapsed : Visibility.Visible;
         if (_inspectorPrimary is not { } p) return;
         InspectorPrimaryButton.Content = p.Label;
@@ -1111,8 +1184,13 @@ public sealed partial class MainWindow : Window
         if (_inspectorPrimary is { } p && Selected is { } item) _ = PerformAsync(p, item);
     }
 
-    /// <summary>Everything else the registry offers for the inspected item, without the primary action.</summary>
-    private void InspectorMoreMenu_Opening(object sender, object e)
+    /// <summary>
+    /// Everything else the registry offers for the inspected item, without the primary action. Filled on the button's
+    /// Click, before the flyout opens: filled in Opening, the popup was placed at its old size (empty on the first open),
+    /// right-aligned to the button, then grew to the right, past the screen edge when the pane sits at the right of a
+    /// wide window (layout-fit 'Folder dashboard More actions menu off screen', 100% at 1280 and 1920, WIN-DASH-MORE-MENU).
+    /// </summary>
+    private void FillInspectorMore()
     {
         InspectorMoreMenu.Items.Clear();
         var entries = MenuEntries(Selected);
@@ -1125,10 +1203,14 @@ public sealed partial class MainWindow : Window
     /// <summary>A section heading and a two-column label/value grid. Values can be selected and copied.</summary>
     private void AddSection(string title, params (string Label, string Value)[] rows)
     {
-        var header = Ui.Text(title, "SectionHeaderTextStyle");
-        header.Margin = Ui.Thickness(InspectorBody.Children.Count == 0 ? "InspectorFirstSectionMargin" : "InspectorSectionMargin");
-        AutomationProperties.SetHeadingLevel(header, AutomationHeadingLevel.Level3);
-        InspectorBody.Children.Add(header);
+        var grid = TextRowsGrid(rows);
+        InspectorBody.Children.Add(SectionToggle(title, grid));
+        InspectorBody.Children.Add(grid);
+    }
+
+    /// <summary>Label | value rows in the inspector's two columns; values are selectable and wrap.</summary>
+    private Grid TextRowsGrid(params (string Label, string Value)[] rows)
+    {
         var grid = new Grid { ColumnSpacing = Ui.Double("Space12"), RowSpacing = InspectorRowSpacing };
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = Ui.Length("InspectorLabelColumnWidth") });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -1146,7 +1228,35 @@ public sealed partial class MainWindow : Window
             grid.Children.Add(label);
             grid.Children.Add(value);
         }
-        InspectorBody.Children.Add(grid);
+        return grid;
+    }
+
+    /// <summary>Sections folded by the user this run, by title (the Mac's inspector sections fold the same way).</summary>
+    private readonly HashSet<string> _foldedSections = [];
+
+    /// <summary>A section heading that folds <paramref name="content"/>, as the Mac inspector's chevron headers (parity row 12).</summary>
+    private Button SectionToggle(string title, UIElement content)
+    {
+        var chevron = Ui.Icon("GlyphChevronDown", "SmallIconSize");
+        var text = Ui.Text(title, "SectionHeaderTextStyle");
+        var header = new Button
+        {
+            Style = Ui.Style("SubtleButtonStyle"), HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Left,
+            Padding = default, Margin = Ui.Thickness(InspectorBody.Children.Count == 0 ? "InspectorFirstSectionMargin" : "InspectorSectionMargin"),
+            Content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = Ui.Double("Space4"), Children = { chevron, text } },
+        };
+        AutomationProperties.SetName(header, title);
+        AutomationProperties.SetHeadingLevel(header, AutomationHeadingLevel.Level3);
+        void Apply()
+        {
+            var folded = _foldedSections.Contains(title);
+            content.Visibility = folded ? Visibility.Collapsed : Visibility.Visible;
+            chevron.Glyph = Ui.String(folded ? "GlyphChevronRight" : "GlyphChevronDown");
+            AutomationProperties.SetHelpText(header, folded ? "Folded: press to show" : "Press to fold");
+        }
+        header.Click += (_, _) => { if (!_foldedSections.Remove(title)) _foldedSections.Add(title); Apply(); };
+        Apply();
+        return header;
     }
 
     /// <summary>Copy Address: host and a non-default port, as the core formats it (falls back to the host).</summary>
@@ -1216,42 +1326,71 @@ public sealed partial class MainWindow : Window
 
     internal async Task NewConnectionAsync(string? protocol = null)
     {
-        if (_modal is not null) return;
+        if (_modal is not null || _newConnectionPanel is not null) return;
         var parent = CurrentParent();
         var form = new AddConnectionForm(LocalShells.Distros, protocol, telnetAllowed: () => TelnetAllowed, telnetLock: () => TelnetSerial.PolicyLock,
             pluginTypes: PluginTypes);
-        // Test checks name lookup, port and handshake; this dialog has no login yet, so there is no sign-in step.
-        // PVE-TLS: a plugin type gets the core's TLS check (system trust; a pin is set after creating the entry).
-        var test = new TestConnectionPanel(() => !form.Validate() ? null
-            : form.PluginType is { } pt ? new ProbeRequest(pt.Id, form.Host, form.PortValue ?? pt.DefaultPort ?? 443, null, null, PluginTls: true)
-            : TreeItem.DefaultPort(form.Protocol) is { } fallback ? new ProbeRequest(form.Protocol, form.Host, form.PortValue ?? fallback, form.UserName, null) : null,
-            () => Sessions);
-        var body = new StackPanel { Spacing = Ui.Double("Space16"), Children = { form.Body, test.Element } };
-        var created = await ShowModal("New connection", body, primary: "Create connection", cancel: "Cancel",
-                caption: DestinationCaption(parent), validate: form.Validate, focus: form.FirstField, wide: true);
-        test.Cancel();
+        // As on the Mac (parity row 11): Name, Type, Host, Port, User, Password, then where it saves; no Test here
+        // (Test Connection stays in Properties).
+        var savesTo = Ui.Text("Saves to " + CompactLibraryText.Text + (parent is null ? "" : " › " + TreeItem.FolderPath(_roots, parent.Id)), "CaptionSecondaryTextStyle");
+        savesTo.TextTrimming = TextTrimming.CharacterEllipsis;
+        AutomationProperties.SetAutomationId(savesTo, "NewConnectionSavesTo");
+        // Design audit U10: the caption sits right under the last field, not a section's gap below it.
+        var body = new StackPanel { Spacing = Ui.Double("Space8"), Children = { form.Body, savesTo } };
+        var created = await ShowNewConnectionPanelAsync(body, form);
+        var password = form.Password;
+        form.ClearPassword();
         if (!created) return;
+        string? newId = null;
         await Mutate(() =>
         {
-            if (form.PluginType is { } pluginType) return AddPluginConnection(parent?.Id, form, pluginType);
+            if (form.PluginType is { } pluginType) return newId = AddPluginConnection(parent?.Id, form, pluginType);
             var id = _library.AddConnection(parent?.Id, form.ConnectionName, form.Protocol, form.Host, form.PortValue, form.UserName);
             if (form.Shell is { } shell) _library.SetProperty(id, LocalShells.ShellKey, shell);
-            return id;
+            return newId = id;
         }, "Could not create the connection");
+        if (newId is not null && password is not null) await SaveNewConnectionPasswordAsync(newId, form.UserName, password);
+    }
+
+    /// <summary>The New Connection password as the connection's own encrypted secret (Mac NewConnectionForm.savePassword).</summary>
+    private async Task SaveNewConnectionPasswordAsync(string connectionId, string? user, string password)
+    {
+        UnlockLocalVault();
+        if (_credentials is not { } vault)
+        {
+            await ShowModal("Password not saved", Ui.Text("The connection was added, but the credential vault is locked, so its password was not saved. Add it in Properties › Credentials.", "BodyTextStyle"), primary: "OK", cancel: null);
+            return;
+        }
+        try
+        {
+            vault.SetInlinePassword(connectionId, user, password);
+            await Mutate(() => { _library.SetInlineMarker(connectionId, "password"); return connectionId; }, "Could not mark the password");
+        }
+        catch (BastionException ex)
+        {
+            await ShowModal("Password not saved", CodedErrorText("VAULT", "The connection was added, but its password was not saved: " + ex.Message), primary: "OK", cancel: null);
+        }
     }
 
     internal Task NewFolderAsync() => NewFolderInAsync(CurrentParent());
 
-    /// <summary>The New folder form for <paramref name="parent"/> (null: the library root, as from empty space).</summary>
+    /// <summary>
+    /// New Folder in <paramref name="parent"/> (null: the library root), as on the Mac (parity row 62): created at once as
+    /// "New Folder" (or "New Folder 2"…), selected, with its name in an inline editor, text selected.
+    /// </summary>
     private async Task NewFolderInAsync(TreeItem? parent)
     {
         if (_modal is not null) return;
-        var siblings = (parent?.Children ?? (IEnumerable<TreeItem>)_roots).Where(i => i.IsFolder).Select(i => i.Name);
-        var form = new NewFolderForm(siblings, parent?.Name);
-        if (!await ShowModal("New folder", form.Body, primary: "Create folder", cancel: "Cancel",
-                caption: DestinationCaption(parent), validate: form.Validate, focus: form.Field)) return;
-        await Mutate(() => _library.AddFolder(parent?.Id, form.FolderName), "Could not create the folder");
+        var siblings = (parent?.Children ?? (IEnumerable<TreeItem>)_roots).Where(i => i.IsFolder).Select(i => i.Name)
+            .ToHashSet(StringComparer.CurrentCultureIgnoreCase);
+        var name = NewFolderName;
+        for (var n = 2; siblings.Contains(name); n++) name = $"{NewFolderName} {n}";
+        string? id = null;
+        await Mutate(() => id = _library.AddFolder(parent?.Id, name), "Could not create the folder");
+        if (id is not null) BeginInlineRename(id);
     }
+
+    private const string NewFolderName = "New Folder";
 
     private async Task DeleteAsync()
     {
@@ -1259,31 +1398,29 @@ public sealed partial class MainWindow : Window
         if (TreeMultiSelection() is { } many) { await DeleteManyAsync(many); return; } // one confirm for the selection
         if (Selected is not { } selected) return;
         var item = TreeItem.Find(_roots, selected.Id) ?? selected;
-        var outcome = RetentionDays() > 0 ? "moves to Recently Deleted" : "is deleted for good";
-        string text;
-        if (item.IsFolder)
-        {
-            var connections = item.ConnectionCount;
-            var subfolders = TreeItem.CountFolders(item.Children);
-            var contents = connections == 0 && subfolders == 0
-                ? ""
-                : $" and everything in it ({Plural(connections, "connection")}{(subfolders > 0 ? ", " + Plural(subfolders, "subfolder") : "")})";
-            text = $"“{item.Name}”{contents} {outcome}.";
-        }
-        else
-        {
-            text = $"“{item.Name}” ({item.Connection!.Host}) {outcome}.";
-        }
-        var body = Ui.Text(text, "BodyTextStyle");
+        // As the Mac (PARITY-B11, audit row 68): the core's question as the title ("Delete this folder and the 3
+        // connections in it?"), the item's name as the text, and a red Delete.
+        var question = DeleteQuestion(item);
+        var body = Ui.Text(item.Name, "BodyTextStyle");
         body.TextWrapping = TextWrapping.Wrap;
-        if (!await ShowModal(item.IsFolder ? "Delete folder?" : "Delete connection?", body, primary: "Delete", cancel: "Cancel", focusCancel: true)) return;
-        var parentId = item.ParentId;
+        if (!await ShowModal(question, body, primary: "Delete", cancel: "Cancel", focusCancel: true, destructive: true)) return;
         await Mutate(() =>
         {
             TrashItem(item.Id);
             if (item.IsFolder) PruneTreeState();
-            return parentId; // keep the parent folder selected afterwards
+            return null; // as the Mac (audit row 69): nothing selected afterwards, so the start page shows
         }, "Could not delete " + item.Name);
+    }
+
+    /// <summary>The core's Delete confirmation for <paramref name="item"/> (core/src/actions.rs), the Mac's alert title.</summary>
+    private string DeleteQuestion(TreeItem item)
+    {
+        try
+        {
+            if (_library.Menu(item.Id, Handled, ConnectedIds).FirstOrDefault(m => m.Id == "delete")?.Confirm is { Length: > 0 } q) return q;
+        }
+        catch (BastionException) { }
+        return item.IsFolder ? "Delete this folder?" : "Delete this connection?";
     }
 
     /// <summary>Run a library change, save it (never in demo mode), refresh the tree and select the result.</summary>
@@ -1346,21 +1483,11 @@ public sealed partial class MainWindow : Window
     }
 
     /// <summary>
-    /// Show the opened vault's rows by replacing only the Application section's row. Rebuilding the whole tree here
+    /// Show the opened vault's rows in the Credentials pane without rebuilding the tree. Rebuilding the whole tree here
     /// (ApplyFilter) replaced the row under the pointer when the first selection of a connection with a credential opened
     /// the vault between a right press and its release, so no menu was asked for (WIN-MAIN-UI-FIXES, tree-input.log).
     /// </summary>
-    private void RefreshApplicationSection()
-    {
-        RefreshCredentialsPane();
-        var at = _shown.FindIndex(i => i.Id == TreeItem.ApplicationGroupId);
-        if (at < 0 || at >= _shownSource.Count || ApplicationSection() is not { } made) { ApplyFilter(keepSelection: true); return; }
-        var application = TreeItem.KeepSection(_shown[at], made);
-        if (ReferenceEquals(application, _shown[at])) return; // nothing in it changed: no row is made again
-        _shown[at] = application;
-        _shownSource[at] = application;
-        ExpandFolders();
-    }
+    private void RefreshApplicationSection() => RefreshCredentialsPane();
 
     private string CredentialLabel(string? id)
     {
@@ -1534,18 +1661,6 @@ public sealed partial class MainWindow : Window
         if ((sender is MenuFlyoutItem ? _contextTarget ?? Selected : Selected) is { } item) _ = PropertiesAsync(item);
     }
 
-    /// <summary>⋯ › Default Settings (as on the Mac): one item per connection type, opening that type's defaults editor.</summary>
-    private void BuildTypeDefaultsMenu()
-    {
-        foreach (var (id, label) in AddConnectionForm.Protocols)
-        {
-            var item = new MenuFlyoutItem { Text = label };
-            AutomationProperties.SetName(item, label + " defaults");
-            item.Click += (_, _) => _ = EditDefaultsAsync(new EditorTarget.Type(id, label));
-            TypeDefaultsMenu.Items.Add(item);
-        }
-    }
-
     internal Task PropertiesAsync(TreeItem item)
     {
         var full = TreeItem.Find(_roots, item.Id) ?? item;
@@ -1566,7 +1681,9 @@ public sealed partial class MainWindow : Window
             var pluginType = target is EditorTarget.Connection pc && TreeItem.Find(_roots, pc.Id)?.Connection is { } pcc ? PluginTypeOf(pcc) : null;
             form = new PropertyEditorForm(_library, target, CredentialChoices(),
                 pluginType is null ? null : (pluginType, SessionDataDir), () => { SaveLibrary(); RefreshInspectorFor(selectId ?? ""); },
-                target is EditorTarget.Connection lc && pluginType is { } lt ? (host, port) => PluginLoginTest(lc.Id, lt, host, port) : null)
+                target is EditorTarget.Connection lc && pluginType is { } lt ? (host, port) => PluginLoginTest(lc.Id, lt, host, port) : null,
+                location: selectId is { } at ? TreeItem.FolderPath(_roots, TreeItem.Find(_roots, at)?.ParentId) : null,
+                typeLabel: pluginType?.Name)
             {
                 Applied = () => _ = Mutate(() => selectId, "Could not save the properties"),
                 SavePassword = target is EditorTarget.Connection conn ? (user, password) => SavePropertiesPassword(conn, user, password) : null,
@@ -1587,16 +1704,18 @@ public sealed partial class MainWindow : Window
         }
         AppLog.Info("Properties: form built");
         BeginInspectorTransient(); // shown while Properties… is open, the remembered choice unchanged
-        var (title, caption) = target switch
+        var title = target switch
         {
-            EditorTarget.Connection c => (c.Name, TreeItem.Find(_roots, c.Id)?.Connection is { } cc && PluginTypeOf(cc) is { } t
-                ? $"{t.Name} connection properties" : $"{c.Protocol.ToUpperInvariant()} connection properties"),
-            EditorTarget.Folder f => (f.Name, "Folder default settings"),
-            EditorTarget.Type t => ($"{t.Label} defaults", "Default settings for a connection type"),
-            _ => ("Properties", null),
+            EditorTarget.Connection c => c.Name,
+            EditorTarget.Folder f => f.Name,
+            EditorTarget.Type t => $"{t.Label} defaults",
+            _ => "Properties",
         };
         AppLog.Info("Properties: showing");
-        var saved = await ShowModal(title, form.Body, primary: "Save", cancel: "Cancel", caption: caption, validate: form.Apply, focus: form.FirstField, wide: true);
+        // A sheet sized from the window (WIN-PROPS-REDESIGN): the form draws its own header; the title still names the
+        // dialog for screen readers and UI Automation.
+        var saved = await ShowModal(title, form.Body, primary: "Save", cancel: "Cancel", caption: null, validate: form.Apply, focus: form.FirstField,
+            extra: form.ApplyButton, sheet: true);
         AppLog.Info($"Properties: closed, saved {saved}");
         if (!saved) return;
         await Mutate(() => selectId, "Could not save the properties");
@@ -1663,7 +1782,7 @@ public sealed partial class MainWindow : Window
     /// Open a VNC connection: ask for the password (used only if the server asks), say plainly that RFB is not encrypted,
     /// connect off the UI thread. VNC has no server identity check here, so there is nothing to pin. Not saved in workspaces.
     /// </summary>
-    private async Task ConnectVncAsync(TreeItem item)
+    private async Task ConnectVncAsync(TreeItem item, WorkspaceTab? replacing = null)
     {
         if (_modal is not null || _connecting || item.Connection is not { } c) return;
         var port = (ushort)(c.Port ?? 5900);
@@ -1698,6 +1817,7 @@ public sealed partial class MainWindow : Window
                     IRemoteDesktop desktop = new VncDesktop(session);
                     if (route is not null) desktop = new RoutedDesktop(desktop, route);
                     route = null; // the tab owns it now
+                    if (replacing is not null) CloseTab(replacing, endsSession: false); // Reconnect from the session bar
                     Named(AddTab(c.Name, null, rdp: new RemoteDesktopView(desktop, DesktopFitOf(c.Id)), hostId: c.Id), c.Name, $"{c.Host}:{port}").FocusContent(FocusState.Programmatic);
                     RecordConnected(c.Id, null);
                     return;
@@ -1885,8 +2005,8 @@ public sealed partial class MainWindow : Window
                         return;
                     case RdpConnectOutcome.CertificateUnknown when result.Fingerprint is { } fingerprint:
                         var changed = pins.Pin(where) is not null;
-                        if (!await ShowModal(changed ? "The certificate has changed" : "Trust this certificate?", HostKeyPrompt.Body(where, fingerprint, false, certificate: true),
-                                primary: "Connect and trust", cancel: "Cancel", focusCancel: true)) return;
+                        if (!await ShowModal(HostKeyPrompt.Title(certificate: true, changed), HostKeyPrompt.Body(where, fingerprint, false, certificate: true, changed: changed),
+                                primary: HostKeyPrompt.TrustAndConnect, cancel: "Cancel", focusCancel: true)) return;
                         accepted = fingerprint;
                         askForLogin = false;
                         continue;
@@ -2039,7 +2159,7 @@ public sealed partial class MainWindow : Window
         if (from is null && item?.Connection is not null && !await GateBeforeConnectAsync(item)) return;
         if (IsWeb(item)) { OpenWeb(item!, from); return; }
         if (IsRdp(item)) { if (!connectAs) await ConnectRdpAsync(item!, replacing, askLogin); return; }
-        if (IsVnc(item)) { await ConnectVncAsync(item!); return; }
+        if (IsVnc(item)) { await ConnectVncAsync(item!, replacing); return; }
         if (IsFtps(item)) { await ConnectFtpsAsync(item!, from); return; }
         if (IsLocal(item)) { OpenLocalConnection(item!, from); return; }
         if (IsTelnet(item)) { await ConnectTelnetAsync(item!, from); return; }
@@ -2056,7 +2176,15 @@ public sealed partial class MainWindow : Window
         // list (A1-NW-01), so the id the form sends is one the core offers this connection. Connect as… takes no saved
         // login; a Quick Connect library is asked only when its connection names a credential.
         IReadOnlyList<SavedLogin> logins = [];
-        if (!connectAs && (from is null || c.CredentialId is not null))
+        // An imported host whose own, folder and type logins are all unset signs in with its key files: the vault (and
+        // its Windows Hello prompt) is not opened for it. With a vault login set, the vault is asked first (owner 2026-11-28).
+        var keyFilesOnly = false;
+        if (!connectAs && from is null && c.Imported)
+        {
+            try { keyFilesOnly = !_library.HasVaultLogin(c.Id) && Sessions.IdentityFiles(_library, c.Id).Count > 0; }
+            catch (BastionException) { } // the usual path below
+        }
+        if (!connectAs && !keyFilesOnly && (from is null || c.CredentialId is not null))
         {
             logins = await SavedLoginsAsync(from ?? _library, c.Id, passwordsOnly: false);
             assigned = logins.Count > 0 ? logins[0].Credential : null;
@@ -2081,11 +2209,28 @@ public sealed partial class MainWindow : Window
         // selected in the sheet and waits for Connect; a typed login that worked this run is used before it.
         var unasked = assigned is not null && MayUseUnasked(c.Id, logins);
         if (saved is not null && !unasked) form.Prefill(saved.User, saved.Kind, saved.Secret, saved.KeyPath);
+        // An imported OpenSSH host with no saved login signs in with its IdentityFiles, in order, without the sheet: the
+        // first here, the others by the core when the server refuses it (owner 2026-11-27). Missing files are skipped.
+        var importedKey = false;
+        if (!connectAs && from is null && saved is null && logins.Count == 0 && c.Imported)
+        {
+            IReadOnlyList<string> keyFiles = [];
+            try { keyFiles = Sessions.IdentityFiles(_library, c.Id); }
+            catch (BastionException) { } // the sheet asks as before
+            if (keyFiles.Count > 0)
+            {
+                form.Prefill(c.Username ?? "", SshLoginKind.KeyFile, null, keyFiles[0]);
+                importedKey = true;
+            }
+        }
         if (connectAs || from is not null || unasked || c.CredentialId is not null) form.HideSavePassword();
-        // Straight through only for a plain saved SSH login; a jump host with its own login keeps the sheet.
-        // A saved credential in the form goes straight through on the rule above only, whatever else is remembered.
+        // A saved credential the core lets this connection use unasked (its own, or a folder's) goes straight through,
+        // also over a ProxyJump: every hop then signs in with the same login, the sheet's default, as on the Mac. An
+        // imported OpenSSH host with a jump host and a folder key must not ask (owner 2026-11-27). A login typed earlier
+        // this run goes straight through only without hops, because hop logins typed then are not remembered. An imported
+        // host's own key files go straight through, hops included (they use the same key, as OpenSSH would).
         // B4: a Connect All one-by-one request (askLogin) always shows the sheet.
-        var direct = !connectAs && !askLogin && hops.Count == 0 && form.IsComplete && (form.Kind == SshLoginKind.Vault ? unasked : saved is not null);
+        var direct = !connectAs && !askLogin && form.IsComplete && (form.Kind == SshLoginKind.Vault ? unasked : importedKey || (saved is not null && hops.Count == 0));
         var where = $"{c.Host}:{c.Port ?? 22}";
         // A1-NW-JUMPS: the test dials the saved jump chain, as the connect does, so a saved login is tested over the
         // route it may use. The core refuses a saved login over any other route.
@@ -2202,6 +2347,7 @@ public sealed partial class MainWindow : Window
                     if (_tabs.FirstOrDefault(t => ReferenceEquals(t.View, view)) is { } named)
                     {
                         if (from is null) LazyToolTip.Set(named.Select, $"{item.Name}: {login}");
+                        named.Login = login;
                         AutomationProperties.SetHelpText(named.Select, login);
                         AutomationProperties.SetHelpText(named.Close, login);
                     }
@@ -2228,8 +2374,8 @@ public sealed partial class MainWindow : Window
                 {
                     case ConnectOutcome.HostKeyUnknown when result.Fingerprint is { } fingerprint:
                         var isHop = result.Hop is not null;
-                        if (!await ShowModal("Trust this host key?", HostKeyPrompt.Body(result.Hop ?? where, fingerprint, isHop),
-                                primary: "Connect and trust", cancel: "Cancel", focusCancel: true)) return;
+                        if (!await ShowModal(HostKeyPrompt.Title(), HostKeyPrompt.Body(result.Hop ?? where, fingerprint, isHop),
+                                primary: HostKeyPrompt.TrustAndConnect, cancel: "Cancel", focusCancel: true)) return;
                         if (result.Hop is { } hop) jumpTrust[hop] = fingerprint; else trust = fingerprint;
                         askForLogin = false; // the login is still in the form; retry with the key now trusted
                         continue;
@@ -2291,6 +2437,56 @@ public sealed partial class MainWindow : Window
 
     private void NewPowerShell_Click(object sender, RoutedEventArgs e) => StartTerminalInBackground(LocalShellStart("powershell"));
 
+    private void NewCmd_Click(object sender, RoutedEventArgs e) => StartTerminalInBackground(LocalShellStart("cmd"));
+
+    private void NewPwsh_Click(object sender, RoutedEventArgs e) => StartTerminalInBackground(LocalShellStart("pwsh"));
+
+    /// <summary>Ctrl+Shift+T on the item it opens (Settings > Terminal > New tab; the default shell is Command Prompt,
+    /// %ComSpec%), and PowerShell 7 only when it is installed.</summary>
+    private void MarkNewTabShell()
+    {
+        var kind = NewTabKind();
+        // U72: the shortcut sits on whichever shell it opens, PowerShell 7 and a chosen WSL distribution included.
+        Chrome.ProfilesLocalShellItem.KeyboardAcceleratorTextOverride = NewTabShortcut(kind is "local" or "cmd");
+        Chrome.ProfilesPowerShellItem.KeyboardAcceleratorTextOverride = NewTabShortcut(kind == "powershell");
+        Chrome.ProfilesPwshItem.KeyboardAcceleratorTextOverride = NewTabShortcut(kind == "pwsh");
+        WslPlaceholder.KeyboardAcceleratorTextOverride = NewTabShortcut(kind == "wsl");
+        Chrome.ProfilesPwshItem.Visibility = LocalShells.PwshInstalled ? Visibility.Visible : Visibility.Collapsed;
+        if (!_shellMenuIcons) SetShellMenuIcons();
+    }
+
+    private const string NewTabAccelerator = "Ctrl+Shift+T";
+    private static string NewTabShortcut(bool opensIt) => opensIt ? NewTabAccelerator : "";
+
+    /// <summary>Settings > Terminal > New tab: "local" (cmd, the default), "cmd", "powershell", "pwsh", "wsl" or "wsl:&lt;distro&gt;".</summary>
+    private string NewTabKind()
+    {
+        try { return Settings.Get("terminal.new-tab"); }
+        catch (BastionException) { return "local"; }
+    }
+
+    private bool _shellMenuIcons;
+
+    /// <summary>U72: each shell carries its tab's icon (set at the first open, not at start-up: cold start is measured).</summary>
+    private void SetShellMenuIcons()
+    {
+        _shellMenuIcons = true;
+        Chrome.ProfilesLocalShellItem.Icon = ShellMenuIcon();
+        Chrome.ProfilesPowerShellItem.Icon = ShellMenuIcon();
+        Chrome.ProfilesPwshItem.Icon = ShellMenuIcon();
+        WslPlaceholder.Icon = ShellMenuIcon();
+        // The New items get icons too, so the column lines up (#1594 menu shot); vector folder and library icons,
+        // as the MDL2 folder glyphs draw page shapes on Windows 10 (Themes/Icons.xaml). GlyphLibrary is a person.
+        Chrome.CompactNewConnectionItem.Icon = Ui.Icon("GlyphAdd");
+        Chrome.CompactNewFromTemplateItem.Icon = Ui.Icon("GlyphDocument");
+        Chrome.CompactNewFolderItem.Icon = new AppIcon { Kind = "FolderAdd" };
+        Chrome.ProfilesAddAllWslItem.Icon = new AppIcon { Kind = "LibraryAdd" };
+    }
+
+    /// <summary>The shell tabs' own icon (GlyphTerminal, Segoe). The Material protocol glyphs of the bundled font drew as
+    /// empty boxes inside a MenuFlyout (#1594 shots, a65e6e884).</summary>
+    private static FontIcon ShellMenuIcon() => Ui.Icon("GlyphTerminal");
+
     /// <summary>Default WSL distribution; shown only while the distro list is unavailable.</summary>
     private void NewWsl_Click(object sender, RoutedEventArgs e) => StartTerminalInBackground(LocalShellStart("wsl"));
 
@@ -2311,6 +2507,7 @@ public sealed partial class MainWindow : Window
     {
         if (sender is not MenuFlyout menu) return;
         _wslMenu = menu;
+        MarkNewTabShell();
         FillWslItems(menu, _wslMenuDistros ?? []);
         _ = RefreshWslMenuAsync();
     }
@@ -2341,10 +2538,11 @@ public sealed partial class MainWindow : Window
         var distros = all.Where(d => !d.Hidden).ToList();
         WslPlaceholder.Visibility = distros.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         var at = menu.Items.IndexOf(WslSeparator) + 1;
+        var newTab = NewTabKind();
         foreach (var d in distros)
         {
             var name = d.Name;
-            var item = new MenuFlyoutItem { Text = "WSL: " + LocalShells.Label(d), Tag = "wsl" };
+            var item = new MenuFlyoutItem { Text = "WSL: " + LocalShells.Label(d), Tag = "wsl", Icon = ShellMenuIcon(), KeyboardAcceleratorTextOverride = NewTabShortcut(newTab == "wsl:" + name) };
             AutomationProperties.SetName(item, $"WSL {name}");
             item.Click += (_, _) => StartTerminalInBackground(LocalShellStart("wsl:" + name)); // just listed: no install check
             menu.Items.Insert(at++, item);
@@ -2411,6 +2609,7 @@ public sealed partial class MainWindow : Window
     private WorkspaceTab Named(WorkspaceTab tab, string name, string login)
     {
         LazyToolTip.Set(tab.Select, $"{name}: {login}");
+        tab.Login = login;
         AutomationProperties.SetHelpText(tab.Select, login);
         AutomationProperties.SetHelpText(tab.Close, login);
         // W26: a saved connection's tab is online from the start, supervised or not (only a supervised link repaints it later).
@@ -2575,7 +2774,7 @@ public sealed partial class MainWindow : Window
             if (s.State == SessionLinkState.Failed && s.Reason is { } why) LazyToolTip.Set(tab.Select, $"{tab.Title}: disconnected — {why}. Connect again from the library.");
             if (s.State == SessionLinkState.Failed) { FinishTabLogs(tab, "connection lost"); SessionEnded(tab); } // B5: the link is lost for good (runs once per tab)
         }
-        if (any) SyncSessionRows(); // UI-05: dots follow the link state (no-op when nothing changed)
+        if (any) { SyncSessionRows(); RefreshFolderDashboard(); } // UI-05: dots and the dashboard's Status follow the link state (no-op when nothing changed)
         if (!any) _linkTimer.Stop();
     }
 
@@ -2666,8 +2865,15 @@ public sealed partial class MainWindow : Window
         select.DoubleTapped += (_, e) => { e.Handled = true; _ = RenameTabAsync(tab); }; // TABBAR-WIN: double-click renames
         close.Click += (_, _) => _ = RequestCloseTab(tab, close.FocusState == FocusState.Keyboard ? FocusState.Keyboard : FocusState.Pointer);
         TabStore.Add(this, tab);
+        if (hostId is not null) QueueAutoGroup();
         if (((object?)rdp ?? web) is { } recorded) BeginTabActivity(recorded, hostId);
-        if (rdp is not null && hostId is not null) rdp.Closed += (_, _) => SessionEnded(tab); // B5: the remote desktop ended
+        if (rdp is not null && hostId is not null)
+        {
+            rdp.Closed += (_, _) => SessionEnded(tab); // B5: the remote desktop ended
+            // U74: RDP and VNC of a saved connection get the session bar (status, Reconnect), as SSH and the Mac.
+            AddSessionBar(tab, hostId, null);
+            rdp.Closed += (_, _) => tab.Bar?.SetState(SessionBarState.Disconnected);
+        }
         TabStrip.Children.Add(header);
         SessionHost.Children.Add(tab.Body);
         LayoutTabs();
@@ -2705,6 +2911,7 @@ public sealed partial class MainWindow : Window
             var ssh = Target() is not null;
             reconnect.Visibility = tab.Waiting is not null || Saved() is not null ? Visibility.Visible : Visibility.Collapsed;
             reconnectAs.Visibility = connectAs.Visibility = ssh ? Visibility.Visible : Visibility.Collapsed;
+            tearOff.Visibility = tab.Window is null ? Visibility.Visible : Visibility.Collapsed;
         };
         // TABBAR-WIN (Mac #1277 item 4): a name for this tab's life; empty brings back the automatic one.
         var rename = new MenuFlyoutItem { Text = "Rename Tab…" };
@@ -2712,11 +2919,13 @@ public sealed partial class MainWindow : Window
         LazyToolTip.Set(rename, "Name this tab; empty for the automatic name. Double-click the tab too.");
         rename.Click += (_, _) => _ = RenameTabAsync(tab);
         menu.Items.Add(rename);
+        menu.Items.Add(PinTabItem(menu, tab));
         menu.Items.Add(new MenuFlyoutSeparator());
         menu.Items.Add(reconnect);
         menu.Items.Add(reconnectAs);
         menu.Items.Add(connectAs);
         menu.Items.Add(tearOff);
+        menu.Items.Add(RedockTabItem(menu, tab));
         menu.Items.Add(close);
         AddBroadcastItem(menu, tab);
         AddLogCopyItems(menu, tab);
@@ -2732,7 +2941,7 @@ public sealed partial class MainWindow : Window
     private void PaintTab(WorkspaceTab tab)
     {
         var active = ReferenceEquals(tab, _active);
-        tab.Header.Background = active ? ToneBrush(t => t.ActiveTab) ?? Ui.Brush(RootGrid, "ActiveTabBrush") : tab.Hover ? Ui.Brush(RootGrid, "SubtleHoverBrush") : GroupTint(tab) ?? _transparent;
+        tab.Header.Background = active ? ToneBrush(t => t.ActiveTab) ?? Ui.Brush(RootGrid, "ActiveTabBrush") : tab.Hover ? Ui.Brush(RootGrid, "SubtleHoverBrush") : _transparent;
         PaintHostColor(tab, active);
         tab.Select.Foreground = (active || tab.Hover ? ToneBrush(t => t.Text) : ToneBrush(t => t.SecondaryText))
             ?? Ui.Brush(RootGrid, active ? "ActiveTabForegroundBrush" : tab.Hover ? "TextPrimaryBrush" : "TextSecondaryBrush");
@@ -2824,12 +3033,16 @@ public sealed partial class MainWindow : Window
         SessionHost.Children.Remove(tab.Body);
         ForgetTabPreview(tab);
         TabStore.Remove(tab);
+        if (tab.Group is not null) QueueAutoGroup();
         LeakProbe.MarkDisposed(tab);
         LeakProbe.MarkDisposed(tab.Body);
         LeakProbe.TabClosed(DispatcherQueue);
         LayoutTabs();
         if (tab.Group is not null) RenderStrip();
-        if (tab.ConnectionId is { } closed) RefreshInspectorFor(closed);
+        // WIN-RDP-REOPEN: an RDP, VNC or web tab has no ConnectionId (its connection is HostColorId). Keyed on
+        // ConnectionId alone, closing one left its still-selected row with no page, and a click on a selected row
+        // changes no selection, so the connection could not be opened again from its row.
+        if (SessionConnectionId(tab) is { } closed) RefreshInspectorFor(closed);
         // A torn-off tab was not the strip's active tab: the main window keeps what it shows.
         if (wasTornOff && _active is not null) { UpdateWorkspace(); return; }
         var docked = _tabs.Where(IsDocked).ToList();
@@ -2886,10 +3099,13 @@ public sealed partial class MainWindow : Window
         try { sftp = await Task.Run(() => SftpSession.Open(terminal)); }
         catch (Exception ex) when (ex is BastionException or ObjectDisposedException)
         {
+            // ER-C01: the tab closed while Files was opening: nothing to report.
+            if (!_tabs.Contains(tab) || terminal.IsDisposed) return;
             await ShowModal("Could not open files", CodedErrorText("APP", ex.Message), primary: "OK", cancel: null);
             return;
         }
-        if (!_tabs.Contains(tab) || tab.Files is not null || tab.UserDisconnected) { sftp.Dispose(); return; } // PR-1289: not after Disconnect
+        // ER-C01: a late browser for a closed tab is disposed here; the terminal was kept alive by the open's lease.
+        if (!_tabs.Contains(tab) || terminal.IsDisposed || tab.Files is not null || tab.UserDisconnected) { sftp.Dispose(); return; } // PR-1289: not after Disconnect
         var panel = new SftpPanel(sftp, PickUploadFile)
         {
             EditDataDir = SessionDataDir,
@@ -3049,9 +3265,9 @@ public sealed partial class MainWindow : Window
         var emptyLibrary = _roots.Count == 0;
         EmptyFolderIcon.Visibility = emptyLibrary ? Visibility.Visible : Visibility.Collapsed;
         EmptyTerminalIcon.Visibility = emptyLibrary ? Visibility.Collapsed : Visibility.Visible;
-        EmptyTitle.Text = emptyLibrary ? "No connections yet" : _homeShown ? "Home" : "No active sessions";
+        EmptyTitle.Text = emptyLibrary ? "No connections" : _homeShown ? "Home" : "No active sessions";
         EmptyText.Text = emptyLibrary
-            ? "Add a connection to get started, or open a local terminal."
+            ? "Add a host or import your OpenSSH configuration."
             : "Open a saved connection or use Quick Connect.";
         EmptyNewConnection.Visibility = emptyLibrary ? Visibility.Visible : Visibility.Collapsed;
         EmptyQuickConnect.Visibility = emptyLibrary ? Visibility.Collapsed : Visibility.Visible;
@@ -3426,7 +3642,9 @@ public sealed partial class MainWindow : Window
     {
         if (FocusedElement is not null && FocusedElement != SearchBox) return;
         if (SearchBox.Text.Length > 0) return;
-        if (NavVisible && _shown.Count > 0) FocusTreeSelection();
+        // As on the Mac (parity row 20): nothing selected at launch and the home page shown. Focusing a tree row here
+        // could select it (keyboard focus selects), which opened the first folder's dashboard instead of home.
+        if (NavVisible && Tree.SelectedItem is not null) FocusTreeSelection();
         else FocusWorkspace();
     }
 
@@ -3434,6 +3652,9 @@ public sealed partial class MainWindow : Window
     {
         if (AllTabsListOpen) return; // the list keeps focus (a close from it lands here)
         if (_active is not null) { _active.FocusContent(how); return; }
+        // A selected folder shows its dashboard over the start page (whose buttons are then collapsed and cannot take
+        // focus): F6 lands on the dashboard's filter, else focus stayed in the tree (library-ui F6, 2026-11-28).
+        if (DashboardShown) { _dashFilter.Focus(how); return; }
         (EmptyNewConnection.Visibility == Visibility.Visible ? EmptyNewConnection : EmptyLocalShell).Focus(how);
     }
 
@@ -3473,10 +3694,29 @@ public sealed partial class MainWindow : Window
     /// The footer: "Cancel | primary" in two equal columns, or with <paramref name="extra"/> (an action that keeps the dialog
     /// open, such as Save as Task) "extra … Cancel primary", every button as wide as its label so none is clipped.
     /// </summary>
-    private void SetModalFooterExtra(Button? extra)
+    private void SetModalFooterExtra(Button? extra, bool alone = false)
     {
         foreach (var old in ModalFooter.Children.Where(c => c != ModalCancel && c != ModalPrimary).ToList()) ModalFooter.Children.Remove(old);
         ModalFooter.ColumnDefinitions.Clear();
+        // Design audit U56: one rule for every footer. A button alone sits at the right at its own width; a pair keeps
+        // "Cancel | primary" in two equal columns. U37/U38: a dialog closed only by Done (a manager: Triggers, Templates)
+        // also gets an ordinary button, as the sheets (Tunnels, Gateways), not an accent one.
+        var doneOnly = extra is null && ModalCancel.Visibility == Visibility.Collapsed && Equals(ModalPrimary.Content, "Done");
+        var single = extra is null && (alone || doneOnly);
+        ModalPrimary.HorizontalAlignment = single ? HorizontalAlignment.Right : HorizontalAlignment.Stretch;
+        if (single)
+        {
+            ModalFooter.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            ModalFooter.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            if (doneOnly)
+            {
+                ModalPrimary.MinWidth = Ui.Double("DialogButtonMinWidth");
+                ModalPrimary.Style = (Style)Application.Current.Resources["BastionDefaultButtonStyle"];
+            }
+            Grid.SetColumn(ModalCancel, 0);
+            Grid.SetColumn(ModalPrimary, 1);
+            return;
+        }
         if (extra is null)
         {
             ModalFooter.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -3495,7 +3735,8 @@ public sealed partial class MainWindow : Window
     }
 
     private Task<bool> ShowModal(string title, UIElement body, string primary, string? cancel, string? caption = null,
-        Func<bool>? validate = null, Control? focus = null, bool focusCancel = false, bool wide = false, Button? extra = null)
+        Func<bool>? validate = null, Control? focus = null, bool focusCancel = false, bool wide = false, Button? extra = null, bool bare = false,
+        bool sheet = false, bool destructive = false, bool table = false)
     {
         PerfTrace.AfterLayout(DispatcherQueue, "dialog-open", PerfTrace.Now());
         RealiseHosts();
@@ -3505,6 +3746,11 @@ public sealed partial class MainWindow : Window
         _modal = new TaskCompletionSource<bool>();
         _modalValidate = validate;
         ModalTitle.Text = title;
+        // bare: the command palette, as on the Mac: no title and no buttons; Enter runs, Escape closes. The title still
+        // names the card for assistive tools.
+        ModalTitle.Visibility = bare ? Visibility.Collapsed : Visibility.Visible;
+        ModalFooter.Visibility = bare ? Visibility.Collapsed : Visibility.Visible;
+        ModalBody.Margin = bare ? new Thickness(0) : (Thickness)Application.Current.Resources["DialogBodyMargin"];
         AutomationProperties.SetName(ModalHost, title);
         AutomationProperties.SetName(ModalCard, title);
         ModalCaption.Text = caption ?? "";
@@ -3512,14 +3758,25 @@ public sealed partial class MainWindow : Window
         // Never wider than the window (150 % at 640 px): the card shrinks and its stretched fields with it.
         var room = ModalRoom.ActualWidth - 2 * Ui.Double("Space16");
         ModalCard.MinWidth = room > 0 ? Math.Min(Ui.Double("DialogMinWidth"), room) : Ui.Double("DialogMinWidth");
-        ModalCard.Width = room > 0 ? Math.Min(Ui.Double(wide ? "DialogWideWidth" : "DialogWidth"), room) : Ui.Double(wide ? "DialogWideWidth" : "DialogWidth");
+        // table: a dialog whose body is a table (task results, PARITY-B12 row 76) gets the Mac sheet's width.
+        var widthKey = table ? "DialogTableWidth" : wide ? "DialogWideWidth" : "DialogWidth";
+        ModalCard.Width = room > 0 ? Math.Min(Ui.Double(widthKey), room) : Ui.Double(widthKey);
+        SetModalSheet(sheet, bare, table);
+        // Design audit U62: a plain text body wraps at the dialog's width (Ui.Text does not wrap by default, so a long
+        // line such as Diagnostics saved's was cut at the edge).
+        if (body is TextBlock { TextWrapping: TextWrapping.NoWrap } line) line.TextWrapping = TextWrapping.Wrap;
         ModalBody.Content = body;
         ModalPrimary.Content = primary;
+        // A destructive primary (Delete) is red, as the Mac's hasDestructiveAction button (PARITY-B11, audit row 68).
+        // Design audit U56: the accent marks a button that commits something. A lone OK / Done / Close (no Cancel)
+        // only dismisses, so it takes the quiet style.
+        ModalPrimary.Style = (Style)Application.Current.Resources[destructive ? "DestructiveButtonStyle" : cancel is null ? "FilledButtonStyle" : "AccentButtonStyle"];
         ModalCancel.Content = cancel ?? "";
         ModalCancel.Visibility = cancel is null ? Visibility.Collapsed : Visibility.Visible;
-        SetModalFooterExtra(extra);
+        SetModalFooterExtra(extra, alone: cancel is null);
         var presenting = ModalHost.Visibility == Visibility.Collapsed;
         ModalHost.Visibility = Visibility.Visible;
+        DimCaptionButtons(true);
         ModalHost.UpdateLayout(); // a control must be in the laid-out tree before it can take focus
         // A dialog replacing another one does not bounce. While a session tab is in view the dialog appears without its
         // entrance (WIN-SHELL-LEAK): every animation started on the card (rounded, stroked corners) over a session left a
@@ -3528,6 +3785,7 @@ public sealed partial class MainWindow : Window
         if (presenting && SessionHost.Visibility != Visibility.Visible) Motion.Present(ModalCard);
         BringForwardForDialog(); // never left behind another window or in a minimised one
         var target = focus ?? (focusCancel && cancel is not null ? ModalCancel : ModalPrimary);
+        QuietFirstFocus(target);
         target.Focus(FocusState.Programmatic);
         // A menu flyout that opened this dialog hands focus back to its button as it closes, after this call;
         // take it back once, unless focus is already inside the dialog.
@@ -3538,6 +3796,74 @@ public sealed partial class MainWindow : Window
             target.Focus(FocusState.Programmatic);
         });
         return _modal.Task;
+    }
+
+    /// <summary>
+    /// The dialog's first focus (Cancel for a risky choice) shows no focus ring: WinUI draws one for programmatic focus
+    /// whenever the last input was a key (the Enter that started the connect), a thick box on a dialog nobody has
+    /// touched (owner rule: no focus box). Keyboard focus stays on the control; the ring comes back with the first key
+    /// pressed in the dialog, so keyboard users still see where they are.
+    /// </summary>
+    private void QuietFirstFocus(Control target)
+    {
+        // The modal's buttons are reused: undo the last dialog's quiet focus if it closed before any key.
+        _quietFocusRestore?.Invoke();
+        if (!target.UseSystemFocusVisuals) return;
+        target.UseSystemFocusVisuals = false;
+        KeyEventHandler? onKey = null;
+        void Restore()
+        {
+            target.UseSystemFocusVisuals = true;
+            ModalHost.RemoveHandler(UIElement.PreviewKeyDownEvent, onKey);
+            _quietFocusRestore = null;
+        }
+        onKey = (_, _) => Restore();
+        _quietFocusRestore = Restore;
+        ModalHost.AddHandler(UIElement.PreviewKeyDownEvent, onKey, handledEventsToo: true);
+    }
+
+    private Action? _quietFocusRestore;
+
+    /// <summary>True while the open modal is a sheet (Properties): sized from the window and resized with it.</summary>
+    private bool _modalSheet;
+
+    /// <summary>
+    /// Sheet mode (WIN-PROPS-REDESIGN): the card takes about three quarters of the window, clamped (PropertySheetSize),
+    /// and its body fills the height and scrolls its own fields, so the body's header and tabs and the footer stay put.
+    /// The room is the window's logical size, so the app zoom and the display scale follow. Off again for every other
+    /// dialog, which keeps its fixed width and the outer scroll.
+    /// </summary>
+    private void SetModalSheet(bool sheet, bool bare = false, bool table = false)
+    {
+        _modalSheet = sheet;
+        ModalTitle.Visibility = sheet || bare ? Visibility.Collapsed : Visibility.Visible; // the sheet body has its own header
+        ModalSurfaceGrid.Padding = sheet ? new Thickness(0) : Ui.Thickness("DialogPadding");
+        ModalBody.Margin = sheet || bare ? new Thickness(0) : Ui.Thickness("DialogBodyMargin");
+        ModalBody.VerticalContentAlignment = sheet ? VerticalAlignment.Stretch : VerticalAlignment.Top;
+        ModalScroll.VerticalScrollMode = sheet ? ScrollMode.Disabled : ScrollMode.Auto;
+        ModalScroll.VerticalScrollBarVisibility = sheet ? ScrollBarVisibility.Disabled : ScrollBarVisibility.Auto;
+        if (sheet) SizeModalSheet();
+        else
+        {
+            ModalCard.MaxWidth = Ui.Double(table ? "DialogTableWidth" : "DialogMaxWidth");
+            ModalCard.Height = double.NaN;
+        }
+    }
+
+    /// <summary>The sheet's size for the room the window gives it now; called on open and whenever the room changes.</summary>
+    private void SizeModalSheet()
+    {
+        var (w, h) = PropertySheetSize.For(ModalRoom.ActualWidth, ModalRoom.ActualHeight);
+        ModalCard.MaxWidth = PropertySheetSize.MaxWidth;
+        ModalCard.MinWidth = 0;
+        ModalCard.Width = w;
+        ModalCard.Height = h;
+    }
+
+    /// <summary>The window (or zoom) changed while a sheet is open: re-fit it.</summary>
+    private void ModalRoom_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        if (_modalSheet && _modal is not null) SizeModalSheet();
     }
 
     /// <summary>Show <paramref name="decision"/> between the scrolled body and the buttons, always on screen.</summary>
@@ -3564,8 +3890,17 @@ public sealed partial class MainWindow : Window
     {
         if (ModalHost is null) return;
         ModalHost.Visibility = Visibility.Collapsed;
+        DimCaptionButtons(false);
+        if (_modalSheet) SetModalSheet(false);
         SetModalFooterExtra(null);
-        ModalBody.Content = null;
+        // The body is let go after focus has left it, on the next turn: Escape and Enter close the dialog from inside the
+        // focused TextBox's own key event, and taking that TextBox out of the tree there faulted in WinUIEdit
+        // (Microsoft.UI.Xaml.dll c0000005 +0x77765, layout-fit dumps on .74). A dialog opened meanwhile keeps its body.
+        var body = ModalBody.Content;
+        DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+        {
+            if (body is not null && ReferenceEquals(ModalBody.Content, body) && _modal is null) ModalBody.Content = null;
+        });
         UnpinModal();
         var pending = _modal;
         _modal = null;
@@ -3575,7 +3910,9 @@ public sealed partial class MainWindow : Window
         var back = _modalReturnFocus;
         _modalReturnFocus = null;
         if (back is not null && back.IsLoaded && back.IsEnabled && back.Visibility == Visibility.Visible) back.Focus(how);
-        else if (NavVisible && _shown.Count > 0) FocusTreeSelection(how);
+        // The tree may be empty while the dialog closes and get its first row from the dialog's result (New folder in an
+        // empty library): FocusTreeSelection runs after that and falls back to the search box only if it stays empty.
+        else if (NavVisible) FocusTreeSelection(how);
         else SearchBox.Focus(how);
         pending?.TrySetResult(result);
     }
@@ -3650,7 +3987,7 @@ public sealed partial class MainWindow : Window
         var key = OpenCredentials().List().First(c => c.Kind == "ssh-key");
         _snapshotCredentialForm = new NewCredentialForm(false, key, PickUploadFile);
         _snapshotCredentialForm.UseKeyFile(keyFile);
-        return SaveCredentialAsync(_snapshotCredentialForm);
+        return OverToolAsync(CredentialsWindowId, () => SaveCredentialAsync(_snapshotCredentialForm));
     }
 
     /// <summary>Snapshot only: the Connect dialog signing in with the SSH agent, its jump host with its own password
@@ -3680,7 +4017,8 @@ public sealed partial class MainWindow : Window
             for (var i = 0; i < VisualTreeHelper.GetChildrenCount(d); i++)
                 foreach (var c in All(VisualTreeHelper.GetChild(d, i))) yield return c;
         }
-        if (All(ModalBody).OfType<TextBox>().FirstOrDefault(t => t.Header as string == header) is { } box) box.Text = text;
+        // The Properties sheet labels its fields beside them (no Header); their accessible name is the label.
+        if (All(ModalBody).OfType<TextBox>().FirstOrDefault(t => t.Header as string == header || AutomationProperties.GetName(t) == header) is { } box) box.Text = text;
     }
 
     /// <summary>Snapshot only: demo defaults so the editor shows every kind of source (in memory, never saved).</summary>
@@ -3745,7 +4083,7 @@ public sealed partial class MainWindow : Window
         var where = $"{host}:{port}";
         var first = await Task.Run(() => RdpSession.Connect(host, (ushort)port, user, null, RdpDefaults.Width, RdpDefaults.Height, null, password));
         if (first.Outcome != RdpConnectOutcome.CertificateUnknown) throw new InvalidOperationException($"expected an unknown certificate, got {first.Outcome} {first.Error}");
-        var prompt = ShowModal("Trust this certificate?", HostKeyPrompt.Body(where, first.Fingerprint!, false, certificate: true), primary: "Connect and trust", cancel: "Cancel", focusCancel: true);
+        var prompt = ShowModal(HostKeyPrompt.Title(certificate: true), HostKeyPrompt.Body(where, first.Fingerprint!, false, certificate: true), primary: HostKeyPrompt.TrustAndConnect, cancel: "Cancel", focusCancel: true);
         await Task.Delay(400);
         await capture();
         CloseModal(true);

@@ -403,6 +403,9 @@ pub struct Library {
     /// Set when the document this library came from was locked: the handle is dead for good,
     /// so a stale view can never save its copy over the unlocked document (F04).
     revoked: std::sync::atomic::AtomicBool,
+    /// Serialises saves so the file write can run outside `doc`: readers and edits are not held
+    /// behind disk I/O, and saves still reach the file in call order.
+    save_lock: Mutex<()>,
 }
 
 #[uniffi::export]
@@ -412,7 +415,7 @@ impl Library {
     pub fn open(path: String) -> FfiResult<Self> {
         let store = Store::new(PathBuf::from(&path));
         let doc = if std::path::Path::new(&path).exists() { store.load()? } else { Document::new("Library") };
-        Ok(Library { store: Some(store), doc: Mutex::new(doc), document: None, counts_dir: None, revoked: Default::default() })
+        Ok(Library { store: Some(store), doc: Mutex::new(doc), document: None, counts_dir: None, revoked: Default::default(), save_lock: Default::default() })
     }
 
     /// An unsaved, in-memory library holding one connection for a Quick Connect `target`
@@ -426,7 +429,7 @@ impl Library {
         c.settings.username = t.user;
         let mut doc = Document::new("Quick Connect");
         doc.insert(None, Node::Connection(c))?;
-        Ok(Library { store: None, doc: Mutex::new(doc), document: None, counts_dir: None, revoked: Default::default() })
+        Ok(Library { store: None, doc: Mutex::new(doc), document: None, counts_dir: None, revoked: Default::default(), save_lock: Default::default() })
     }
 
     pub fn tree(&self) -> FolderView {
@@ -477,6 +480,13 @@ impl Library {
     pub fn remove(&self, id: String) -> FfiResult<()> {
         self.lock().remove(parse_id(&id)?)?;
         Ok(())
+    }
+
+    /// Whether a saved vault login applies to the connection (its own, a folder's main or backup login, or
+    /// the type default), read from the library without the vault. Without one, an imported host signs in
+    /// with its key files and no vault prompt (owner 2026-11-28).
+    pub fn has_vault_login(&self, connection_id: String) -> FfiResult<bool> {
+        Ok(bastion_core::logins::has_vault_login(&self.lock(), parse_id(&connection_id)?)?)
     }
 
     /// Import discovered SSH hosts into one folder per customer group. Hosts whose stable
@@ -539,8 +549,16 @@ impl Library {
             return self.save_into_document(file);
         }
         let store = self.store.as_ref().ok_or_else(|| FfiError::failed("Quick Connect sessions are not saved".into()))?;
+        let _saving = self.save_lock.lock().unwrap_or_else(|e| e.into_inner());
+        // Snapshot under the lock, write without it. The store only bumps the revision, so on
+        // success the in-memory document (with any edits made meanwhile) takes the new revision
+        // and those edits go out with the next save.
+        let snapshot = self.lock().clone();
+        let saved = store.save(&snapshot)?;
         let mut doc = self.lock();
-        *doc = store.save(&doc)?;
+        if doc.revision == snapshot.revision {
+            doc.revision = saved.revision;
+        }
         Ok(())
     }
 }
@@ -700,6 +718,37 @@ pub(crate) fn scan_view(cfg: &SshConfig) -> SshScan {
 mod tests {
     use super::*;
     use crate::terminal::RUNTIME;
+
+    #[test]
+    fn concurrent_saves_and_edits_all_land_in_order() {
+        const THREADS: usize = 8;
+        const ROUNDS: usize = 5;
+        let dir = std::env::temp_dir().join(format!("bastion-ffi-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("lib.json").to_string_lossy().into_owned();
+        let lib = std::sync::Arc::new(Library::open(path.clone()).unwrap());
+        let start = lib.lock().revision;
+        let handles: Vec<_> = (0..THREADS)
+            .map(|t| {
+                let lib = lib.clone();
+                std::thread::spawn(move || {
+                    for r in 0..ROUNDS {
+                        lib.add_folder(None, format!("f{t}-{r}")).unwrap();
+                        lib.save().expect("a save never conflicts with another save from the same library");
+                    }
+                })
+            })
+            .collect();
+        for h in handles {
+            h.join().unwrap();
+        }
+        let saves = (THREADS * ROUNDS) as u64;
+        assert_eq!(lib.lock().revision, start + saves);
+        let reopened = Library::open(path).unwrap();
+        assert_eq!(reopened.lock().revision, start + saves);
+        assert_eq!(reopened.tree().folders.len(), THREADS * ROUNDS, "every edit was saved");
+        std::fs::remove_dir_all(dir).ok();
+    }
 
     #[test]
     fn library_round_trip_and_ssh_import_dedupes() {

@@ -30,6 +30,7 @@ struct HostCAManagerView: View {
                         Text("\(ca.algorithm) \(ca.fingerprint)\(ca.comment.isEmpty ? "" : " (\(ca.comment))")").foregroundStyle(.secondary)
                     }
                 }
+                .dsTable()
                 .frame(minHeight: 120)
             }
             Divider()
@@ -47,7 +48,7 @@ struct HostCAManagerView: View {
                     .font(DS.Font.caption).foregroundStyle(.secondary)
                 if let problem { Text(problem).font(DS.Font.caption).foregroundStyle(.red) }
             }
-            .formStyle(.grouped)
+            .dsForm()
             .scrollDisabled(true)
             .fixedSize(horizontal: false, vertical: true)
             Divider()

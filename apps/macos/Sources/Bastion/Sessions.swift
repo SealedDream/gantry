@@ -857,6 +857,11 @@ final class SessionsModel {
         case failed(String)
     }
 
+    /// An imported host's key files (its IdentityFiles that exist here), in OpenSSH order.
+    func identityFiles(library: Library, connectionId: String) -> [String] {
+        (try? manager?.identityFiles(library: library, connectionId: connectionId)) ?? []
+    }
+
     /// Jump hosts of a connection in connect order; empty when direct or not resolvable yet.
     func jumpHosts(library: Library, connectionId: String) -> [JumpHostView] {
         (try? manager?.jumpHosts(library: library, connectionId: connectionId)) ?? []
@@ -1327,7 +1332,7 @@ struct ConnectSheet: View {
     @Environment(SessionsModel.self) private var sessions
     @Environment(CredentialsModel.self) private var credentials
     @Environment(VaultwardenModel.self) private var vaultwarden
-    @Environment(\.dismiss) private var dismiss
+    private var dismiss = PanelDismiss()
     @State private var username = ""
     @State private var credentialId: String?
     @State private var vaultwardenItem: String?
@@ -1366,6 +1371,8 @@ struct ConnectSheet: View {
     @State private var offers: [LoginOffer] = []
     /// The selected vault login is the connection's own, inherited or inline: no question needed.
     @State private var autoLogin = false
+    /// An imported host with no saved login signs in with its own key files (owner 2026-11-27).
+    @State private var importedKey = false
     /// "Use this login for <connection> from now on", for a login that is not the connection's own.
     @State private var keepLogin = false
     /// The credential this sheet added to the connection's logins for the connect in progress.
@@ -1381,7 +1388,7 @@ struct ConnectSheet: View {
             LabeledContent("Host", value: "\(connection.host):\(connection.port.map(String.init) ?? "22")")
             if connectAs {
                 HStack {
-                    TextField("User", text: $username)
+                    TextField("User", text: $username, prompt: Text("Required"))
                     if !recentUsers.isEmpty {
                         Menu("Recent") {
                             ForEach(recentUsers, id: \.self) { u in Button(u) { username = u } }
@@ -1391,7 +1398,7 @@ struct ConnectSheet: View {
                     }
                 }
             } else {
-                TextField("User", text: $username)
+                TextField("User", text: $username, prompt: Text("Required"))
             }
             Picker("Authentication", selection: $method) {
                 ForEach(Method.allCases, id: \.self) { Text($0.rawValue) }
@@ -1446,7 +1453,7 @@ struct ConnectSheet: View {
             } else if method == .provider {
                 ProviderLoginFields(reference: $providerRef)
             } else if method == .password {
-                SecureField("Password", text: $password).onSubmit(submit)
+                SecureField("Password", text: $password, prompt: Text("Required")).onSubmit(submit)
                 if needsCode {
                     TextField("Verification code", text: $code, prompt: Text("From your authenticator"))
                         .onSubmit(submit)
@@ -1463,7 +1470,7 @@ struct ConnectSheet: View {
                     TextField("Private key", text: $keyPath)
                     Button("Choose…", action: chooseKey)
                 }
-                SecureField("Passphrase (if the key is encrypted)", text: $passphrase).onSubmit(submit)
+                SecureField("Passphrase (if the key is encrypted)", text: $passphrase, prompt: Text("Optional")).onSubmit(submit)
             }
             if !hops.isEmpty {
                 Section("Jump hosts") {
@@ -1490,13 +1497,13 @@ struct ConnectSheet: View {
                 }
             }
         }
-        .formStyle(.grouped)
+        .dsForm()
         // The sheet follows the form's height (a code field or jump-host logins may appear after
         // presentation); a grouped form would otherwise scroll inside the first height.
         .scrollDisabled(true)
         .fixedSize(horizontal: false, vertical: true)
         // Wide enough for the six authentication segments without truncating "Vaultwarden" (layout fit).
-        .frame(width: ConnectSheet.width)
+        .frame(maxWidth: ConnectSheet.width)
         .disabled(busy)
         .overlay { if autoConnecting { ReconnectingCard(name: connection.name, reconnect: reusedLogin != nil) { dismiss() } } }
         // The UI driver cannot reach SwiftUI Form buttons (the in-process accessibility tree is
@@ -1534,6 +1541,20 @@ struct ConnectSheet: View {
                 autoConnect()
                 return
             }
+            // An imported host that no vault login applies to (its own, a folder's main or backup, the type default)
+            // signs in with its IdentityFiles at once: the vault is not opened for it, so a locked vault asks
+            // nothing (owner 2026-11-28). With a vault login set, the vault is asked first, as below.
+            if quickLibrary == nil, connection.imported, let lib = library,
+               (try? lib.hasVaultLogin(connectionId: connection.id)) == false,
+               // The user name first: the key-file connect needs it (canConnect), and it is set at the end otherwise.
+               { fillUsername(); return true }(),
+               let first = sessions.identityFiles(library: lib, connectionId: connection.id).first {
+                method = .key
+                keyPath = first
+                importedKey = true
+                autoConnect()
+                return
+            }
             // The connection's own secret, or a login the core lets it use without asking.
             let saved = quickLibrary == nil && (connection.inlineCredential != nil
                 || LoginResolver.mayAutoConnect(connection, credentials: credentials, passwordsOnly: false))
@@ -1567,18 +1588,14 @@ struct ConnectSheet: View {
                 }
                 autoConnect()
             }
-            // Imported hosts show the user after placeholders and overrides, never a raw `<user>`.
-            if connection.imported, let lib = model.library,
-               let e = (try? model.workflow?.effectiveFor(library: lib, connectionId: connection.id)) ?? nil {
-                username = e.unresolved.isEmpty ? (e.user ?? "") : ""
-            } else {
-                username = connection.effectiveUsername ?? ""
-            }
+            fillUsername()
         }
-        .toolbar {
-            ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
-            ToolbarItem(placement: .confirmationAction) {
-                Button(busy ? "Connecting…" : "Connect", action: submit).disabled(!canConnect)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            // Cancel and Connect in the form, not a sheet toolbar: the form is the `.connect` window panel.
+            ConnectFormFooter(status: blockedReason) {
+                let _ = { ConnectFormState.primaryEnabled = canConnect }()
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction).connectFormSecondary()
+                Button(busy ? "Connecting…" : "Connect", action: submit).disabled(!canConnect).keyboardShortcut(.defaultAction).dsPrimaryButton()
             }
         }
         .alert("Use this connection’s own secret on a Production host?", isPresented: $confirmingInline) {
@@ -1737,12 +1754,36 @@ struct ConnectSheet: View {
         }
     }
 
+    /// Imported hosts show the user after placeholders and overrides, never a raw `<user>`.
+    private func fillUsername() {
+        if connection.imported, let lib = model.library,
+           let e = (try? model.workflow?.effectiveFor(library: lib, connectionId: connection.id)) ?? nil {
+            username = e.unresolved.isEmpty ? (e.user ?? "") : ""
+        } else {
+            username = connection.effectiveUsername ?? ""
+        }
+    }
+
     private var canConnect: Bool {
         !(busy || (username.isEmpty && method != .vault && method != .vaultwarden) || (method == .key && keyPath.isEmpty)
           || (method == .vault && credentialId == nil)
           || (method == .password && needsCode && code.trimmingCharacters(in: .whitespaces).isEmpty)
           || (method == .vaultwarden && (vaultwardenItem == nil || !vaultwarden.isUnlocked))
           || (method == .provider && providerRef.isEmpty))
+    }
+
+    /// Why Connect is off, in the form's footer (nil when it is on).
+    private var blockedReason: String? {
+        if busy || canConnect { return nil }
+        if username.isEmpty && method != .vault && method != .vaultwarden { return "Enter a user name." }
+        switch method {
+        case .key where keyPath.isEmpty: return "Choose a key file."
+        case .vault where credentialId == nil: return "Choose a credential."
+        case .password where needsCode: return "Enter the verification code."
+        case .vaultwarden: return vaultwarden.isUnlocked ? "Choose a Vaultwarden item." : "Unlock Vaultwarden first."
+        case .provider: return "Choose a provider entry."
+        default: return nil
+        }
     }
 
     /// Connect button and Return in a credential field.
@@ -1767,7 +1808,7 @@ struct ConnectSheet: View {
     private func autoConnect() {
         guard !autoConnectTried, !connectAs, autoConnectAllowed else { autoConnecting = false; return }
         autoConnectTried = true
-        guard reusedLogin != nil || (method == .vault && credentialId != nil && autoLogin),
+        guard reusedLogin != nil || (method == .vault && credentialId != nil && autoLogin) || (method == .key && importedKey),
               canConnect, !(usesInlineSecret && isProduction) else { autoConnecting = false; return }
         autoConnecting = true
         Task {
@@ -1834,12 +1875,14 @@ struct ConnectSheet: View {
             let name = mode == .files ? "\(connection.name) — Files" : connectAs ? "\(connection.name) (\(username))" : connection.name
             let tab = TerminalTab(name: name, content: content, connectionId: connection.id)
             if let replacing { sessions.replace(replacing, with: tab) } else { sessions.add(tab, layout: layout) }
+            // The sheet closes first: saving the login may wait for the vault's Touch ID or Keychain prompt, and a sheet
+            // left open over the new tab takes the next Return as another Connect (p6-sysview, 2026-11-28).
+            dismiss()
             if connectAs { await rememberLogin() } else { await rememberAnswer(used) }
             password = ""
             passphrase = ""
             code = ""
             hopPasswords = [:]
-            dismiss()
         case .tunnel(let running):
             addedLogin = nil
             if let tunnelId { sessions.runningTunnels[tunnelId]?.stop(); sessions.runningTunnels[tunnelId] = running }
@@ -1880,7 +1923,11 @@ struct ConnectSheet: View {
         let secret: SavedAnswer
         switch used {
         case .password(let p), .passwordAndCode(let p, _): secret = .password(p)
-        case .keyFile(let path, let pass): secret = .key(path: path, passphrase: pass)
+        case .keyFile(let path, let pass):
+            // An imported host's own IdentityFile stays on disk: copying it into the vault would make the host one
+            // with a vault login, so the next connect would ask for the vault first (owner 2026-11-28).
+            guard !importedKey else { return }
+            secret = .key(path: path, passphrase: pass)
         default: return
         }
         if credentials.vaultForSave() == nil { await credentials.openInBackground(sessions: sessions) }
@@ -1896,7 +1943,7 @@ struct ConnectSheet: View {
                 let key = try String(contentsOfFile: path, encoding: .utf8)
                 try vault.setInlineKey(connectionId: connection.id, username: username, privateKey: key, passphrase: pass)
             }
-            try vault.save()
+            try await vault.saveOffMain()
             model.mutate { try $0.setInlineMarker(connectionId: connection.id, kind: secret.kind) }
         } catch {
             sessions.error = "\(connection.name): signed in, but the login was not remembered: \(errorText(error))"

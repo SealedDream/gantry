@@ -108,8 +108,11 @@ public sealed partial class MainWindow
         {
             SftpSession? sftp = null;
             string? made = null;
+            NativeLifetime.Lease? hold = null;
             try
             {
+                // ER-C01: the whole worker run (open, uploads, the command write) keeps the terminal allocated.
+                hold = session.Lease();
                 sftp = SftpSession.Open(session);
                 var plan = LibraryClient.AnsiblePlan(input with { Remote = new AnsibleRemoteSpec(sftp.Home(), runId, uploadFolder) });
                 var remote = plan.Remote ?? throw new BastionException("the core returned no control-host plan");
@@ -124,7 +127,7 @@ public sealed partial class MainWindow
                 if (made is not null) try { sftp?.Remove(made, isDir: true); } catch (Exception) { } // best effort; the error below matters
                 return ex.Message;
             }
-            finally { sftp?.Dispose(); }
+            finally { sftp?.Dispose(); hold?.Dispose(); }
         });
         if (error is null || _modal is not null) return;
         await ShowModal("Ansible on " + hostName, ErrorText(error), primary: "OK", cancel: null);

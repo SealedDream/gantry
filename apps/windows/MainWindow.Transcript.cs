@@ -1,4 +1,4 @@
-using System.Collections.ObjectModel;
+﻿using System.Collections.ObjectModel;
 using System.Collections.Specialized;
 using Bastion.Shell.Interop;
 using Microsoft.UI.Xaml;
@@ -24,7 +24,12 @@ public sealed partial class MainWindow
     public sealed partial class TranscriptRow(TranscriptLine line, bool showTimes)
     {
         public TranscriptLine Line { get; } = line;
+        /// <summary>The whole line as shown (UI Automation name, find).</summary>
         public string Text { get; } = line.Display(showTimes);
+        /// <summary>U34: the time as its own dimmed column; empty when times are hidden or the log has none.</summary>
+        public string TimeText { get; } = showTimes && line.Time is not null ? line.Time : "";
+        public string Body { get; } = line.Text;
+        public Visibility TimeVisibility => TimeText.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
     /// <summary>Appends a page with one Reset instead of one event per line (WinUI takes no multi-item Add).</summary>
@@ -69,7 +74,11 @@ public sealed partial class MainWindow
         """
         <DataTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation">
           <Border Padding="8,1,8,1" Background="Transparent">
-            <TextBlock Text="{Binding Text}" FontFamily="Cascadia Mono, Consolas" TextWrapping="NoWrap" AutomationProperties.Name="{Binding Text}"/>
+            <StackPanel Orientation="Horizontal" Spacing="16">
+              <TextBlock Text="{Binding TimeText}" Visibility="{Binding TimeVisibility}" FontFamily="Cascadia Mono, Consolas" TextWrapping="NoWrap"
+                         Foreground="{ThemeResource TextFillColorTertiaryBrush}" AutomationProperties.AccessibilityView="Raw"/>
+              <TextBlock Text="{Binding Body}" FontFamily="Cascadia Mono, Consolas" TextWrapping="NoWrap" AutomationProperties.Name="{Binding Text}"/>
+            </StackPanel>
           </Border>
         </DataTemplate>
         """));
@@ -108,8 +117,13 @@ public sealed partial class MainWindow
         {
             Content = list, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollMode = ScrollMode.Auto,
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto, BorderThickness = new Thickness(1),
-            BorderBrush = (Brush)Application.Current.Resources["CardStrokeColorDefaultBrush"],
-            Background = (Brush)Application.Current.Resources["TextControlBackground"],
+            // U65: the window's theme, not the app's (Application.Current.Resources answered Light in dark: a light-grey
+            // surface under white text). Ui.Brush reads the theme the root is drawn in.
+            // The app's own session tokens (Themes/Colors.xaml): Fluent's TextControlBackground is not in a theme
+            // dictionary Ui.Brush can read, so it fell back to Light and stayed light grey in dark (#1588 shots).
+            BorderBrush = Ui.Brush(RootGrid, "DividerBrush"),
+            Background = Ui.Brush(RootGrid, "SessionBackgroundBrush"),
+            Foreground = Ui.Brush(RootGrid, "SessionForegroundBrush"),
         };
         AutomationProperties.SetName(scroll, "Transcript");
         Grid.SetRow(scroll, 1);
@@ -129,14 +143,15 @@ public sealed partial class MainWindow
         content.KeyboardAcceleratorPlacementMode = KeyboardAcceleratorPlacementMode.Hidden;
 
         var title = TranscriptText.Title(state.Session.ConnectionName, DateTimeOffset.FromUnixTimeMilliseconds(state.Session.StartedAt));
-        ShowPage(null, title, content);
+        // U34: the viewer fills the page; the transcript scrolls in both directions inside its own box.
+        ShowPage(null, title, content, fill: true);
         UpdateTranscriptStatus(state);
     }
 
     private UIElement TranscriptFindBar(TranscriptState state, out TextBox find)
     {
         var bar = new StackPanel { Orientation = Orientation.Horizontal, Spacing = Ui.Double("Space8") };
-        var box = find = new TextBox { PlaceholderText = "Find", MinWidth = 200 };
+        var box = find = Ui.QuietField(new TextBox { PlaceholderText = "Find", Width = 240 });
         AutomationProperties.SetName(box, "Find");
         ToolTipService.SetToolTip(box, "Find in the transcript (Ctrl+F)");
         box.TextChanged += (_, _) => FindInTranscript(state, box.Text);
@@ -319,7 +334,8 @@ public sealed partial class MainWindow
     {
         if (element is not Border { DataContext: TranscriptRow row } border) return;
         var on = state.Selected.Contains(row.Line.Number);
-        border.Background = on ? (Brush)Application.Current.Resources["SubtleFillColorSecondaryBrush"] : new SolidColorBrush(Microsoft.UI.Colors.Transparent);
+        border.Background = on ? Ui.Brush(border, "SessionHoverBrush") : new SolidColorBrush(Microsoft.UI.Colors.Transparent);
+        if (border.Child is TextBlock text) text.Foreground = Ui.Brush(border, "SessionForegroundBrush");
         AutomationProperties.SetItemStatus(border, on ? "Selected" : "");
     }
 

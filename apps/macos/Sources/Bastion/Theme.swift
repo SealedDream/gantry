@@ -134,6 +134,13 @@ extension EnvironmentValues {
 struct ThemedRoot: ViewModifier {
     let settings: AppearanceSettings
 
+    @MainActor private var appliedAppearance: NSAppearance? {
+        #if BASTION_TEST_HOOKS
+        if let override = TestHooks.appearanceOverride { return override }
+        #endif
+        return settings.nsAppearance
+    }
+
     func body(content: Content) -> some View {
         RenderCount.hit("WindowRoot")
         return content
@@ -141,8 +148,8 @@ struct ThemedRoot: ViewModifier {
             .preferredColorScheme(settings.colorScheme)
             .environment(\.density, settings.density)
             .controlSize(settings.density.controlSize)
-            .onAppear { NSApp.appearance = settings.nsAppearance }
-            .onChange(of: settings.mode) { NSApp.appearance = settings.nsAppearance }
+            .onAppear { NSApp.appearance = appliedAppearance }
+            .onChange(of: settings.mode) { NSApp.appearance = appliedAppearance }
     }
 }
 
@@ -205,7 +212,7 @@ struct AppearanceView: View {
             Text("Saved automatically and applied to every window.")
                 .font(DS.Font.caption).foregroundStyle(.secondary)
         }
-        .formStyle(.grouped)
+        .dsForm()
         .frame(width: DS.Size.settingsWidth)
     }
 }

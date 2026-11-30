@@ -58,18 +58,40 @@ fn provided(core: &FakeCore) -> Vec<Vec<TreeItem>> {
 }
 
 #[test]
-fn the_tree_lists_nodes_guests_and_snapshots() {
+fn the_tree_lists_the_selected_guests_snapshots() {
+    // Design audit U88: one guest list (the table); the tree below it shows the selected guest's snapshots only.
     for allow in [false, true] {
-        let core = snap_core(allow, snap_server, || vec![children(None), children(Some("node:pve1")), children(Some("pve1/201"))]);
-        let mut c = provided(&core);
-        c.sort_by_key(|items| items.first().map(|i| i.key.matches('/').count() + usize::from(!i.key.starts_with("node:"))).unwrap_or(0));
-        assert_eq!(c[0].iter().map(|i| i.key.as_str()).collect::<Vec<_>>(), vec!["node:pve1"]);
-        assert_eq!(c[1].iter().map(|i| i.key.as_str()).collect::<Vec<_>>(), vec!["pve1/201", "pve1/202"], "the template is left out");
-        assert_eq!(c[2].iter().map(|i| i.key.as_str()).collect::<Vec<_>>(), vec!["pve1/201/before_patch", "pve1/201/gantry-1"], "current is left out, oldest first");
+        let core = snap_core(allow, snap_server, || vec![children(None), select("pve1/201"), children(None)]);
+        let c = provided(&core);
+        assert!(c[0].is_empty(), "no guest selected, no snapshots");
+        assert_eq!(c[1].iter().map(|i| i.key.as_str()).collect::<Vec<_>>(), vec!["pve1/201/before_patch", "pve1/201/gantry-1"], "current is left out, oldest first");
         assert_eq!(c[1][0].menu.is_empty(), !allow);
-        assert_eq!(c[2][0].menu.is_empty(), !allow);
         assert!(changes(&core).is_empty());
     }
+}
+
+#[test]
+fn the_selection_sets_the_heading_and_take_snapshot() {
+    let guests: Vec<Guest> = listed(serde_json::from_str::<crate::model::Envelope<Vec<Guest>>>(RESOURCES).unwrap().data.unwrap());
+    let none = selection_nodes(None, true);
+    assert!(matches!(&none.iter().find(|n| n.id == SNAP_TITLE).unwrap().component, Component::Label(t) if t == "Snapshots: select a guest"));
+    assert!(matches!(&none.iter().find(|n| n.id == TAKE).unwrap().component, Component::Button(b) if !b.enabled));
+    let g = guests.iter().find(|g| g.vmid == 201).unwrap();
+    let on = selection_nodes(Some(g), true);
+    assert!(matches!(&on.iter().find(|n| n.id == SNAP_TITLE).unwrap().component, Component::Label(t) if t == &format!("Snapshots of {}", snaps::guest_name(g))));
+    assert!(matches!(&on.iter().find(|n| n.id == TAKE).unwrap().component, Component::Button(b) if b.enabled));
+    let ro = selection_nodes(Some(g), false);
+    assert!(matches!(&ro.iter().find(|n| n.id == TAKE).unwrap().component, Component::Button(b) if !b.enabled), "read-only: no Take");
+    assert_eq!(ui::check(&dashboard_for("x", ui::label(""), &[], &guests, 2, true, Some(g), true)), Ok(()));
+}
+
+#[test]
+fn take_snapshot_in_the_toolbar_acts_on_the_selection_after_its_confirmation() {
+    let core = snap_core(true, snap_server, || vec![select("pve1/201"), press(TAKE)]);
+    assert_eq!(changes(&core), vec![(Method::Post, "/api2/json/nodes/pve1/qemu/201/snapshot".into())]);
+    assert_eq!(confirms(&core).len(), 1);
+    let none = snap_core(true, snap_server, || vec![press(TAKE)]);
+    assert!(changes(&none).is_empty() && confirms(&none).is_empty(), "nothing selected, nothing sent");
 }
 
 #[test]
@@ -115,3 +137,39 @@ fn hostile_keys_send_nothing() {
     assert!(changes(&core).is_empty());
 }
 
+
+#[test]
+fn the_snapshot_pane_sits_under_the_table_and_acts_on_the_selected_snapshot() {
+    let guests: Vec<Guest> = listed(serde_json::from_str::<crate::model::Envelope<Vec<Guest>>>(RESOURCES).unwrap().data.unwrap());
+    let view = dashboard_for("x", ui::label(""), &[], &guests, 2, true, guests.first(), true);
+    assert_eq!(ui::check(&view), Ok(()));
+    let parent = |id: NodeId| view.iter().find(|n| n.id == id).unwrap().parent;
+    assert_eq!((parent(TABLE), parent(SNAP_PANE), parent(SNAP_BAR), parent(TREE)), (Some(SPLIT), Some(SPLIT), Some(SNAP_PANE), Some(SNAP_PANE)));
+    assert_eq!((parent(SNAP_TITLE), parent(ROLLBACK), parent(DELETE_SNAP)), (Some(SNAP_BAR), Some(SNAP_BAR), Some(SNAP_BAR)));
+
+    fn respond(id: u32, call: &CoreCall) -> Vec<Event> {
+        match call {
+            CoreCall::HttpSend(r) if r.target == "/api2/json/nodes/pve1/lxc/202/snapshot" => vec![reply(id, ok(r#"{"data":[{"name":"current"}]}"#))],
+            _ => snap_server(id, call),
+        }
+    }
+    let core = snap_core(true, respond, || {
+        vec![
+            select("pve1/201"),
+            children(None),
+            Event::Ui(UiEvent { view: 1, node: TREE, input: Input::Selected(vec!["pve1/201/before_patch".into()]) }),
+            press(ROLLBACK),
+            select("pve1/202"),
+            children(None),
+        ]
+    });
+    let patches: Vec<(Vec<ui::Node>, Vec<u32>)> = core.plain_calls().into_iter().filter_map(|c| match c {
+        CoreCall::PatchView(_, up, rm) => Some((up.clone(), rm.clone())),
+        _ => None,
+    }).collect();
+    let on: Vec<bool> = patches.iter().flat_map(|(u, _)| u.iter()).filter(|n| n.id == ROLLBACK).map(|n| matches!(&n.component, Component::Button(b) if b.enabled)).collect();
+    assert_eq!(on, vec![false, true, false], "off on a guest selection, on with a snapshot, off on the next guest");
+    assert_eq!(confirms(&core).len(), 1, "Rollback asks first");
+    assert!(changes(&core).iter().any(|(m, t)| *m == Method::Post && t.ends_with("/qemu/201/snapshot/before_patch/rollback")), "{:?}", changes(&core));
+    assert!(patches.iter().any(|(u, rm)| u.iter().any(|n| n.id == SNAP_EMPTY) && rm.contains(&TREE)), "dns has none");
+}

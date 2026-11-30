@@ -55,8 +55,8 @@ struct SshSourcesView: View {
                 Text(message).foregroundStyle(isError ? .red : .secondary)
             }
         }
-        .formStyle(.grouped)
-        .frame(width: 560, height: 620)
+        .dsForm()
+        .frame(minWidth: 560, idealWidth: 640, minHeight: 620, idealHeight: 680) // design audit U26: resizable
         .onReceive(NotificationCenter.default.publisher(for: Self.syncNowNotification)) { _ in apply() }
         .onAppear {
             load()
@@ -92,6 +92,7 @@ struct SshSourcesView: View {
                         Text(c.alias)
                         Spacer()
                         Text(c.sourceFile).font(DS.Font.caption).foregroundStyle(.secondary)
+                            .lineLimit(1).truncationMode(.middle).help(c.sourceFile)
                     }
                     ForEach(c.fields, id: \.field) { f in
                         Text("\(f.field): \(f.old ?? "—") → \(f.new ?? "—")").font(DS.Font.caption.monospaced()).foregroundStyle(.secondary)
@@ -205,7 +206,7 @@ struct OverridesSheet: View {
             }
             if let error { Text(error).foregroundStyle(.red) }
         }
-        .formStyle(.grouped)
+        .dsForm()
         .frame(width: 440)
         .onAppear(perform: load)
         .toolbar {

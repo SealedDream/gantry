@@ -61,12 +61,10 @@ public sealed partial class MainWindow
     private MenuFlyoutItem WslPlaceholder => Chrome.WslPlaceholder;
     private MenuFlyout MoreMenu => Chrome.MoreMenu;
     private MenuFlyoutSubItem TerminalColorsMenu => Chrome.TerminalColorsMenu;
-    private MenuFlyoutSubItem TypeDefaultsMenu => Chrome.TypeDefaultsMenu;
     private MenuFlyoutItem MoreQuickConnect => Chrome.MoreQuickConnect;
     private MenuFlyoutItem MorePalette => Chrome.MorePalette;
     private MenuFlyoutItem MoreDelete => Chrome.MoreDelete;
     private MenuFlyoutSubItem DocumentsMenu => Chrome.DocumentsMenu;
-    private MenuFlyoutItem MoreSendVariables => Chrome.MoreSendVariables;
     private MenuFlyoutItem MoreFiles => Chrome.MoreFiles;
     private MenuFlyoutItem MoreSplitRight => Chrome.MoreSplitRight;
     private MenuFlyoutItem MoreSplitDown => Chrome.MoreSplitDown;
@@ -138,9 +136,6 @@ public sealed partial class MainWindow
     private MenuFlyout InspectorMoreMenu => BuiltInspector.InspectorMoreMenu;
     private Button HideInspectorButton => BuiltInspector.HideInspectorButton;
     private StackPanel InspectorBody => BuiltInspector.InspectorBody;
-    private StackPanel InspectorFooter => BuiltInspector.InspectorFooter;
-    private TextBlock LastConnectedText => BuiltInspector.LastConnectedText;
-    private TextBlock LastResultText => BuiltInspector.LastResultText;
 
     /// <summary>Build the title bar now (idempotent). Until the content moves into the title bar after the first frame it
     /// stays collapsed, as the toolbar always was ("FLASH OK", #145); StartDeferredServices shows it.</summary>
@@ -189,28 +184,27 @@ public sealed partial class MainWindow
         v.TabScrollRightButton.Click += TabScrollRight_Click;
         v.NewTerminalButton.Click += NewLocalShell_Click;
         v.HomeButton.Click += Home_Click;
+        v.PaletteButton.Click += Palette_Click;
         v.InspectorToggleButton.Click += InspectorButton_Click;
         v.ProfilesMenu.Opening += TerminalProfiles_Opening;
         v.CompactNewConnectionItem.Click += NewConnection_Click;
         v.CompactNewFromTemplateItem.Click += NewFromTemplate_Click;
         v.CompactNewFolderItem.Click += NewFolder_Click;
-        v.ProfilesLocalShellItem.Click += NewLocalShell_Click;
+        v.ProfilesLocalShellItem.Click += NewCmd_Click;
         v.ProfilesPowerShellItem.Click += NewPowerShell_Click;
+        v.ProfilesPwshItem.Click += NewPwsh_Click;
         v.WslPlaceholder.Click += NewWsl_Click;
         v.ProfilesAddAllWslItem.Click += AddAllWsl_Click;
         v.MoreMenu.Opening += MoreMenu_Opening;
         v.MoreSettings.Click += Settings_Click;
         v.MoreCheckUpdates.Click += CheckForUpdates_Click;
-        v.MoreDiagnostics.Click += ExportDiagnostics_Click;
-        v.ZoomInItem.Click += ZoomIn_Click;
-        v.ZoomOutItem.Click += ZoomOut_Click;
-        v.ZoomResetItem.Click += ZoomReset_Click;
         v.MoreQuickConnect.Click += QuickConnect_Click;
         v.MorePalette.Click += Palette_Click;
         v.MoreDelete.Click += Delete_Click;
         v.MoreCredentials.Click += CredentialManager_Click;
         v.MoreAgent.Click += SshAgent_Click;
         v.MoreGateways.Click += GatewayManager_Click;
+        v.MoreHostCas.Click += (_, _) => OpenHostCas();
         v.MoreTunnels.Click += TunnelManager_Click;
         v.MoreActivity.Click += (_, _) => OpenActivity();
         v.MoreAuditLog.Click += (_, _) => OpenAuditLog();
@@ -219,23 +213,18 @@ public sealed partial class MainWindow
         v.MoreDeleted.Click += RecentlyDeleted_Click;
         v.MoreHostStatus.Click += HostStatus_Click;
         v.MoreTriggers.Click += Triggers_Click;
+        v.MoreTasks.Click += (_, _) => OpenTaskManager();
         v.MoreMultiExec.Click += MultiExec_Click;
-        v.MoreProviders.Click += CredentialProviders_Click;
+        v.MoreBroadcast.Click += (_, _) => _ = BroadcastSheetAsync();
         v.MoreVaultwarden.Click += Vaultwarden_Click;
         v.MorePasswordGenerator.Click += PasswordGenerator_Click;
-        v.MoreImportFile.Click += ImportFile_Click;
-        v.MoreImportKeePass.Click += ImportKeePass_Click;
-        v.MoreImportSsh.Click += ImportSsh_Click;
-        v.MoreExportSsh.Click += ExportSsh_Click;
-        v.MoreExportAnsible.Click += ExportAnsible_Click;
         v.MoreAnsibleRun.Click += AnsibleRun_Click;
-        v.MoreExportLibrary.Click += ExportLibrary_Click;
-        v.MoreSendVariables.Click += SendWithVariables_Click;
         v.MoreFiles.Click += Files_Click;
         v.MoreSplitRight.Click += SplitRight_Click;
         v.MoreSplitDown.Click += SplitDown_Click;
         v.NavToggle.Click += NavToggle_Click;
         v.NavAutoHideToggle.Click += NavAutoHideToggle_Click;
+        v.NavApplicationToggle.Click += NavApplicationToggle_Click;
         v.InspectorToggle.Click += InspectorToggle_Click;
     }
 
@@ -246,7 +235,8 @@ public sealed partial class MainWindow
         view.InspectorPrimaryButton.Click += InspectorPrimary_Click;
         view.CopyHostButton.Click += CopyHost_Click;
         view.InspectorPropertiesButton.Click += Properties_Click;
-        view.InspectorMoreMenu.Opening += InspectorMoreMenu_Opening;
+        view.InspectorMoreButton.Click += (_, _) => FillInspectorMore(); // raised before the button opens its flyout
+        view.InspectorMoreMenu.Opening += (_, _) => { if (view.InspectorMoreMenu.Items.Count == 0) FillInspectorMore(); }; // ShowAt paths
         view.HideInspectorButton.Click += HideInspector_Click;
         Grid.SetColumn(view, 2);
         view.Visibility = Visibility.Collapsed; // ApplyInspectorLayout shows it
@@ -262,10 +252,12 @@ public sealed partial class MainWindow
     {
         if (_credentialsPane is not null || _windowClosed) return;
         var pane = new CredentialsPane();
-        Grid.SetRow(pane, 3);
+        Grid.SetRow(pane, 4);
         _credentialsPane = pane;
         // Before the bottom bar, where it was in the XAML: Tab order and the UIA tree follow the children's order.
         NavPane.Children.Insert(NavPane.Children.IndexOf(NavBottomBar), pane);
+        BuildApplicationPane(); // row 3, above Credentials (WIN-PANEL-PARITY)
+        BuildSidebarExtras(); // workspace row under the search, tip line above the bottom bar (Mac parity)
         StartupProbe.Mark("credentials-built");
         if (draw) RefreshCredentialsPane();
     }

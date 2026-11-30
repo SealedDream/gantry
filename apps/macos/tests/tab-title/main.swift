@@ -20,6 +20,7 @@ check(TabTitle.display(name: "Local Shell", program: "ssh build-01", isSaved: fa
 check(TabTitle.display(name: "Local Shell", program: nil, isSaved: false) == "Local Shell", "unsaved falls back on reset")
 check(TabTitle.display(name: "Local Shell", program: "\u{1b}\u{07}", isSaved: false) == "Local Shell", "unsaved falls back when only control characters")
 check(TabTitle.display(name: "prod-db", program: "vim", isSaved: true) == "prod-db", "saved connection keeps its name")
+check(TabTitle.display(name: "Local Shell", program: "ssh build-01", isSaved: false, follows: false) == "Local Shell", "setting off keeps the tab name")
 // SEC-7
 check(TabTitle.marked("\u{1F514} Command finished") == "\u{203A} Command finished", "fake bell dropped, mark added")
 check(TabTitle.marked("\u{203A}\u{203A} x") == "\u{203A} x", "no doubled mark")

@@ -1,4 +1,4 @@
-using System.Diagnostics;
+﻿using System.Diagnostics;
 using System.IO.Compression;
 using System.Runtime.InteropServices;
 using Bastion.Shell.Interop;
@@ -19,6 +19,25 @@ public sealed partial class MainWindow
     private bool _updateBusy;
 
     private void CheckForUpdates_Click(object sender, RoutedEventArgs e) => _ = OverSettingsAsync(CheckForUpdatesAsync);
+
+    /// <summary>
+    /// Settings › Updates › Check for updates at launch (off by default), as on the Mac: only an available update
+    /// interrupts; a failed or offline check is logged, so an offline start never opens a dialog.
+    /// </summary>
+    private async Task CheckForUpdatesAtLaunchAsync()
+    {
+        if (_demo || Offline.IsOn || SettingValue("updates.check-at-launch") != "true") return;
+        try
+        {
+            var info = await Task.Run(UpdateClient.Check);
+            if (info.Available) await CheckForUpdatesAsync();
+            else AppLog.Info("launch update check: up to date");
+        }
+        catch (Exception ex) when (ex is BastionException or System.Text.Json.JsonException or NotSupportedException or InvalidOperationException)
+        {
+            AppLog.Info("launch update check failed: " + ex.Message);
+        }
+    }
 
     /// <summary>The release file for this machine, e.g. <c>Gantry-windows-x64.zip</c>.</summary>
     internal static string UpdateAssetName() =>
@@ -105,9 +124,39 @@ public sealed partial class MainWindow
     /// <summary>The release's setup exe for <paramref name="version"/> (scripts/package-release.sh names it so).</summary>
     internal static string SetupAssetName(string version) => $"Gantry-{version}-windows-x64-setup.exe";
 
-    /// <summary>A per-user install lives under %LOCALAPPDATA% (Inno {autopf} without admin); anything else is all users.</summary>
-    internal static bool IsPerUserInstall(string install) =>
-        install.StartsWith(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
+    /// <summary>The Inno setup's uninstall key ({AppId}_is1, installer/Bastion.iss; keep in step with its AppId); it records the folder it installed to.</summary>
+    private const string SetupUninstallKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\{6BE06FEF-6E7A-4A54-B5EF-F8A42FFE6D73}_is1";
+
+    /// <summary>
+    /// Per user or all users, as the setup recorded it: its uninstall key under HKCU (per user) or HKLM (all users) naming
+    /// this folder. A per-user install can be anywhere (/DIR or the Browse button), so the folder alone did not tell:
+    /// a per-user copy outside %LOCALAPPDATA% got /ALLUSERS, the elevated setup never ran, and the old version started
+    /// again (q-m3j Inno update, 2026-11-29). With no matching key the old rule stays: under %LOCALAPPDATA% is per user.
+    /// </summary>
+    internal static bool IsPerUserInstall(string install)
+    {
+        if (SetupKeyNames(Microsoft.Win32.Registry.CurrentUser, install)) return true;
+        if (SetupKeyNames(Microsoft.Win32.Registry.LocalMachine, install)) return false;
+        return install.StartsWith(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool SetupKeyNames(Microsoft.Win32.RegistryKey hive, string install)
+    {
+        try
+        {
+            using var key = hive.OpenSubKey(SetupUninstallKey);
+            var path = key?.GetValue("Inno Setup: App Path") as string ?? key?.GetValue("InstallLocation") as string;
+            return path is not null && SameFolder(path, install);
+        }
+        catch (Exception e) when (e is System.Security.SecurityException or UnauthorizedAccessException or IOException)
+        {
+            System.Diagnostics.Debug.WriteLine($"Gantry: setup key not read: {e.Message}");
+            return false;
+        }
+    }
+
+    private static bool SameFolder(string a, string b) =>
+        string.Equals(Path.GetFullPath(a).TrimEnd(Path.DirectorySeparatorChar), Path.GetFullPath(b).TrimEnd(Path.DirectorySeparatorChar), StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
     /// Download the verified setup exe and write a script that waits for this process, runs the setup silently into the same

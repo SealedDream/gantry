@@ -72,6 +72,8 @@ enum Icons {
         "power-reset": "arrow.clockwise", "power-suspend": "pause.circle", "power-resume": "play.circle",
         "monitor": "gauge.with.dots.needle.33percent", "snapshot": "camera", "backup": "tray.full", "refresh": "arrow.clockwise",
         "options": "slider.horizontal.3",
+        // Plugin toolbar actions (design audit U87): a log, and scaling a workload.
+        "logs": "doc.text", "scale": "arrow.up.and.down.square", "snapshot-revert": "arrow.uturn.backward.circle",
     ]
 
     static func symbol(_ id: String) -> String { symbols[id] ?? "questionmark.square.dashed" }

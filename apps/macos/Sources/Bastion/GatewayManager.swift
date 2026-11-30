@@ -56,10 +56,12 @@ struct GatewayManagerView: View {
             TableColumn("Name") { g in Text(g.name).lineLimit(1) }
             TableColumn("Address") { g in Text(verbatim: "\(g.username.map { "\($0)@" } ?? "")\(g.host):\(g.port ?? 22)").lineLimit(1).foregroundStyle(.secondary) }
             TableColumn("Used By") { g in
-                Text(g.usedBy.isEmpty ? "Not used" : g.usedBy.joined(separator: ", "))
+                // Design audit U24: a count; the names are in the help tag, one per line.
+                Text(g.usedBy.isEmpty ? "Not used" : g.usedBy.count == 1 ? "1 connection" : "\(g.usedBy.count) connections")
                     .lineLimit(1).foregroundStyle(.secondary).help(g.usedBy.joined(separator: "\n"))
             }
         }
+        .dsTable()
         .contextMenu(forSelectionType: String.self) { ids in
             if let g = gateways.first(where: { $0.id == ids.first }) {
                 Button("Edit…") { editing = .edit(g) }

@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using System.Text.Json;
+using System.Text.Json.Serialization.Metadata;
 
 // Native libraries named in this assembly's DllImports (bastion_cabi, and the Windows App SDK's generated start-up
 // import of Microsoft.WindowsAppRuntime.dll) load from the application directory, with their own dependencies from
@@ -29,7 +30,7 @@ public sealed record FolderDto(string Id, string Name, List<FolderDto> Folders, 
 internal static partial class Native
 {
     private const string Lib = "bastion_cabi";
-    internal const uint ExpectedAbiVersion = 149;
+    internal const uint ExpectedAbiVersion = 155;
 
     [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
     internal static extern uint bastion_abi_version();
@@ -133,11 +134,8 @@ public sealed partial class LibraryClient : IDisposable
     /// <summary>True for a Quick Connect library, which is never written.</summary>
     public bool IsQuickConnect => Path.Length == 0;
 
-    public FolderDto Tree()
-    {
-        var json = TakeString(Native.bastion_library_tree_json(Handle, out var err), err);
-        return JsonSerializer.Deserialize(json, Json.Info<FolderDto>()) ?? throw new BastionException("the core returned an empty tree");
-    }
+    public FolderDto Tree() =>
+        TakeJson(Native.bastion_library_tree_json(Handle, out var err), err, Json.Info<FolderDto>()) ?? throw new BastionException("the core returned an empty tree");
 
     public string AddFolder(string? parentId, string name) =>
         TakeString(Native.bastion_library_add_folder(Handle, parentId, name, out var err), err);
@@ -229,7 +227,7 @@ public sealed partial class LibraryClient : IDisposable
     /// <summary>Every coloured connection's effective colour by id, in one pass over the tree. Asking
     /// <see cref="HostColor"/> per row walks the whole tree each time (quadratic on 5,000 connections).</summary>
     public Dictionary<string, HostColorDto> HostColors() =>
-        JsonSerializer.Deserialize(TakeString(PropertiesNative.bastion_library_host_colors_json(Handle, out var err), err), Json.Info<Dictionary<string, HostColorDto>>()) ?? new();
+        TakeJson(PropertiesNative.bastion_library_host_colors_json(Handle, out var err), err, Json.Info<Dictionary<string, HostColorDto>>()) ?? new();
 
     public IReadOnlyList<PropertyValueDto> TypeDefaultValues(string protocol) =>
         JsonSerializer.Deserialize(TakeString(PropertiesNative.bastion_library_type_default_values_json(Handle, protocol, out var err), err), Json.Info<List<PropertyValueDto>>()) ?? [];
@@ -290,6 +288,18 @@ public sealed partial class LibraryClient : IDisposable
     {
         if (s == IntPtr.Zero) throw new BastionException(TakeError(err, "the core returned no value"));
         try { return Marshal.PtrToStringUTF8(s) ?? ""; }
+        finally { Native.bastion_string_free(s); }
+    }
+
+    /// <summary>
+    /// Parse a returned JSON string straight from its UTF-8 bytes, then free it; when it is NULL, throw the error that came
+    /// with it. WIN-SPEED-STARTUP: no UTF-16 copy. The 5,000-connection tree is several MB of JSON, and its string copy
+    /// (twice the size) and the parser's UTF-8 copy of that went to the large-object heap on every tree read.
+    /// </summary>
+    internal static unsafe T? TakeJson<T>(IntPtr s, IntPtr err, JsonTypeInfo<T> info)
+    {
+        if (s == IntPtr.Zero) throw new BastionException(TakeError(err, "the core returned no value"));
+        try { return JsonSerializer.Deserialize(MemoryMarshal.CreateReadOnlySpanFromNullTerminated((byte*)s), info); }
         finally { Native.bastion_string_free(s); }
     }
 

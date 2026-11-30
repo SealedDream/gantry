@@ -272,13 +272,9 @@ final class OutlineNode {
                       dynamic: DynamicRows = DynamicRows(), plugin: PluginSidebarRows = PluginSidebarRows()) -> [OutlineNode] {
         let library = OutlineNode(kind: .group("Library"), rowId: libraryGroup, parentId: nil)
         library.children = children(of: tree, parent: nil, filter: filter, sessions: sessions, dynamic: dynamic, plugin: plugin)
-        let application = OutlineNode(kind: .group("Application"), rowId: applicationGroup, parentId: nil)
-        let folder = OutlineNode(kind: .tasks, rowId: tasksFolder, parentId: nil)
-        folder.children = tasks.filter { filter.isEmpty || $0.name.localizedCaseInsensitiveContains(filter) }
-            .map { OutlineNode(kind: .task($0), rowId: taskPrefix + $0.id, parentId: tasksFolder) }
-        let triggers = OutlineNode(kind: .triggers, rowId: triggersRow, parentId: nil)
-        application.children = filter.isEmpty ? [folder, triggers] : [folder]
-        var trailing = filter.isEmpty || !folder.children.isEmpty ? [application] : []
+        // Application (Tasks, Triggers) is a section of its own under the outline, above Credentials
+        // (ApplicationSection.swift, owner 2026-11-27); it no longer sits in the middle of the tree.
+        var trailing: [OutlineNode] = []
         if let other = otherSessions(sessions.other, filter: filter) { trailing.append(other) }
         var favorites: [ConnectionView] = []
         func collect(_ f: FolderView) {

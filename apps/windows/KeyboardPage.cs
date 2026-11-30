@@ -97,18 +97,22 @@ internal sealed class KeyboardPage
         _confirm = confirm;
         _refuse = refuse;
         _changed = changed;
-        _filter = new TextBox { PlaceholderText = "Filter by command or keys", IsSpellCheckEnabled = false, MaxWidth = 360, HorizontalAlignment = HorizontalAlignment.Left, MinWidth = 280 };
+        // Audit row 58, as on the Mac: a full-width filter and Restore Defaults in one card, the groups as cards, the keys at
+        // the right edge. The how-to sentence is the filter's tooltip (terse UI text).
+        _filter = new TextBox { PlaceholderText = "Filter by command or keys", IsSpellCheckEnabled = false, HorizontalAlignment = HorizontalAlignment.Stretch };
         AutomationProperties.SetName(_filter, "Filter shortcuts");
         _filter.TextChanged += (_, _) => Fill();
-        var restoreAll = new Button { Content = "Restore All Defaults", Style = Ui.Style("SubtleButtonStyle") };
+        var restoreAll = new Button { Content = "Restore Defaults" };
+        AutomationProperties.SetName(restoreAll, "Restore all default shortcuts");
         restoreAll.Click += (_, _) => Change(() => _shortcuts.Reset(null));
-        var note = Ui.Text("Click a shortcut to change it. Backspace removes it, Esc cancels. In a terminal, Ctrl plus a letter goes to the program; shortcuts with Ctrl+Shift, Alt or a function key work everywhere.", "CaptionSecondaryTextStyle");
-        note.TextWrapping = TextWrapping.Wrap;
+        const string HowTo = "Click a shortcut to change it. Backspace removes it, Esc cancels. In a terminal, Ctrl plus a letter goes to the program; shortcuts with Ctrl+Shift, Alt or a function key work everywhere.";
+        ToolTipService.SetToolTip(_filter, HowTo);
+        AutomationProperties.SetHelpText(_filter, HowTo);
         var head = new Grid { ColumnSpacing = Ui.Double("Space8"), ColumnDefinitions = { new ColumnDefinition(), new ColumnDefinition { Width = GridLength.Auto } } };
         head.Children.Add(_filter);
         Grid.SetColumn(restoreAll, 1);
         head.Children.Add(restoreAll);
-        Body = new StackPanel { Spacing = Ui.Double("Space12"), Children = { head, note, _list } };
+        Body = new StackPanel { Spacing = Ui.Double("Space12"), Children = { GroupedRows.Group(new UIElement[] { head }), _list } };
         Fill();
     }
 
@@ -148,7 +152,7 @@ internal sealed class KeyboardPage
             header.Margin = Ui.Thickness("InspectorSectionMargin");
             AutomationProperties.SetHeadingLevel(header, AutomationHeadingLevel.Level3);
             _list.Children.Add(header);
-            foreach (var s in group) _list.Children.Add(Row(s, shadowed.Contains(s.Id)));
+            _list.Children.Add(GroupedRows.Group(group.Select(s => (UIElement)Row(s, shadowed.Contains(s.Id)))));
         }
     }
 
@@ -156,8 +160,8 @@ internal sealed class KeyboardPage
     {
         var row = new Grid { ColumnSpacing = Ui.Double("Space8"), MinHeight = Ui.Double("ControlHeight") };
         row.ColumnDefinitions.Add(new ColumnDefinition());
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(160) });
-        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(88) });
         var label = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Children = { Ui.Text(s.Label, "BodyTextStyle") } };
         if (shadowed) label.Children.Add(Ui.Text("Does nothing: an earlier command has the same keys.", "CaptionSecondaryTextStyle"));
         row.Children.Add(label);
@@ -166,7 +170,7 @@ internal sealed class KeyboardPage
         keys.Click += (_, _) => StartRecording(keys, s);
         keys.PreviewKeyDown += (_, e) => Recorded(keys, s, e);
         keys.LostFocus += (_, _) => { if (ReferenceEquals(_recording, keys)) StopRecording(); };
-        Grid.SetColumn(keys, 1);
+        Grid.SetColumn(keys, 2);
         row.Children.Add(keys);
         if (!s.IsDefault)
         {
@@ -174,7 +178,7 @@ internal sealed class KeyboardPage
             ToolTipService.SetToolTip(restore, s.DefaultChord is null ? "Restore: no shortcut" : "Restore " + Chords.Display(s.DefaultChord));
             AutomationProperties.SetName(restore, "Restore the default shortcut of " + s.Label);
             restore.Click += (_, _) => Change(() => _shortcuts.Reset(s.Id));
-            Grid.SetColumn(restore, 2);
+            Grid.SetColumn(restore, 1);
             row.Children.Add(restore);
         }
         return row;

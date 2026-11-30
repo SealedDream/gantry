@@ -1,4 +1,4 @@
-using System.Runtime.InteropServices;
+﻿using System.Runtime.InteropServices;
 using Bastion.Shell.Interop;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
@@ -12,17 +12,18 @@ namespace Bastion.Shell;
 
 // Settings (core/src/settings.rs over C ABI 16): categories, rows and search come from the core registry, the values from
 // settings.json next to the library, the same file and rules as the macOS Settings window. The page shows only what the
-// Windows app honours (NotOnWindows lists the rest, FEATURE_MATRIX.md says why). Also here: the Credential Manager page,
+// Windows app honours (NotOnWindows lists the rest, FEATURE_MATRIX.md says why). Also here: the Credential Manager window's page,
 // Lock Credentials and idle auto-lock, and the configurable shortcuts (shortcuts.json) with their dispatcher.
 public sealed partial class MainWindow
 {
     /// <summary>Settings the core lists that Windows does not apply yet; hidden rather than shown and ignored.</summary>
-    // ui.tips: Windows has no panel tips line (the Mac's TipsLine), so the toggle would do nothing.
-    private static readonly HashSet<string> NotOnWindows = ["ui.tips"];
+    private static readonly HashSet<string> NotOnWindows = [];
 
     /// <summary>Settings whose core text names a macOS feature, worded for Windows.</summary>
     private static readonly Dictionary<string, (string Label, string Help)> WindowsWording = new()
     {
+        // Audit row 54: the Mac calls the app's own scale "Interface size" and puts it first on Appearance.
+        ["appearance.zoom"] = ("Interface size", "Text and controls of the app. Ctrl+= and Ctrl+- zoom the session instead."),
         ["terminal.osc52"] = ("Remote clipboard copy (OSC 52)", "Programs on a server may put text on this PC's clipboard; they can never read it. A managed policy can turn this off."),
     };
 
@@ -32,12 +33,15 @@ public sealed partial class MainWindow
     private static readonly HashSet<string> WindowsCommands =
     [
         "add", "new-folder", "local-shell", "focus-search", "toggle-library", "toggle-inspector", "credential-manager", "lock-credentials", "activity", "audit-log",
-        "default-action", "split-right", "split-down", "next-tab", "previous-tab", "tab-overview", "focus-pane-left", "focus-pane-right",
+        "default-action", "split-right", "split-down", "next-tab", "previous-tab", "tab-overview", "all-tabs", "focus-pane-left", "focus-pane-right",
         "focus-pane-up", "focus-pane-down", "next-pane", "previous-pane", "save-workspace", "workspace-manager", "quick-connect", "palette",
         "ui-zoom-in", "ui-zoom-out", "ui-zoom-reset", "zoom-in", "zoom-out", "zoom-reset", "find", "find-next", "find-previous", "copy", "paste", "clear-scrollback", "previous-prompt", "next-prompt",
         "close-pane", "send-break",
         "tab:1", "tab:2", "tab:3", "tab:4", "tab:5", "tab:6", "tab:7", "tab:8", "tab:9",
     ];
+
+    private const string LibraryAutoHideSetting = "tree.auto-hide";
+    private const string FullScreenDockSetting = "tree.full-screen-dock";
 
     private SettingsClient? _settings;
     private ShortcutsClient? _shortcuts;
@@ -46,6 +50,7 @@ public sealed partial class MainWindow
     private DispatcherQueueTimerHolder? _idle;
     private string _settingsQuery = "";
     private string _settingsCategory = "general";
+    private bool _pluginsLoadedInSettings;
     private string _pageKind = "";
 
     private string ConfigDir => Path.GetDirectoryName(Path.GetFullPath(_personal.Path))!;
@@ -156,7 +161,7 @@ public sealed partial class MainWindow
         PlaceTabBar(tabsFit);
         if (tabsFit) _tabBarDroppedAt = 0;
         MoreQuickConnect.Visibility = Visibility.Collapsed; // W20: Quick Connect lives in Go to… (and its shortcut)
-        MorePalette.Visibility = Visibility.Visible; // no Commands button in the title bar (owner 2026-11-15); Ctrl+Shift+P too
+        MorePalette.Visibility = Visibility.Visible; // also in the menu and on Ctrl+Shift+P. The title bar palette button (PaletteButton) follows the Mac, which added it 2026-11-17 after the 2026-11-15 note (parity row 22)
     }
 
     private double _tabBarDroppedAt;
@@ -231,6 +236,8 @@ public sealed partial class MainWindow
             case "split-right": return SplitActive(SplitAxis.Right) is not null;
             case "split-down": return SplitActive(SplitAxis.Down) is not null;
             case "tab-overview": ToggleTabOverview(); return true;
+            // Ctrl+Shift+A in a terminal stays Select All, as in Windows Terminal.
+            case "all-tabs" when FindAncestor<TerminalView>(FocusedElement) is null && _tabs.Count > 0: ShowAllTabs(); return true;
             case "next-tab" or "next-tab-alt" when _tabs.Count > 0: CycleTab(1); return true;
             case "previous-tab" or "previous-tab-alt" when _tabs.Count > 0: CycleTab(-1); return true;
             case "focus-pane-left" when panes is not null: return panes.MoveFocus(PaneDirection.Left);
@@ -244,7 +251,7 @@ public sealed partial class MainWindow
             case "save-workspace": _ = SaveWorkspaceAsync(); return true;
             case "workspace-manager": OpenWorkspaceManager(); return true;
             // Ctrl+L focuses "Search or connect" (owner 2026-11-15, as on the Mac); the Quick Connect dialog stays in menus and Go to.
-            case "quick-connect": FocusSearch(); return true;
+            case "quick-connect": ShowQuickConnectFlyout(); return true; // the Mac popover (parity row 63), not the sidebar box
             case "palette": _ = PaletteAsync(); return true;
             // Owner point 13: Ctrl+= / Ctrl+- / Ctrl+0 size the terminal text only; app UI zoom is the Appearance setting.
             case "ui-zoom-in": return Zoom(+1);
@@ -332,6 +339,10 @@ public sealed partial class MainWindow
 
     private string SettingValue(string id)
     {
+        // The library's auto-hide and full-screen dock live in the window's appearance file (the ⋯ menu toggles them);
+        // Settings › General shows and changes the same values.
+        if (id == LibraryAutoHideSetting) return _appearance.NavAutoHide ? "true" : "false";
+        if (id == FullScreenDockSetting) return _appearance.FullScreenAutoDock ? "true" : "false";
         try { return Settings.Get(id); }
         catch (BastionException) { return ""; }
     }
@@ -342,6 +353,7 @@ public sealed partial class MainWindow
     {
         RootGrid.RequestedTheme = mode switch { "light" => ElementTheme.Light, "dark" => ElementTheme.Dark, _ => ElementTheme.Default };
         _settingsWindow?.SetTheme(RootGrid.RequestedTheme);
+        SetToolWindowsTheme(RootGrid.RequestedTheme);
     }
 
     /// <summary>
@@ -362,7 +374,7 @@ public sealed partial class MainWindow
         LockDocuments();
         ApplyFilter(keepSelection: true);
         Announce("Credentials locked");
-        if (_pageKind == "credentials") ShowCredentialManagerPage();
+        ShowCredentialManagerPage();
     }
 
     /// <summary>Revoke the core's credentials and leases. "absent" when no manager was ever opened (nothing to revoke).</summary>
@@ -452,7 +464,7 @@ public sealed partial class MainWindow
         return DocumentClient.AutoLockDue(minutes, (ulong)Math.Max(0, idle.TotalSeconds), screenLocked, asleep, remember);
     }
 
-    // ---- The page host: Settings and the Credential Manager over the main window ----
+    // ---- The page host: full pages over the main window ----
 
     /// <summary>
     /// From the Bastion menu: open once the menu has closed. The closing flyout hands the focus back to the main
@@ -478,10 +490,9 @@ public sealed partial class MainWindow
 
     internal void OpenCredentialManager()
     {
-        // Opening the page is a use of the vault; a lock while it is open stays locked until Unlock.
+        // Opening the window is a use of the vault; a lock while it is open stays locked until Unlock.
         UnlockLocalVault();
-        _pageKind = "credentials";
-        ShowCredentialManagerPage();
+        ShowCredentialManagerPage(open: true);
     }
 
     internal void ClosePage()
@@ -511,10 +522,15 @@ public sealed partial class MainWindow
 
     private void PageClose_Click(object sender, RoutedEventArgs e) => ClosePage();
 
-    /// <summary>Show a full-window page (frame in MainWindow.xaml): a sidebar (may be null), a title, actions and content.</summary>
-    private void ShowPage(UIElement? sidebar, string title, UIElement content, FrameworkElement? actions = null)
+    private const double PageReadableWidth = 760;
+
+    /// <summary>Show a full-window page (frame in MainWindow.xaml): a sidebar (may be null), a title, actions and content.
+    /// Readable-width form pages by default; <paramref name="fill"/> for tables and viewers: full width, the viewport's
+    /// height (the outer page does not scroll; the table or text scrolls itself).</summary>
+    private void ShowPage(UIElement? sidebar, string title, UIElement content, FrameworkElement? actions = null, bool fill = false)
     {
         RealiseHosts();
+        SetSheetLayout(false); // ShowSheet switches it back on after this
         if (_pageKind != "transcript") CloseTranscript(); // another page replaced the viewer: stop its read
         PageSidebar.Content = sidebar;
         // A third of the page, never wider than the navigation pane: at 640 px and 150 % the content keeps two thirds.
@@ -523,6 +539,10 @@ public sealed partial class MainWindow
         PageTitle.Text = title;
         PageActions.Content = actions;
         AutomationProperties.SetName(PageClose, "Close " + title);
+        PageContentColumn.MaxWidth = fill ? double.PositiveInfinity : PageReadableWidth;
+        PageScroll.VerticalScrollMode = fill ? ScrollMode.Disabled : ScrollMode.Enabled;
+        PageScroll.VerticalScrollBarVisibility = fill ? ScrollBarVisibility.Disabled : ScrollBarVisibility.Hidden;
+        PageContent.VerticalContentAlignment = fill ? VerticalAlignment.Stretch : VerticalAlignment.Top;
         PageContent.Content = content;
         Body.Visibility = Visibility.Collapsed;
         PageHost.Visibility = Visibility.Visible;
@@ -545,7 +565,9 @@ public sealed partial class MainWindow
             w = _settingsWindow = new SettingsWindow(RootGrid.RequestedTheme, Modal_KeyDown, () =>
             {
                 if (_modal is not null) return false;
-                CloseSettings();
+                // Closed on the next turn, not inside the focused TextBox's own Esc (WinUIEdit fault, WIN-MODAL-CLOSE-TEXTBOX).
+                var closing = _settingsWindow;
+                DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () => { if (ReferenceEquals(_settingsWindow, closing)) CloseSettings(); });
                 return true;
             });
             w.SetZoom(ZoomPercent / (double)ActualSizePercent);
@@ -571,23 +593,7 @@ public sealed partial class MainWindow
     /// Show a dialog opened from Settings over the Settings window, as the Mac's sheets attach to it: the main window's
     /// dialog surface moves there while the dialog is up and comes back after. Without the window, the main window shows it.
     /// </summary>
-    private async Task OverSettingsAsync(Func<Task> show)
-    {
-        if (_settingsWindow is not { } w || _modal is not null) { await show(); return; }
-        var index = RootGrid.Children.IndexOf(ModalHost);
-        RootGrid.Children.Remove(ModalHost);
-        w.HostModal(ModalHost);
-        _modalOverSettings = true;
-        try { await show(); }
-        finally
-        {
-            _modalOverSettings = false;
-            w.ReleaseModal(ModalHost);
-            RootGrid.Children.Insert(Math.Min(Math.Max(0, index), RootGrid.Children.Count), ModalHost);
-        }
-    }
-
-    private bool _modalOverSettings;
+    private Task OverSettingsAsync(Func<Task> show) => _settingsWindow is { } w ? OverWindowAsync(w, show) : show();
 
     /// <summary>A Settings page's question (the Keyboard page's Replace) over the Settings window, not behind it.</summary>
     private async Task<bool> ModalOverSettingsAsync(Func<Task<bool>> show)
@@ -598,7 +604,7 @@ public sealed partial class MainWindow
     }
 
     /// <summary>The element the open dialog sizes itself to: the Settings window while it hosts the dialog.</summary>
-    private FrameworkElement ModalRoom => _modalOverSettings && _settingsWindow is { } w ? w.Root : RootGrid;
+    private FrameworkElement ModalRoom => _modalWindow?.Root ?? RootGrid;
 
     /// <summary>A page of the main window opened from Settings (Credential Manager, Workspaces): bring the main window forward.</summary>
     private void FrontMainFromSettings()
@@ -667,6 +673,10 @@ public sealed partial class MainWindow
         categories.Insert(Math.Max(0, categories.FindIndex(c => c.Id == "about")), new SettingCategoryDto(PolicyCategory, "Managed Policy", "security"));
         // Not a core settings category either: Plugins (install, catalogue, updates), as on the Mac.
         categories.Insert(categories.FindIndex(c => c.Id == PolicyCategory), new SettingCategoryDto(PluginsCategory, "Plugins", "app-plugins"));
+        // Imports and exports (WIN-MENU-IMPORT): out of the ⋯ menu; the Mac has them in its File menu.
+        categories.Insert(categories.FindIndex(c => c.Id == PluginsCategory), new SettingCategoryDto(ImportCategory, "Import and Export", "app-import"));
+        // 1.1: the library file, its last backup and Back Up Now (as on the Mac).
+        if (App.Personal is not null) categories.Insert(categories.FindIndex(c => c.Id == ImportCategory), new SettingCategoryDto(LibraryFileCategory, "Library", "app-library"));
         if (categories.All(c => c.Id != _settingsCategory)) _settingsCategory = categories.FirstOrDefault()?.Id ?? "about";
 
         var search = new TextBox { PlaceholderText = "Search settings", Text = _settingsQuery, IsSpellCheckEnabled = false, Margin = Ui.Thickness("NavSearchMargin") };
@@ -681,7 +691,7 @@ public sealed partial class MainWindow
             var c = categories[n];
             var icon = new FontIcon
             {
-                Glyph = FluentIcons.Object(c.Icon),
+                Glyph = FluentIcons.Setting(c.Icon),
                 FontFamily = (FontFamily)Application.Current.Resources["SymbolFontFamily"],
                 FontSize = Ui.Double("IconSize"),
                 Foreground = new SolidColorBrush(SettingsIconColors[n % SettingsIconColors.Length]),
@@ -755,42 +765,67 @@ public sealed partial class MainWindow
             case PolicyCategory:
                 FillPolicyPage(content);
                 return;
+            case ImportCategory:
+                FillImportPage(content);
+                return;
+            case LibraryFileCategory:
+                FillLibraryFilePage(content);
+                return;
             case PluginsCategory:
-                content.Children.Add(SettingsAction("Manage Plugins…", "Installed plugins, the catalogue and updates.", (_, _) => OpenPlugins()));
+                // Inline, as the Mac's Settings › Plugins (parity row 64); the first showing loads the lists.
+                var plugins = PluginsContent();
+                plugins.Height = Ui.Double("SettingsPluginsHeight");
+                content.Children.Add(plugins);
+                if (!_pluginsLoadedInSettings) { _pluginsLoadedInSettings = true; _ = ReloadPluginsAsync(); }
                 return;
             case "about":
-                content.Children.Add(GroupedRows.Group(new[] { ("Version", typeof(MainWindow).Assembly.GetName().Version?.ToString() ?? "—"), ("Library", _library.Path), ("Settings", Path.Combine(ConfigDir, "settings.json")), ("Shortcuts", Path.Combine(ConfigDir, "shortcuts.json")) }
+                // Audit row 60, as on the Mac: a three-part version, the library and settings paths; updates are on their own page.
+                // Export Diagnostics stays here: the Mac has it in the Help menu, and Windows has no menu bar.
+                content.Children.Add(GroupedRows.Group(new[] { ("Version", typeof(MainWindow).Assembly.GetName().Version?.ToString(3) ?? "—"), ("Library", _library.Path), ("Settings", Path.Combine(ConfigDir, "settings.json")) }
                     .Select(p => (UIElement)LabelValue(p.Item1, p.Item2))));
-                content.Children.Add(SettingsAction("Check for Updates…", "Looks for a newer Gantry now.", CheckForUpdates_Click));
-                content.Children.Add(SettingsAction("Export Diagnostics…", "A zip of the app log and settings, without secrets or names.", ExportDiagnostics_Click));
-                // LOG-ERRCODES: the About page is hand-built, so its core settings (Detailed logging) are added here.
-                var aboutRows = defs.Where(d => d.Category == "about").Select(d => (UIElement)SettingRow(d)).ToList();
-                if (aboutRows.Count > 0) content.Children.Add(GroupedRows.Group(aboutRows));
+                // LOG-ERRCODES: the About page is hand-built, so its core settings (Detailed logging) are added here, in one
+                // card with Export Diagnostics (audit U45: the button sat loose between two cards).
+                var aboutRows = new List<UIElement> { ActionRow("Diagnostics", "A zip of the app log and settings, without secrets or names.", "Export…", ExportDiagnostics_Click, "Export Diagnostics") };
+                aboutRows.AddRange(defs.Where(d => d.Category == "about").Select(d => (UIElement)SettingRow(d)));
+                content.Children.Add(GroupedRows.Group(aboutRows));
                 return;
         }
-        var rows = defs.Where(d => d.Category == _settingsCategory).Select(d => (UIElement)SettingRow(d)).ToList();
+        var rows = RowsWithPreview(defs.Where(d => d.Category == _settingsCategory).OrderBy(d => d.Id == "appearance.zoom" ? 0 : 1)).ToList();
         if (rows.Count > 0) content.Children.Add(GroupedRows.Group(rows));
         // W6: what used to sit in the "…" menu lives with its settings.
         switch (_settingsCategory)
         {
-            case "general":
-                content.Children.Add(SectionHeader("Library"));
-                content.Children.Add(SettingsAction("Export Connections to a File…",
-                    "Saves the open library's folders and connections to a portable file, without passwords, to keep as a backup or import on another computer.",
-                    ExportLibrary_Click));
-                break;
-            case "updates":
-                content.Children.Add(SettingsAction("Check for Updates…", "Looks for a newer Gantry now.", CheckForUpdates_Click));
-                break;
             case "terminal":
                 content.Children.Add(Ui.Text("Ctrl+= and Ctrl+- change the text size of the open session only; Ctrl+0 resets it.", "CaptionTextStyle"));
                 break;
-            case "connection-defaults":
-                content.Children.Add(SectionHeader("Defaults for each connection type"));
-                content.Children.Add(GroupedRows.Group(AddConnectionForm.Protocols.Select(p =>
-                    SettingsAction(p.Item2 + " defaults…", null, (_, _) => _ = EditDefaultsAsync(new EditorTarget.Type(p.Item1, p.Item2))))));
-                break;
+            // Audit row 55: the core's four defaults rows are the page, as on the Mac. The other types' defaults stay in
+            // the ⋯ menu › Type defaults.
         }
+    }
+
+    /// <summary>A card row with an action (audit U43/U45): title and caption on the left, one natural-width button on
+    /// the right, like every setting row. The button's UIA name is <paramref name="name"/> (the action's full name, which
+    /// UI tests use); its text can be a short verb.</summary>
+    private static Grid ActionRow(string title, string? help, string button, RoutedEventHandler click, string? name = null)
+    {
+        var row = new Grid { ColumnSpacing = Ui.Double("Space16"), MinHeight = Ui.Double("ControlHeight") };
+        row.ColumnDefinitions.Add(new ColumnDefinition());
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        var text = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Children = { Ui.Text(title, "BodyTextStyle") } };
+        if (help is not null)
+        {
+            var caption = Ui.Text(help, "CaptionSecondaryTextStyle");
+            caption.TextWrapping = TextWrapping.Wrap;
+            text.Children.Add(caption);
+        }
+        row.Children.Add(text);
+        var b = new Button { Content = button, VerticalAlignment = VerticalAlignment.Center };
+        AutomationProperties.SetName(b, name ?? title);
+        if (help is not null) AutomationProperties.SetHelpText(b, help);
+        b.Click += click;
+        Grid.SetColumn(b, 1);
+        row.Children.Add(b);
+        return row;
     }
 
     private static UIElement SettingsAction(string text, string? help, RoutedEventHandler click)
@@ -808,6 +843,25 @@ public sealed partial class MainWindow
 
     private const string PolicyCategory = "managed-policy";
     private const string PluginsCategory = "plugins";
+    private const string LibraryFileCategory = "library-file";
+
+    private void FillLibraryFilePage(StackPanel content)
+    {
+        var path = PersonalDocument.ChosenPath;
+        var last = Ui.Text(LibraryFile.LastBackupText(LibraryFile.LastBackup), "BodyTextStyle");
+        AutomationProperties.SetAutomationId(last, "SettingsLibraryLastBackup");
+        content.Children.Add(GroupedRows.Group(new UIElement[] { LabelValue("File", path), LabelValue("Backups", LibraryFile.BackupFolder) }));
+        var lastRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = Ui.Double("Space8") };
+        lastRow.Children.Add(Ui.Text("Last backup:", "BodySecondaryTextStyle"));
+        lastRow.Children.Add(last);
+        content.Children.Add(lastRow);
+        content.Children.Add(SettingsAction("Back Up Now", $"Keeps the newest {LibraryFile.MaxBackups}.", (_, _) =>
+        {
+            BackUpPersonal();
+            last.Text = LibraryFile.LastBackupText(LibraryFile.LastBackup);
+        }));
+        content.Children.Add(SettingsAction("Show in Explorer", null, (_, _) => ShowPersonalInExplorer()));
+    }
 
     /// <summary>What the managed policy enforces. Nothing here can change it: an administrator owns the file.</summary>
     private static void FillPolicyPage(StackPanel content)
@@ -816,8 +870,12 @@ public sealed partial class MainWindow
         try { p = PolicyClient.State(); }
         catch (BastionException ex) { content.Children.Add(CodedErrorText("APP", ex.Message)); return; }
         if (p.Error is { } error) content.Children.Add(ErrorText(error));
-        else if (p.Source is null) content.Children.Add(Ui.Text("No managed policy is installed; Gantry's defaults apply.", "BodySecondaryTextStyle"));
-        content.Children.Add(LabelValue("Policy file", p.ManagedPath));
+        // Audit U46: status and file in one card, as About.
+        content.Children.Add(GroupedRows.Group(new UIElement[]
+        {
+            LabelValue("Status", p.Error is not null ? "Not applied" : p.Source is null ? "No managed policy is installed; Gantry's defaults apply." : "Applied"),
+            LabelValue("Policy file", p.ManagedPath),
+        }));
         if (p.Source is null || p.Error is not null) return;
         static string YesNo(bool b) => b ? "Yes" : "No";
         static string List(List<string> l) => l.Count == 0 ? "None" : string.Join(", ", l);
@@ -881,11 +939,13 @@ public sealed partial class MainWindow
     }
 
     /// <summary>One setting: label and help on the left, its control on the right; every change saves at once.</summary>
-    private Grid SettingRow(SettingDefDto d)
+    private FrameworkElement SettingRow(SettingDefDto d)
     {
         var row = new Grid { ColumnSpacing = Ui.Double("Space16"), MinHeight = Ui.Double("ControlHeight") };
         row.ColumnDefinitions.Add(new ColumnDefinition());
-        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(220) });
+        // The control column fits its value (a 220 px column clipped "Remember last size and position" and long font
+        // names, audit row 25); 220 stays the minimum so the rows still line up, and the label column keeps the rest.
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         var help = Ui.Text(d.Help, "CaptionSecondaryTextStyle");
         help.TextWrapping = TextWrapping.Wrap;
         row.Children.Add(new StackPanel { VerticalAlignment = VerticalAlignment.Center, Children = { Ui.Text(d.Label, "BodyTextStyle"), help } });
@@ -893,11 +953,22 @@ public sealed partial class MainWindow
         var current = d.Id == "terminal.theme" ? _appearance.TerminalTheme : SettingValue(d.Id);
         switch (d.Kind)
         {
+            case "choice" when d.Id == "appearance.accent":
+                control = AccentSwatches(d, current);
+                break;
             case "choice":
                 // High contrast is a Windows setting that apps follow, not one they can switch on.
                 var options = d.Options.Where(o => !(d.Id == "appearance.mode" && o.Id == "high-contrast")).ToList();
-                var combo = new ComboBox { ItemsSource = options.Select(o => o.Label).ToList(), SelectedIndex = options.FindIndex(o => o.Id == current), HorizontalAlignment = HorizontalAlignment.Stretch };
+                // Audit row 61: a long list (Colour theme) opened centred on its choice and ran past the window's top; a
+                // capped list height keeps the open list inside the Settings window.
+                var combo = new ComboBox { ItemsSource = options.Select(o => o.Label).ToList(), SelectedIndex = options.FindIndex(o => o.Id == current), HorizontalAlignment = HorizontalAlignment.Stretch, MaxDropDownHeight = SettingDropDownMaxHeight };
                 combo.SelectionChanged += (_, _) => { if (combo.SelectedIndex >= 0) SetSetting(d.Id, options[combo.SelectedIndex].Id); };
+                // Design audit U59: the list still opened over the window's top edge with its first rows cut off (Interface
+                // size, Colour theme). Its popup may leave the window, as the Mac's menus do, so every row shows.
+                combo.Loaded += (_, _) =>
+                {
+                    if (FindChild(combo, "Popup") is Microsoft.UI.Xaml.Controls.Primitives.Popup popup) popup.ShouldConstrainToRootBounds = false;
+                };
                 // Scrolled into view (keyboard focus, UI Automation), a drop-down lands in the middle of the page, not on its
                 // bottom edge: its list opens over the drop-down with the chosen row on it, so at the bottom edge of a short
                 // window the rows below the chosen one ran past the window (layout fit, 800 px, B4-WIN round 2). The request's
@@ -930,7 +1001,9 @@ public sealed partial class MainWindow
                 control = TextSettingBox(d, current);
                 break;
             default:
-                var open = new Button { Content = LinkLabel(d), HorizontalAlignment = HorizontalAlignment.Stretch };
+                if (IsNavigationLink(d.Link)) return NavigationRow(d, row, help);
+                // Audit U47: a button is as wide as its text, at the right, not as wide as a drop-down.
+                var open = new Button { Content = LinkLabel(d), HorizontalAlignment = HorizontalAlignment.Right };
                 open.Click += (_, _) => _ = OpenLinkAsync(d.Link ?? "");
                 control = open;
                 break;
@@ -938,6 +1011,9 @@ public sealed partial class MainWindow
         AutomationProperties.SetName(control, d.Label);
         AutomationProperties.SetHelpText(control, help.Text);
         control.VerticalAlignment = VerticalAlignment.Center;
+        if (control is not Button) control.MinWidth = SettingControlMinWidth;
+        control.MaxWidth = SettingControlMaxWidth;
+        if (d.Kind == "integer" && d.Unit.Length > 0) control = WithUnit(control, d.Unit);
         Grid.SetColumn(control, 1);
         row.Children.Add(control);
         return row;
@@ -992,11 +1068,112 @@ public sealed partial class MainWindow
         return number;
     }
 
+    private const double SettingControlMinWidth = 220;
+    private const double SettingControlMaxWidth = 360;
+    private const string TerminalFontSizeSetting = "terminal.font-size";
+    private const string TerminalFontFamilySetting = "terminal.font-family";
+    private const string FontPreviewSample = "user@host:~$ ls -la  0O 1lI {}[]()";
+    private TextBlock? _fontPreview;
+
+    /// <summary>"13 pt", as the Mac shows the font size.</summary>
+    private static FrameworkElement WithUnit(FrameworkElement control, string unit)
+    {
+        var panel = new StackPanel { Orientation = Orientation.Horizontal, Spacing = Ui.Double("Space8"), VerticalAlignment = VerticalAlignment.Center };
+        panel.Children.Add(control);
+        panel.Children.Add(new TextBlock { Text = unit, VerticalAlignment = VerticalAlignment.Center, Style = Ui.Style("BodyTextStyle") });
+        return panel;
+    }
+
+    /// <summary>The Mac's font preview strip under Font: a line of terminal text in the chosen font and size.</summary>
+    private UIElement FontPreview()
+    {
+        _fontPreview = new TextBlock { Text = FontPreviewSample, TextTrimming = TextTrimming.CharacterEllipsis, Padding = new Thickness(Ui.Double("Space8")) };
+        AutomationProperties.SetName(_fontPreview, "Font preview");
+        AutomationProperties.SetAutomationId(_fontPreview, "FontPreview");
+        UpdateFontPreview();
+        return _fontPreview;
+    }
+
+    private void UpdateFontPreview()
+    {
+        if (_fontPreview is null) return;
+        // U40: the setting holds a font id ("bundled", "courier-new", empty = default); the terminal maps it, so the
+        // preview uses the same mapping (it used the UI font for the default and a bogus family for the ids).
+        _fontPreview.FontFamily = TerminalView.FontFor(SettingValue(TerminalFontFamilySetting));
+        _fontPreview.FontSize = TerminalFontSize;
+    }
+
+    /// <summary>A page's rows; Font is followed by its preview, as on the Mac.</summary>
+    private IEnumerable<UIElement> RowsWithPreview(IEnumerable<SettingDefDto> defs) =>
+        defs.SelectMany(d => d.Id == TerminalFontFamilySetting ? new[] { (UIElement)SettingRow(d), FontPreview() } : new[] { (UIElement)SettingRow(d) });
+
+    /// <summary>Links that open another screen (the Mac's › rows); the rest are actions and keep their button.</summary>
+    private static bool IsNavigationLink(string? link) =>
+        link is "credential-manager" or "vaultwarden" or "keyboard-shortcuts" or "workspace-manager" or "terminal-themes" or "ssh-sources"
+        || link?.StartsWith("defaults:", StringComparison.Ordinal) == true;
+
+    /// <summary>Audit row 56: the whole row opens the screen and ends in a chevron, as on the Mac.</summary>
+    private FrameworkElement NavigationRow(SettingDefDto d, Grid row, TextBlock help)
+    {
+        var chevron = new FontIcon { Glyph = "\uE76C", FontSize = 12, Opacity = 0.6, VerticalAlignment = VerticalAlignment.Center };
+        Grid.SetColumn(chevron, 1);
+        row.Children.Add(chevron);
+        var button = new Button
+        {
+            Content = row, Style = Ui.Style("SubtleButtonStyle"), Padding = new Thickness(0),
+            HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch,
+        };
+        AutomationProperties.SetName(button, d.Label);
+        AutomationProperties.SetHelpText(button, help.Text);
+        button.Click += (_, _) => _ = OpenLinkAsync(d.Link ?? "");
+        return button;
+    }
+
+    /// <summary>Audit row 54: the accent colours as swatches, as on the Mac; the name is in the tooltip and UIA name.</summary>
+    private FrameworkElement AccentSwatches(SettingDefDto d, string current)
+    {
+        var panel = new StackPanel { Orientation = Orientation.Horizontal, Spacing = Ui.Double("Space8") };
+        Dictionary<string, string> accents;
+        try { accents = _accents ??= LibraryClient.ThemeAccents(); }
+        catch (BastionException) { accents = []; }
+        var buttons = new List<(Button Button, string Id)>();
+        foreach (var o in d.Options)
+        {
+            if (!accents.TryGetValue(o.Id, out var hex)) continue;
+            var dot = new Microsoft.UI.Xaml.Shapes.Ellipse { Width = AccentDot, Height = AccentDot, Fill = new SolidColorBrush(ParseHex(hex)) };
+            var b = new Button { Content = dot, Style = Ui.Style("SubtleButtonStyle"), Padding = new Thickness(2), MinWidth = 28, MinHeight = 28, CornerRadius = new CornerRadius(14) };
+            ToolTipService.SetToolTip(b, o.Label);
+            AutomationProperties.SetName(b, o.Label);
+            var id = o.Id;
+            b.Click += (_, _) => { SetSetting(d.Id, id); MarkAccent(buttons, id); };
+            buttons.Add((b, id));
+            panel.Children.Add(b);
+        }
+        MarkAccent(buttons, current);
+        return panel;
+    }
+
+    private const double AccentDot = 20;
+    private const double SettingDropDownMaxHeight = 320;
+
+    private static void MarkAccent(List<(Button Button, string Id)> buttons, string selected)
+    {
+        foreach (var (b, id) in buttons)
+        {
+            b.BorderThickness = new Thickness(id == selected ? 2 : 0);
+            b.BorderBrush = id == selected ? (Brush)Application.Current.Resources["TextFillColorPrimaryBrush"] : null;
+            AutomationProperties.SetItemStatus(b, id == selected ? "Selected" : "");
+        }
+    }
+
     private static string LinkLabel(SettingDefDto d) => d.Link switch
     {
         "lock-credentials" => "Lock Now",
         "ssh-import" => "Import…",
         "ssh-sources" => "Configure…",
+        "window-current-size" => "Use Current Size",
+        "terminal-themes" => "Edit Themes…",
+        "check-updates" => "Check Now",
         "keyboard-shortcuts" => "Change Shortcuts",
         "workspace-manager" => "Manage…",
         { } l when l.StartsWith("defaults:", StringComparison.Ordinal) => "Edit Defaults…",
@@ -1017,13 +1194,17 @@ public sealed partial class MainWindow
             switch (id)
             {
                 case "appearance.mode": ApplyAppearanceMode(value); break;
+                case LibraryAutoHideSetting: SetLibraryAutoHide(value == "true"); break;
+                case FullScreenDockSetting: SetFullScreenAutoDock(value == "true"); break;
+                case "tabs.auto-group": QueueAutoGroup(settingChanged: true); break;
+                case "ui.tips": RefreshTipLine(); break;
                 case "appearance.accent": ApplyAccent(value); SyncSessionSurface(); break;
                 case WindowTonesSetting: SyncSessionSurface(); break;
                 case "appearance.density": ApplyDensity(value); break;
                 case "tabs.vertical": ApplyTabOrientation(value == "true"); break;
                 case "appearance.zoom": ApplyZoom(); break; // app UI zoom: a setting only (owner point 13)
-                case "terminal.font-size": ApplyTerminalFontSize(TerminalFontSize); break;
-                case "terminal.font-family": foreach (var pane in _tabs.SelectMany(t => t.AllPanes).Where(p => p.FontOverride.Family is null)) pane.SetFont(value); break;
+                case TerminalFontSizeSetting: ApplyTerminalFontSize(TerminalFontSize); UpdateFontPreview(); break;
+                case "terminal.font-family": UpdateFontPreview(); foreach (var pane in _tabs.SelectMany(t => t.AllPanes).Where(p => p.FontOverride.Family is null)) pane.SetFont(value); break;
                 case "terminal.ligatures": foreach (var pane in _tabs.SelectMany(t => t.AllPanes).Where(p => p.FontOverride.Ligatures is null)) pane.Ligatures = value != "false"; break;
                 case "terminal.bell": foreach (var pane in _tabs.SelectMany(t => t.AllPanes)) pane.BellMode = value; break;
                 case SessionBarSetting: ApplySessionBarSetting(value); break;
@@ -1048,7 +1229,7 @@ public sealed partial class MainWindow
     {
         if (_modal is not null) return;
         var dirty = false;
-        var form = new ThemeEditorForm(() => dirty = true, _appearance.TerminalTheme);
+        var form = new ThemeEditorForm(() => dirty = true, id => { SetSetting("terminal.theme", id); dirty = true; }, _appearance.TerminalTheme);
         ThemeEditorForSnapshot = form;
         await ShowModal("Terminal themes", form.Body, primary: "Close", cancel: null, focus: form.Field, wide: true);
         if (!dirty) return;
@@ -1072,7 +1253,7 @@ public sealed partial class MainWindow
     {
         switch (link)
         {
-            case "credential-manager": OpenCredentialManager(); FrontMainFromSettings(); break;
+            case "credential-manager": OpenCredentialManager(); break;
             case "vaultwarden": await OverSettingsAsync(VaultwardenAsync); break;
             case "lock-credentials": LockCredentials(); break;
             case "keyboard-shortcuts": OpenSettings("keyboard"); break;
@@ -1080,6 +1261,7 @@ public sealed partial class MainWindow
             case "workspace-manager": OpenWorkspaceManager(); FrontMainFromSettings(); break;
             case "terminal-themes": await OverSettingsAsync(EditThemesAsync); break;
             case "ssh-sources": await OverSettingsAsync(EditSshSourcesAsync); break;
+            case "check-updates": await OverSettingsAsync(CheckForUpdatesAsync); break;
             case "ssh-import": await OverSettingsAsync(() => ImportSshAsync(SshWorkflow.UserDir(SessionDataDir), SshConfigLocation.SystemFile)); break;
             case { } d when d.StartsWith("defaults:", StringComparison.Ordinal):
                 var protocol = d["defaults:".Length..];
@@ -1092,14 +1274,16 @@ public sealed partial class MainWindow
 
     // ---- Credential Manager page: the local vault and Vaultwarden in one place ----
 
-    private void ShowCredentialManagerPage()
+    /// <summary>Build the Credential Manager window's page; <paramref name="open"/> false only refreshes an open window.</summary>
+    private void ShowCredentialManagerPage(bool open = false)
     {
+        if (!open && !ToolWindowOpen(CredentialsWindowId)) return;
         var content = new StackPanel { Spacing = Ui.Double("Space12") };
         content.Children.Add(SectionHeader("Local vault"));
         var vaultNote = Ui.Text("Passwords and SSH keys saved on this PC. The vault key is protected by Windows for your account (DPAPI).", "CaptionSecondaryTextStyle");
         vaultNote.TextWrapping = TextWrapping.Wrap;
         content.Children.Add(vaultNote);
-        var add = new StackPanel { Orientation = Orientation.Horizontal, Spacing = Ui.Double("Space8") };
+        StackPanel? add = new() { Orientation = Orientation.Horizontal, Spacing = Ui.Double("Space8") };
         if (_credentials is null)
         {
             // Locked: listing would open the vault again, so a lock (by hand or after idle) would undo itself here.
@@ -1116,7 +1300,12 @@ public sealed partial class MainWindow
             try
             {
                 var list = OpenCredentials().List();
-                if (list.Count == 0) content.Children.Add(Ui.Text("No saved credentials yet.", "BodySecondaryTextStyle"));
+                if (list.Count == 0)
+                {
+                    // Design audit U33: an empty state (icon, one line, the two adds) instead of a bare line over buttons.
+                    content.Children.Add(CredentialsEmptyState());
+                    add = null;
+                }
                 foreach (var c in list) content.Children.Add(CredentialRow(c));
             }
             catch (BastionException ex)
@@ -1124,9 +1313,12 @@ public sealed partial class MainWindow
                 content.Children.Add(CodedErrorText("APP", ex.Message));
             }
         }
-        add.Children.Add(PageButton("Add Password…", () => _ = NewCredentialFromPageAsync(sshKey: false)));
-        add.Children.Add(PageButton("Add SSH Key…", () => _ = NewCredentialFromPageAsync(sshKey: true)));
-        content.Children.Add(add);
+        if (add is not null)
+        {
+            add.Children.Add(PageButton("Add Password…", () => _ = NewCredentialFromPageAsync(sshKey: false)));
+            add.Children.Add(PageButton("Add SSH Key…", () => _ = NewCredentialFromPageAsync(sshKey: true)));
+            content.Children.Add(add);
+        }
 
         content.Children.Add(SectionHeader("Vaultwarden"));
         var unlocked = _vaultwarden is { IsUnlocked: true };
@@ -1140,7 +1332,20 @@ public sealed partial class MainWindow
                 : config.ServerUrl is { Length: > 0 } ? $"Locked ({config.Email} on {config.ServerUrl})" : "Not set up";
         }
         catch (BastionException ex) { status = ex.Message; }
-        content.Children.Add(Ui.Text(status, "BodyTextStyle"));
+        // U33: Vaultwarden is one row: its status, and its action at the right.
+        var vwRow = new Grid { ColumnSpacing = Ui.Double("Space12") };
+        vwRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        vwRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        var vwStatus = Ui.Text(status, "BodyTextStyle");
+        vwStatus.TextWrapping = TextWrapping.Wrap;
+        vwStatus.VerticalAlignment = VerticalAlignment.Center;
+        vwRow.Children.Add(vwStatus);
+        var vw = new StackPanel { Orientation = Orientation.Horizontal, Spacing = Ui.Double("Space8") };
+        vw.Children.Add(PageButton(unlocked ? "Logins and Re-sync…" : setUp ? "Unlock…" : "Set Up…", () => _ = VaultwardenFromPageAsync()));
+        if (unlocked) vw.Children.Add(PageButton("Lock Vaultwarden", () => { _vaultwarden?.Lock(); ShowCredentialManagerPage(); }));
+        Grid.SetColumn(vw, 1);
+        vwRow.Children.Add(vw);
+        content.Children.Add(vwRow);
         if (unlocked)
         {
             try
@@ -1151,17 +1356,19 @@ public sealed partial class MainWindow
             }
             catch (BastionException ex) { content.Children.Add(CodedErrorText("APP", ex.Message)); }
         }
-        var vw = new StackPanel { Orientation = Orientation.Horizontal, Spacing = Ui.Double("Space8") };
-        vw.Children.Add(PageButton(unlocked ? "Logins and Re-sync…" : setUp ? "Unlock…" : "Set Up…", () => _ = VaultwardenFromPageAsync()));
-        if (unlocked) vw.Children.Add(PageButton("Lock Vaultwarden", () => { _vaultwarden?.Lock(); ShowCredentialManagerPage(); }));
-        content.Children.Add(vw);
-
-        AddHostCaSection(content);
-
-        var lockAll = new Button { Content = ShortcutText("lock-credentials") is { } k ? $"Lock Credentials ({k})" : "Lock Credentials", Style = Ui.Style("SubtleButtonStyle") };
+        // U33: the shortcut is in the tooltip, not the label; the external providers (KeePass, HashiCorp Vault…, as in
+        // the Mac's Credential Manager, diff row 17) are in the header's "…" menu.
+        var lockAll = new Button { Content = "Lock Credentials", Style = Ui.Style("SubtleButtonStyle") };
         AutomationProperties.SetName(lockAll, "Lock Credentials");
+        ToolTipService.SetToolTip(lockAll, ShortcutText("lock-credentials") is { } k ? $"Lock Credentials ({k})" : "Lock Credentials");
         lockAll.Click += (_, _) => LockCredentials();
-        ShowPage(null, "Credential Manager", content, lockAll);
+        var providers = new MenuFlyoutItem { Text = "Credential Providers…" };
+        providers.Click += (_, _) => _ = ShowProvidersAsync();
+        var more = new Button { Content = Ui.Icon("GlyphMore", "IconSize"), Style = Ui.Style("SubtleButtonStyle"), Flyout = new MenuFlyout { Items = { providers } } };
+        AutomationProperties.SetName(more, "More actions");
+        ToolTipService.SetToolTip(more, "More actions");
+        var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = Ui.Double("Space4"), Children = { lockAll, more } };
+        ShowToolWindow(CredentialsWindowId, "Credential Manager", CredentialsWindowSize, content, actions, open);
     }
 
     /// <summary><c>terminal.scrollback</c> on one pane; the core validated the value when it was saved.</summary>
@@ -1172,9 +1379,29 @@ public sealed partial class MainWindow
         catch (BastionException) { /* the pane keeps its current history size */ }
     }
 
+    /// <summary>U33: no vault entries yet. An icon, one line, Add Password… (primary) and Add SSH Key….</summary>
+    private StackPanel CredentialsEmptyState()
+    {
+        var addPassword = new Button { Content = "Add Password…", Style = Ui.Style("AccentButtonStyle") };
+        addPassword.Click += (_, _) => _ = NewCredentialFromPageAsync(sshKey: false);
+        var addKey = PageButton("Add SSH Key…", () => _ = NewCredentialFromPageAsync(sshKey: true));
+        var icon = new FontIcon { Glyph = FluentIcons.Object("credential"), FontFamily = FluentIcons.FamilyFor(FluentIcons.Object("credential")), FontSize = Ui.Double("EmptyStateIconSize"), Foreground = Ui.Brush(RootGrid, "TextTertiaryBrush") };
+        return new StackPanel
+        {
+            Spacing = Ui.Double("Space8"), HorizontalAlignment = HorizontalAlignment.Center, Padding = Ui.Thickness("EmptyStatePadding"),
+            Children =
+            {
+                icon,
+                new TextBlock { Text = "No saved credentials yet.", Style = Ui.Style("BodySecondaryTextStyle"), HorizontalAlignment = HorizontalAlignment.Center },
+                new StackPanel { Orientation = Orientation.Horizontal, Spacing = Ui.Double("Space8"), HorizontalAlignment = HorizontalAlignment.Center, Children = { addPassword, addKey } },
+            },
+        };
+    }
+
+    /// <summary>A page action in the start page's quiet style (design audit U33: no default bordered buttons).</summary>
     private static Button PageButton(string label, Action click)
     {
-        var b = new Button { Content = label };
+        var b = new Button { Content = label, Style = Ui.Style("FilledButtonStyle") };
         b.Click += (_, _) => click();
         return b;
     }
@@ -1202,21 +1429,22 @@ public sealed partial class MainWindow
 
     private async Task NewCredentialFromPageAsync(bool sshKey)
     {
-        await SaveCredentialAsync(new NewCredentialForm(sshKey, pickKeyFile: PickUploadFile));
+        await OverToolAsync(CredentialsWindowId, () => SaveCredentialAsync(new NewCredentialForm(sshKey, pickKeyFile: PickUploadFile)));
         ShowCredentialManagerPage();
     }
 
     private async Task EditCredentialFromPageAsync(CredentialDto c)
     {
-        await SaveCredentialAsync(new NewCredentialForm(false, c, PickUploadFile));
+        await OverToolAsync(CredentialsWindowId, () => SaveCredentialAsync(new NewCredentialForm(false, c, PickUploadFile)));
         ShowCredentialManagerPage();
     }
 
     private async Task RemoveCredentialFromPageAsync(CredentialDto c)
     {
         var body = ErrorText($"“{c.Name}” ({c.KindLabel.ToLowerInvariant()} for {c.Username}) will be deleted from the vault. Connections that use it will have no credential.");
-        if (await ShowModal("Remove credential?", body, primary: "Remove", cancel: "Cancel", focusCancel: true))
+        await OverToolAsync(CredentialsWindowId, async () =>
         {
+            if (!await ShowModal("Remove credential?", body, primary: "Remove", cancel: "Cancel", focusCancel: true)) return;
             try
             {
                 OpenCredentials().Remove(c.Id);
@@ -1224,14 +1452,14 @@ public sealed partial class MainWindow
                 UpdateInspector(Selected);
             }
             catch (BastionException ex) { await ShowModal("Could not remove the credential", CodedErrorText("APP", ex.Message), primary: "OK", cancel: null); }
-        }
+        });
         ShowCredentialManagerPage();
     }
 
     private async Task VaultwardenFromPageAsync()
     {
-        await VaultwardenAsync();
-        if (_pageKind == "credentials") ShowCredentialManagerPage();
+        await OverToolAsync(CredentialsWindowId, VaultwardenAsync);
+        ShowCredentialManagerPage();
     }
 
     // ---- Snapshot mode hooks (SnapshotRunner, BASTION_SNAPSHOT_SETTINGS) ----

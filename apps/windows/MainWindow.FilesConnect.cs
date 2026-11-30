@@ -87,8 +87,8 @@ public sealed partial class MainWindow
                 {
                     case ConnectOutcome.HostKeyUnknown when result.Fingerprint is { } fingerprint:
                         var changed = pins.Pin(where) is not null;
-                        if (!await ShowModal(changed ? "The certificate has changed" : "Trust this certificate?", HostKeyPrompt.Body(where, fingerprint, false, certificate: true),
-                                primary: "Connect and trust", cancel: "Cancel", focusCancel: true)) return;
+                        if (!await ShowModal(HostKeyPrompt.Title(certificate: true, changed), HostKeyPrompt.Body(where, fingerprint, false, certificate: true, changed: changed),
+                                primary: HostKeyPrompt.TrustAndConnect, cancel: "Cancel", focusCancel: true)) return;
                         accepted = fingerprint;
                         ask = false; // the login is still in the form; retry with the certificate trusted
                         continue;

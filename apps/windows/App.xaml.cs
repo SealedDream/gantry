@@ -1,4 +1,4 @@
-using Bastion.Shell.Interop;
+﻿using Bastion.Shell.Interop;
 using Microsoft.UI.Xaml;
 
 namespace Bastion.Shell;
@@ -10,6 +10,7 @@ public partial class App : Application
     public App()
     {
         StartupProbe.Mark("app");
+        StartupGc.Begin(); // WIN-SPEED-STARTUP: no collection until the first window has painted (StartupGc.cs)
         // Bastion -> Gantry, once, before any data folder is read. Test libraries never use the real folders.
         if (TestHooks.LibraryOverride is null) AppRename.MigrateDataFolders();
         // No native prefetch here (WIN-COLD-START): loading bastion_cabi.dll on a worker during the XAML start-up held the
@@ -69,7 +70,75 @@ public partial class App : Application
         // The window opens the library itself, after its base constructor and XAML (WIN-COLD-START round 4).
         Func<LibraryClient> open = () => OpenLibrary(snapshot);
         if (TestHooks.ColdLibraryFirst) open = OpenedFirst(open); // the old order, for a cold-start A/B in one build
+        ShowMain(open, snapshot);
+    }
+
+    /// <summary>The Personal file picked on the recovery screen; this launch opens it instead of the default.</summary>
+    private static string? _personalPathThisLaunch;
+
+    /// <summary>
+    /// Recovery screen (LibraryRecovery): open the main window again, from <paramref name="personalPath"/> when given,
+    /// else from the default Personal file. The window showing the error closes once the new one is up.
+    /// </summary>
+    internal void Reopen(string? personalPath)
+    {
+        _personalPathThisLaunch = personalPath;
+        var old = _window;
+        ShowMain(() => OpenLibrary(null), null);
+        if (!ReferenceEquals(old, _window)) old?.Close();
+    }
+
+    /// <summary>First launch: the name and optional password to apply once the new file is open.</summary>
+    private static (string Name, string? Password)? _firstLaunch;
+    /// <summary>The master password typed on the unlock screen, for this one open.</summary>
+    private static string? _unlockPassword;
+
+    /// <summary>First launch Create: remember where the file goes, then open (create) it.</summary>
+    internal void CreateFirstLibrary(string path, string name, string? password)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        LibraryFile.Store(path);
+        _firstLaunch = (name, password);
+        Reopen(null);
+    }
+
+    /// <summary>First launch "Open Existing File…": use that file from now on.</summary>
+    internal void OpenExistingLibrary(string path)
+    {
+        LibraryFile.Store(path);
+        Reopen(null);
+    }
+
+    /// <summary>The unlock screen's Unlock: open again with the password.</summary>
+    internal void UnlockPersonal(string password)
+    {
+        _unlockPassword = password;
+        Reopen(_personalPathThisLaunch);
+    }
+
+    private static void UnlockOrThrow(PersonalDocument personal)
+    {
+        var password = _unlockPassword;
+        _unlockPassword = null;
+        if (!personal.Info().Locked) return;
+        if (password is not null && personal.Unlock(password)) return;
+        personal.Dispose();
+        Personal = null;
+        throw new PersonalLockedException(password is null ? "" : "Wrong password.");
+    }
+
+    private static void ApplyFirstLaunch(PersonalDocument personal)
+    {
+        if (_firstLaunch is not { } first) return;
+        _firstLaunch = null;
+        personal.Rename(first.Name);
+        if (first.Password is { Length: > 0 } pw) personal.SetMasterPassword(pw);
+    }
+
+    private void ShowMain(Func<LibraryClient> open, SnapshotOptions? snapshot)
+    {
         var main = new MainWindow(open, readOnlyDemo: snapshot is not null);
+        StartupGc.EndAfterFirstFrames(main); // whichever page it shows; a no-op after the first window
         if (main.OpenError is { } error)
         {
             if (snapshot is not null)
@@ -78,6 +147,7 @@ public partial class App : Application
                 return;
             }
             // Under the start-up probe nobody reads this window: record why and let the budget script fail fast.
+            if (error is FirstLaunchRequiredException or PersonalLockedException) { _window = main; main.Activate(); return; }
             StartupProbe.Fail(error);
             if (StartupProbe.Active) { Exit(); return; }
             _window = main; // it shows why the library did not open
@@ -88,6 +158,8 @@ public partial class App : Application
         _window = main;
         main.Activate();
         StartupProbe.Mark("activated");
+        StartupProbe.MarkGc("activated");
+        main.ShowFirstTree(); // WIN-SPEED-STARTUP: before any frame; the tree read ran on its worker during the activation
         StartupProbe.Arm(main);
         if (snapshot is not null) _ = SnapshotRunner.RunAsync(main, snapshot);
     }
@@ -100,8 +172,11 @@ public partial class App : Application
         LibraryClient library;
         if (snapshot is null && PersonalDocument.Enabled)
         {
-            Personal = PersonalDocument.Open(path);
+            if (_personalPathThisLaunch is null && LibraryFile.NeedsFirstLaunch()) throw new FirstLaunchRequiredException();
+            Personal = PersonalDocument.Open(path, _personalPathThisLaunch);
+            UnlockOrThrow(Personal);
             library = Personal.Library();
+            ApplyFirstLaunch(Personal);
         }
         else library = LibraryClient.Open(path);
         if (snapshot is not null) SnapshotRunner.SeedDemoData(library);

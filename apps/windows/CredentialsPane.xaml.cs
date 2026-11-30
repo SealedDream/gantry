@@ -26,6 +26,11 @@ public sealed partial class CredentialsPane : UserControl
     /// <summary>A row was opened (true) or closed (false), so a rebuild keeps it that way.</summary>
     public Action<string, bool>? ExpandedChanged { get; set; }
 
+    /// <summary>The empty state's New Credential… button.</summary>
+    public Action? NewCredential { get; set; }
+
+    private void NewCredential_Click(object sender, RoutedEventArgs e) => NewCredential?.Invoke();
+
     public Action? DragEnded { get; set; }
     public Action<TreeItem?, DragEventArgs>? DragOverRow { get; set; }
     public Action<TreeItem?, DragEventArgs>? DropOnRow { get; set; }
@@ -45,6 +50,8 @@ public sealed partial class CredentialsPane : UserControl
         // TreeView container and their layout inside the Escape that cleared it (WIN-STALL-USER).
         if (section is null) { Visibility = Visibility.Collapsed; return; }
         Visibility = Visibility.Visible;
+        // An open vault with nothing in it (HasAdd: open and not a search; a locked vault has its Unlock row).
+        EmptyState.Visibility = section.HasAdd && section.Children.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         // Compared with the bound rows as they are now: the user may have opened or closed a folder since they were bound.
         if (Rows.ItemsSource is List<TreeItem> { Count: 1 } bound && RowsKey(bound[0]) == RowsKey(section)) return;
         Rows.ItemsSource = new List<TreeItem> { section };
@@ -134,7 +141,15 @@ public sealed partial class CredentialsPane : UserControl
     }
 
     /// <summary>A row that holds others: a vault folder or the section heading.</summary>
-    internal static bool IsFolderRow(TreeItem item) => item is { Credential.IsFolder: true } or { Id: TreeItem.CredentialsGroupId };
+    internal static bool IsFolderRow(TreeItem item) =>
+        item is { Credential.IsFolder: true } or { Id: TreeItem.CredentialsGroupId } or { Id: TreeItem.ApplicationGroupId };
+
+    /// <summary>The section's names for UI Automation (the control also draws the Application section).</summary>
+    internal void SetSectionName(string section, string tree)
+    {
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(this, section);
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(Rows, tree);
+    }
 
     /// <summary>Opens or closes the named folder row, as a click on it does (UI tests); false when it has no row.</summary>
     internal bool ToggleRowForTest(string name)
@@ -184,6 +199,13 @@ public sealed partial class CredentialsPane : UserControl
         if (RowOf(e.OriginalSource as DependencyObject) is not { } item || ReferenceEquals(Rows.SelectedItem, item)) return;
         try { Rows.SelectedItem = item; }
         catch { /* selection is a convenience; the menu still works from _menuTarget */ }
+    }
+
+    /// <summary>The heading's "+": the heading's own menu (Add Password, Add SSH Key, New Folder) under the button.</summary>
+    private void Add_Click(object sender, RoutedEventArgs e)
+    {
+        _menuTarget = RowOf(sender as DependencyObject);
+        RowMenu.ShowAt((FrameworkElement)sender);
     }
 
     private void RowMenu_Opening(object sender, object e)

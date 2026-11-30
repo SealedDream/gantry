@@ -98,6 +98,8 @@ enum DS {
         static let credentialsSection: CGFloat = 180
         /// The credentials bar's height range when dragged (owner 2026-11-16).
         static let credentialsSectionMin: CGFloat = 80
+        /// The Library outline keeps about four rows when the window is short; Credentials gives way (SidebarFit).
+        static let libraryTreeMin: CGFloat = 128
         static let credentialsSectionMax: CGFloat = 600
         /// Inspector limits, as in the core's `theme::INSPECTOR_*`.
         static let inspectorMin: CGFloat = 260
@@ -218,4 +220,17 @@ struct SheetFooter<Actions: View>: View {
         }
         .padding(.horizontal, DS.Space.m).padding(.vertical, DS.Space.s)
     }
+}
+
+extension View {
+    /// Every SwiftUI table's style (design rule ROWS-BELOW, U104/U111): inset, without alternating row backgrounds, which
+    /// painted empty stripes below the last row of short tables (Recently Deleted, Plugins, Activity, Audit log …).
+    func dsTable() -> some View { tableStyle(.inset(alternatesRowBackgrounds: false)) }
+}
+
+extension View {
+    /// Every form's style (design rule HEADER-TONE): grouped sections on the sheet's or window's own background. The
+    /// grouped style's grey content background made a sheet's header (on the sheet background) a different tone from
+    /// its body (Run Ansible, SSH config sources).
+    func dsForm() -> some View { formStyle(.grouped).scrollContentBackground(.hidden) }
 }

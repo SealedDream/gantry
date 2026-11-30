@@ -34,7 +34,7 @@ struct FtpsConnectSheet: View {
     let connection: ConnectionView
     @Environment(SessionsModel.self) private var sessions
     @Environment(LibraryModel.self) private var model
-    @Environment(\.dismiss) private var dismiss
+    private var dismiss = PanelDismiss()
     @State private var username = ""
     @State private var password = ""
     @State private var busy = false
@@ -55,17 +55,18 @@ struct FtpsConnectSheet: View {
                 .font(DS.Font.callout).foregroundStyle(.secondary)
             if let error { CodedError(area: "FILE", message: error) }
         }
-        .formStyle(.grouped)
+        .dsForm()
         .scrollDisabled(true)
         .fixedSize(horizontal: false, vertical: true)
         .frame(width: 440)
         .disabled(busy)
         .onAppear { username = connection.username ?? "" }
-        .toolbar {
-            ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
-            ToolbarItem(placement: .confirmationAction) {
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            // Cancel and Connect in the form, not a sheet toolbar: the form is the `.connect` window panel.
+            ConnectFormFooter {
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction).connectFormSecondary()
                 Button(busy ? "Connecting…" : "Connect") { Task { await connect() } }
-                    .disabled(busy || username.isEmpty)
+                    .disabled(busy || username.isEmpty).keyboardShortcut(.defaultAction).dsPrimaryButton()
             }
         }
         .sheet(item: Binding(get: { pending.map(PendingFtpsCertificate.init) }, set: { pending = $0?.value })) { cert in

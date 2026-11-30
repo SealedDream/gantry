@@ -56,6 +56,8 @@ for id in docker kubernetes postgres proxmox vmware; do
 done
 if [ -n "$WINZIP" ]; then
   [ -f "$WINZIP" ] || fail "no Windows zip at $WINZIP"
+  # Zip entry names must use '/'; a '\\' name (Compress-Archive on PowerShell 5.1) breaks unzip.
+  ! zipinfo -1 "$WINZIP" | grep -q '\\' || fail "$WINZIP has '\\' in entry names; rebuild it with apps/windows/package-windows.ps1"
   unzip -l "$WINZIP" | grep -q 'Gantry\.exe$' || fail "$WINZIP has no Gantry.exe"
   ! unzip -l "$WINZIP" | grep -q 'TEST-HOOKS-BUILD.txt' || fail "$WINZIP is a test-hooks build"
 fi

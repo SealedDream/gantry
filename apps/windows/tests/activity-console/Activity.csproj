@@ -25,5 +25,7 @@
     <!-- PrefsNative names LoginReuseTimes (main broke this build without it). -->
     <Compile Include="..\..\LoginReuseTimes.cs" />
     <Compile Include="..\..\DesktopFit.cs;..\..\ExternalProviders.cs" />
+    <!-- Interop\PersonalNative.cs reads LibraryFile since #1533. -->
+    <Compile Include="LibraryFileStub.cs" />
   </ItemGroup>
 </Project>

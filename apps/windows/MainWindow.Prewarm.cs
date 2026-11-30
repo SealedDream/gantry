@@ -14,12 +14,12 @@ public sealed partial class MainWindow
     private static readonly string[] FilterPathMethods =
     [
         nameof(ApplyFilter), nameof(ShowRows), nameof(SyncSessionRows), nameof(MarkExpanded), nameof(ExpandFolders),
-        nameof(RefreshCredentialsPane), nameof(ApplicationSection), nameof(UpdateInspector), nameof(SearchBox_TextChanged),
+        nameof(RefreshCredentialsPane), nameof(UpdateInspector), nameof(SearchBox_TextChanged),
     ];
 
     private bool _filterPrewarmed;
 
-    /// <summary>Called once, when the first tree row is prepared (the window has painted).</summary>
+    /// <summary>Called once, after the first frames that follow the first tree row (MainWindow.WarmAfterFirstRow).</summary>
     private void PrewarmFilterPath()
     {
         if (_filterPrewarmed) return;
@@ -29,10 +29,15 @@ public sealed partial class MainWindow
         {
             try
             {
-                const BindingFlags Any = BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
-                foreach (var name in FilterPathMethods)
-                    foreach (var m in typeof(MainWindow).GetMethods(Any))
-                        if (m.Name == name && !m.ContainsGenericParameters) RuntimeHelpers.PrepareMethod(m.MethodHandle);
+                // WIN-SPEED-STARTUP: under Native AOT (the shipped build) there is nothing to compile, and the method scan
+                // only allocated metadata objects for every MainWindow member, eight times.
+                if (RuntimeFeature.IsDynamicCodeCompiled)
+                {
+                    const BindingFlags Any = BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
+                    foreach (var name in FilterPathMethods)
+                        foreach (var m in typeof(MainWindow).GetMethods(Any))
+                            if (m.Name == name && !m.ContainsGenericParameters) RuntimeHelpers.PrepareMethod(m.MethodHandle);
+                }
                 // The data part: a query that matches nothing walks every item and copies none.
                 _ = TreeItem.Filter(roots, "\u0001prewarm");
                 _ = TreeItem.Filter(roots, "tag:\u0001prewarm");

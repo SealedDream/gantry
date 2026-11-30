@@ -27,7 +27,7 @@ struct KeyboardSettingsPage: View {
             }
             ShortcutSections(items: shortcuts.search(filter))
         }
-        .formStyle(.grouped)
+        .dsForm()
     }
 }
 

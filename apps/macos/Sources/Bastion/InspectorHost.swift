@@ -32,6 +32,11 @@ struct InspectorDemand {
 
 /// The inspector column on the split view. Its shown state is observed in this body only.
 struct InspectorColumnHost<Panel: View>: ViewModifier {
+    /// AppKit's minimum for the column: none. Any floor above zero can be more than a shrunk window leaves it (the session
+    /// column counts the library at its current width and the inspector twice, #1104; an 80 pt floor still looped with a
+    /// 250 pt library). Below `inspectorColumnRoom` the overlay takes over, so the column only gets this narrow while a
+    /// window jumps; a user's drag can now make it narrower than `inspectorMin`.
+    static var columnFloor: CGFloat { 0 }
     let demand: InspectorDemand
     /// The inspector draws over the sessions (full screen, or a window too narrow for the column).
     let asOverlay: Bool
@@ -50,7 +55,14 @@ struct InspectorColumnHost<Panel: View>: ViewModifier {
         content.inspector(isPresented: Binding(get: { [demand, asOverlay] in demand.column && !asOverlay },
                                                set: { [demand, asOverlay] in
                                                    if !$0 && demand.column && !asOverlay { demand.commands.tree.toggleInspector() } })) {
-            panel.inspectorColumnWidth(min: DS.Size.inspectorMin, ideal: min(DS.Size.inspectorIdeal, maxWidth), max: maxWidth)
+            // AppKit's minimum for the column is the room it has in the smallest window, not `inspectorMin`: a window shrunk
+            // in one step (2560 to 600 pt, zoom back) still had the column when AppKit laid it out, because the switch to the
+            // overlay (`inspectorColumnFits`) lands one update later. At 260 pt AppKit could not fit the columns (the session
+            // column counts library and inspector, #1104), and the split view re-laid out every pass until AppKit aborted
+            // (a1-logins-fit, nm-fit-zoom, split-loop-resize; regression 1.1). With this floor it shrinks the column itself,
+            // then the overlay takes over. The panel's own minimum (it grows with the UI zoom) never reaches AppKit.
+            panel.frame(minWidth: Self.columnFloor, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
+                .inspectorColumnWidth(min: Self.columnFloor, ideal: min(DS.Size.inspectorIdeal, maxWidth), max: maxWidth)
         }
     }
 }

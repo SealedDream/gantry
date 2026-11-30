@@ -301,7 +301,7 @@ struct WebGatewaySheet: View {
     var quickLibrary: Library? = nil
     @Environment(SessionsModel.self) private var sessions
     @Environment(LibraryModel.self) private var model
-    @Environment(\.dismiss) private var dismiss
+    private var dismiss = PanelDismiss()
     @State private var gateway: GatewayLogin?
     @State private var busy = false
     @State private var error: String?
@@ -312,17 +312,18 @@ struct WebGatewaySheet: View {
             if let gateway { GatewaySection(login: gateway) { Task { await open() } } }
             if let error { Text(error).foregroundStyle(.red) }
         }
-        .formStyle(.grouped)
+        .dsForm()
         .scrollDisabled(true)
         .fixedSize(horizontal: false, vertical: true)
         .frame(width: 440)
         .disabled(busy)
         .onAppear { if gateway == nil { gateway = GatewayLogin(library: quickLibrary ?? model.library, connectionId: connection.id) } }
         .onDisappear { gateway?.discard() }
-        .toolbar {
-            ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
-            ToolbarItem(placement: .confirmationAction) {
-                Button(busy ? "Connecting…" : "Open") { Task { await open() } }.disabled(busy || gateway?.ready != true)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            // Cancel and Connect in the form, not a sheet toolbar: the form is the `.connect` window panel.
+            ConnectFormFooter {
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction).connectFormSecondary()
+                Button(busy ? "Connecting…" : "Open") { Task { await open() } }.disabled(busy || gateway?.ready != true).keyboardShortcut(.defaultAction).dsPrimaryButton()
             }
         }
     }

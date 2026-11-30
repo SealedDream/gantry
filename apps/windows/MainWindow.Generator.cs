@@ -15,10 +15,9 @@ public sealed partial class MainWindow
 
     private async Task PasswordGeneratorAsync()
     {
-        var panel = new PasswordGeneratorPanel();
-        if (!await ShowModal("Password Generator", panel.Body, primary: "Copy and Close", cancel: "Close", focus: panel.FirstField)) return;
-        if (panel.Password.Length == 0) return;
-        SecretClipboard.Copy(panel.Password, SecretClipboard.ConfiguredLifetime(SettingsPath));
+        // As on the Mac: the password on top, Length, the strength line, Regenerate and Copy, then Done. Copy keeps it open.
+        var panel = new PasswordGeneratorPanel(p => SecretClipboard.Copy(p, SecretClipboard.ConfiguredLifetime(SettingsPath)));
+        await ShowModal("Password Generator", panel.Body, primary: "Done", cancel: null, focus: panel.FirstField, wide: true);
     }
 
     private void SendWithVariables_Click(object sender, RoutedEventArgs e) => _ = SendWithVariablesAsync();
@@ -44,60 +43,118 @@ public sealed partial class MainWindow
             catch (BastionException ex) { result = null; preview.Text = ex.Message; }
         }
         text.TextChanged += (_, _) => Update();
-        var list = string.Join("\n", vars.Plain.Select(v => $"${v.Name}$  {v.Value}"));
-        var help = Ui.Text(list + (vars.Secret.Count > 0 ? $"\n\nNot available (secret): {string.Join(", ", vars.Secret.Select(s => $"${s}$"))}" : "")
-            + "\n$$ is a literal $.", "CaptionSecondaryTextStyle");
-        help.TextWrapping = TextWrapping.Wrap;
-        help.IsTextSelectionEnabled = true;
-        var body = new StackPanel { Spacing = Ui.Double("Space12"), Children = { text, preview, new ScrollViewer { Content = help, MaxHeight = 160 } } };
+        var help = VariablesTable(vars.Plain.Select(v => (v.Name, v.Value)).ToList(), vars.Secret);
+        var body = new StackPanel { Spacing = Ui.Double("Space12"), Children = { text, preview, new ScrollViewer { Content = help, MaxHeight = Ui.Double("DialogWidth") / 3 } } };
         if (!await ShowModal("Send Text with Variables", body, primary: "Send", cancel: "Cancel", focus: text, wide: true,
                 validate: () => { Update(); return result is { Length: > 0 }; })) return;
         if (result is { Length: > 0 } send) await panes.Focused.PasteText(send);
     }
+
+    /// <summary>
+    /// Design audit U19: the variables as two columns, $Name$ (mono) and its value; secret ones are listed greyed out
+    /// with "secret, not available"; then the $$ note.
+    /// </summary>
+    private static StackPanel VariablesTable(IReadOnlyList<(string Name, string Value)> plain, IReadOnlyList<string> secret)
+    {
+        var mono = new Microsoft.UI.Xaml.Media.FontFamily("Cascadia Mono, Consolas");
+        var grid = new Grid { ColumnSpacing = Ui.Double("Space12"), RowSpacing = Ui.Double("Space4") };
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        void Row(string name, string value, string style)
+        {
+            var row = grid.RowDefinitions.Count;
+            grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            var n = Ui.Text($"${name}$", style);
+            n.FontFamily = mono;
+            n.IsTextSelectionEnabled = true;
+            var v = Ui.Text(value, style);
+            v.TextWrapping = TextWrapping.Wrap;
+            v.IsTextSelectionEnabled = true;
+            Grid.SetRow(n, row);
+            Grid.SetRow(v, row);
+            Grid.SetColumn(v, 1);
+            grid.Children.Add(n);
+            grid.Children.Add(v);
+        }
+        foreach (var (name, value) in plain) Row(name, value, "CaptionTextStyle");
+        foreach (var name in secret) Row(name, "secret, not available", "CaptionTertiaryTextStyle");
+        AutomationProperties.SetName(grid, "Variables");
+        return new StackPanel { Spacing = Ui.Double("Space8"), Children = { grid, Ui.Text("$$ is a literal $.", "CaptionSecondaryTextStyle") } };
+    }
 }
 
-/// <summary>Length, the generated password with the core's strength estimate, and Generate again.</summary>
+/// <summary>The generated password (mono, on top), a Length slider with its value, the core's strength estimate,
+/// Regenerate and Copy: the Mac's PasswordGeneratorSheet.</summary>
 internal sealed class PasswordGeneratorPanel
 {
-    private readonly NumberBox _length = new()
+    private readonly Slider _length = new()
     {
-        Header = "Length", Minimum = PasswordGenerator.MinLength, Maximum = PasswordGenerator.MaxLength,
-        Value = PasswordGenerator.DefaultLength, SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Inline, SmallChange = 1,
+        Minimum = PasswordGenerator.MinLength, Maximum = PasswordGenerator.MaxLength, Value = PasswordGenerator.DefaultLength,
+        StepFrequency = 1, SmallChange = 1, IsThumbToolTipEnabled = false, MinWidth = 220,
+        VerticalAlignment = VerticalAlignment.Center,
     };
-    private readonly TextBox _result = new() { Header = "Password", IsReadOnly = true, IsSpellCheckEnabled = false, FontFamily = new Microsoft.UI.Xaml.Media.FontFamily("Consolas") };
+    private readonly TextBlock _lengthValue = Ui.Text("", "BodyTextBlockStyle");
+    private readonly TextBox _result = new()
+    {
+        IsReadOnly = true, IsSpellCheckEnabled = false, TextWrapping = TextWrapping.Wrap, MinHeight = 44,
+        FontFamily = new Microsoft.UI.Xaml.Media.FontFamily("Consolas"), FontSize = 14,
+    };
     private readonly TextBlock _strength = Ui.Text("", "CaptionSecondaryTextStyle");
+    private readonly Button _copy = new() { Content = "Copy" };
+    private readonly Action<string> _onCopy;
 
     public StackPanel Body { get; }
     public Control FirstField => _length;
     public string Password => _result.Text;
 
-    public PasswordGeneratorPanel()
+    public PasswordGeneratorPanel(Action<string> onCopy)
     {
+        _onCopy = onCopy;
         AutomationProperties.SetName(_length, "Length");
         AutomationProperties.SetName(_result, "Generated password");
         AutomationProperties.SetName(_strength, "Strength");
-        var again = new Button { Content = "Generate" };
-        AutomationProperties.SetName(again, "Generate");
+        AutomationProperties.SetName(_copy, "Copy");
+        _lengthValue.MinWidth = 32;
+        _lengthValue.TextAlignment = TextAlignment.Right;
+        _lengthValue.VerticalAlignment = VerticalAlignment.Center;
+        var again = new Button { Content = "Regenerate" };
+        AutomationProperties.SetName(again, "Regenerate");
         again.Click += (_, _) => Generate();
+        _copy.Click += (_, _) => Copy();
         _length.ValueChanged += (_, _) => Generate();
-        Body = new StackPanel { Spacing = Ui.Double("Space12"), Children = { _length, _result, _strength, again } };
+        var lengthLabel = Ui.Text("Length", "BodyTextBlockStyle");
+        lengthLabel.VerticalAlignment = VerticalAlignment.Center;
+        var lengthRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = Ui.Double("Space12"), Children = { lengthLabel, _length, _lengthValue } };
+        var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = Ui.Double("Space8"), Children = { again, _copy } };
+        Body = new StackPanel { Spacing = Ui.Double("Space12"), Children = { _result, lengthRow, _strength, buttons } };
         Generate();
     }
 
     private void Generate()
     {
-        if (double.IsNaN(_length.Value)) return;
+        var length = (int)Math.Round(_length.Value);
+        _lengthValue.Text = length.ToString(System.Globalization.CultureInfo.CurrentCulture);
+        _copy.Content = "Copy";
         try
         {
-            _result.Text = PasswordGenerator.Generate((int)_length.Value);
+            _result.Text = PasswordGenerator.Generate(length);
             _strength.Text = StrengthText(_result.Text);
         }
         catch (BastionException ex) { _result.Text = ""; _strength.Text = ex.Message; }
+        _copy.IsEnabled = _result.Text.Length > 0;
     }
 
+    private void Copy()
+    {
+        if (_result.Text.Length == 0) return;
+        _onCopy(_result.Text);
+        _copy.Content = "Copied";
+    }
+
+    /// <summary>"Very strong: about 140 bits", the Mac's wording and thresholds.</summary>
     internal static string StrengthText(string password)
     {
         var bits = PasswordGenerator.StrengthBits(password);
-        return $"Strength: {PasswordGenerator.StrengthLabel(bits)} (about {bits:0} bits)";
+        return $"{PasswordGenerator.StrengthLabel(bits)}: about {bits:0} bits";
     }
 }

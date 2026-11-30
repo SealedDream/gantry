@@ -11,7 +11,9 @@ namespace Bastion.Shell;
 /// The transfer queue of the Files panel. Jobs live in the core queue (order, overwrite rule, conflicts, retries);
 /// this side probes the target, copies with the tab's SFTP browser one job at a time and reports back. A job whose
 /// target exists follows the panel's "If the file exists" rule; with "Ask" it waits in the queue until the inline
-/// conflict row is answered. Failed jobs stay for Retry; queued ones can be cancelled.
+/// conflict row is answered. Failed jobs stay for Retry. Cancel ends a queued job at once; a running copy is told to stop (ER-C04)
+/// and its row reads "Cancelling" until the copy returns: Cancelled with the target unchanged, or Done if it had
+/// already committed.
 /// </summary>
 public sealed partial class SftpPanel
 {
@@ -26,13 +28,17 @@ public sealed partial class SftpPanel
             catch (BastionException) { return _jobList.Count(j => !j.IsFinished); }
         }
     }
-    private readonly ComboBox _rule = new() { HorizontalAlignment = HorizontalAlignment.Stretch };
+    private readonly ComboBox _rule = new();
     private readonly ListView _jobs = new() { SelectionMode = ListViewSelectionMode.Single, MaxHeight = 160 };
     private readonly Grid _conflictRow = new() { Visibility = Visibility.Collapsed, ColumnSpacing = 4 };
     private readonly TextBlock _conflictText = new() { TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center };
     private IReadOnlyList<TransferJob> _jobList = [];
     private TransferJob? _conflict;
     private bool _pumping;
+    /// <summary>The running job and its cancel byte (ER-C04). Both are set and cleared on the UI thread by <see cref="RunJob"/>,
+    /// which frees the byte only after the copy has returned, so a cancel never writes into freed memory.</summary>
+    private ulong? _activeJob;
+    private IntPtr _cancelCell;
     private bool _remoteChanged;
 
     /// <summary>The overwrite rule new jobs get ("ask", "replace", "skip", "replace_if_newer", "rename").</summary>
@@ -50,20 +56,17 @@ public sealed partial class SftpPanel
         foreach (var (_, label) in TransferQueue.Rules) _rule.Items.Add(label);
         _rule.SelectedIndex = 0;
         AutomationProperties.SetName(_rule, "If the file exists");
-        var ruleRow = new Grid { ColumnSpacing = 8 };
-        ruleRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        ruleRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        var ruleLabel = Ui.Text("If the file exists", "CaptionSecondaryTextStyle");
-        ruleLabel.VerticalAlignment = VerticalAlignment.Center;
-        ruleRow.Children.Add(ruleLabel);
-        Grid.SetColumn(_rule, 1);
-        ruleRow.Children.Add(_rule);
+        // U13: the rule sits in the Transfers header as a compact picker (as the Mac), not as a form row between the lists.
+        _rule.HorizontalAlignment = HorizontalAlignment.Right;
+        _rule.VerticalAlignment = VerticalAlignment.Center;
+        ToolTipService.SetToolTip(_rule, "If the file exists: what a new transfer does when the target already exists");
 
         var head = new Grid();
         head.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         head.Children.Add(Ui.Text("Transfers", "BodyStrongTextStyle"));
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
+        buttons.Children.Add(_rule);
         buttons.Children.Add(QueueButton("GlyphRefresh", "Retry", () => ActOnSelectedJob("retry")));
         buttons.Children.Add(QueueButton("GlyphClose", "Cancel transfer", () => ActOnSelectedJob("cancel")));
         buttons.Children.Add(QueueButton("GlyphDelete", "Clear finished", () => { _queue.ClearFinished(); RefreshQueue(); return Task.CompletedTask; }));
@@ -85,7 +88,7 @@ public sealed partial class SftpPanel
         }
 
         AutomationProperties.SetName(_jobs, "Transfers");
-        return new StackPanel { Spacing = 6, Children = { ruleRow, head, _conflictRow, _jobs } };
+        return new StackPanel { Spacing = 6, Children = { head, _conflictRow, _jobs } };
     }
 
     private Button QueueButton(string glyph, string name, Func<Task> click)
@@ -103,6 +106,8 @@ public sealed partial class SftpPanel
         var job = _jobList[_jobs.SelectedIndex];
         try { _queue.Update(job.Id, action); }
         catch (BastionException ex) { Report(ex.Message); return; }
+        // The queue row now says "Cancelling"; this tells the copy itself to stop (ER-C04).
+        if (action == "cancel" && _activeJob == job.Id) SignalCancel();
         RefreshQueue();
         if (action == "retry") await Pump();
     }
@@ -116,6 +121,12 @@ public sealed partial class SftpPanel
         _conflict = null;
         RefreshQueue();
         await Pump();
+    }
+
+    /// <summary>Tell the running copy to stop: before its next chunk and before it commits. UI thread only.</summary>
+    private void SignalCancel()
+    {
+        if (_cancelCell != IntPtr.Zero) Marshal.WriteByte(_cancelCell, 1);
     }
 
     /// <summary>Add a job with the panel's overwrite rule. Null (and the reason shown) when the core refuses it.</summary>
@@ -165,24 +176,33 @@ public sealed partial class SftpPanel
         // It is freed only after the copy has returned, so the core never writes into freed memory.
         var cell = Marshal.AllocHGlobal(sizeof(long));
         Marshal.WriteInt64(cell, 0);
+        var cancel = Marshal.AllocHGlobal(1);
+        Marshal.WriteByte(cancel, 0);
+        _cancelCell = cancel;
+        _activeJob = job.Id;
         try
         {
-            var copy = Task.Run(() => Copy(job, cell));
+            var copy = Task.Run(() => Copy(job, cell, cancel));
             while (await Task.WhenAny(copy, Task.Delay(ProgressPollMs)) != copy)
                 if (!_closed) ShowBytes(job, (ulong)Marshal.ReadInt64(cell), clock);
             outcome = await copy;
         }
         catch (Exception ex) when (ex is BastionException or ObjectDisposedException or IOException or UnauthorizedAccessException)
         {
-            outcome = "fail";
+            // A cancelled copy reports "fail" too: the core turns a Cancelling job into Cancelled, never Failed.
+            var stopped = Marshal.ReadByte(cancel) != 0;
+            outcome = stopped ? "cancelled" : "fail";
             if (!_closed)
             {
                 TryUpdate(job.Id, "fail", ex.Message);
-                _status.Text = $"{name}: {ex.Message}";
+                _status.Text = stopped ? $"Cancelled {name}; the target was left as it was." : $"{name}: {ex.Message}";
             }
         }
         finally
         {
+            _activeJob = null;
+            _cancelCell = IntPtr.Zero;
+            Marshal.FreeHGlobal(cancel);
             Marshal.FreeHGlobal(cell);
             _busy = false;
             if (_closed) _queue.Dispose();
@@ -192,10 +212,12 @@ public sealed partial class SftpPanel
         if (outcome == "copied")
         {
             TryProgress(job.Id, job.Total, (ulong)clock.ElapsedMilliseconds);
+            // A cancel that came after the commit started cannot undo it: the core records Done, and so does the status.
             TryUpdate(job.Id, "finish", null);
             if (job.IsUpload) _remoteChanged = true;
             _status.Text = $"{(job.IsUpload ? "Uploaded" : "Downloaded")} {name} ({Size(job.Total)})";
         }
+        else if (outcome == "skip" && StateOf(job.Id) == "cancelled") _status.Text = $"Cancelled {name}.";
         else if (outcome == "skip") _status.Text = $"Skipped {name}: it already exists.";
         else if (outcome == "ask") _status.Text = $"{name} already exists. Choose what to do.";
     }
@@ -219,7 +241,7 @@ public sealed partial class SftpPanel
         _status.Text = $"{(job.IsUpload ? "Uploading" : "Downloading")} {JobName(job)}: {Size(done)} of {Size(job.Total)} ({done * 100 / job.Total}%)";
     }
 
-    private string Copy(TransferJob job, IntPtr progress)
+    private string Copy(TransferJob job, IntPtr progress, IntPtr cancel)
     {
         TransferResolution r;
         if (job.IsUpload)
@@ -241,9 +263,15 @@ public sealed partial class SftpPanel
         }
         if (r.Action != "copy") return r.Action;
         var to = r.Target ?? job.Target;
-        if (job.IsUpload) _sftp.Upload(job.Source, to, r.Replace, progress);
-        else _sftp.Download(job.Source, to, r.Replace, progress);
+        if (job.IsUpload) _sftp.Upload(job.Source, to, r.Replace, progress, cancel);
+        else _sftp.Download(job.Source, to, r.Replace, progress, cancel);
         return "copied";
+    }
+
+    private string? StateOf(ulong id)
+    {
+        try { return _queue.Jobs().FirstOrDefault(j => j.Id == id)?.State; }
+        catch (BastionException) { return null; }
     }
 
     private void TryUpdate(ulong id, string action, string? detail)
@@ -288,6 +316,7 @@ public sealed partial class SftpPanel
     {
         "queued" => "Queued",
         "running" => "Copying",
+        "cancelling" => "Cancelling…",
         "paused" => "Paused",
         "conflict" => "Exists: waiting",
         "done" => $"Done, {Size(j.Total)}",

@@ -23,5 +23,7 @@
     <!-- Interop\TerminalNative.cs uses LeakProbe since #1233. -->
     <Compile Include="..\activity-console\LeakProbeStub.cs" />
     <Compile Include="..\..\ItemExtrasEdits.cs" Link="ItemExtrasEdits.cs" />
+    <!-- Interop\PersonalNative.cs reads LibraryFile since #1533. -->
+    <Compile Include="..\activity-console\LibraryFileStub.cs" />
   </ItemGroup>
 </Project>

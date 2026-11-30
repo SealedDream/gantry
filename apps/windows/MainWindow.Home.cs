@@ -1,4 +1,4 @@
-using System.Linq;
+﻿using System.Linq;
 using System.Threading.Tasks;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
@@ -40,7 +40,10 @@ public sealed partial class MainWindow
         var page = ApplyConnectionPage(); // UI-04: a clicked connection with no open session shows its page
         var home = !page && (_homeShown || !docked);
         SessionHost.Visibility = home || page ? Visibility.Collapsed : Visibility.Visible;
-        StartPage.Visibility = home ? Visibility.Visible : Visibility.Collapsed;
+        // The folder dashboard is an opaque layer over the start page: under it the start page is collapsed, so its
+        // buttons (Quick Connect…, New Local Shell) are not reachable by Tab or UI Automation behind the dashboard, and
+        // do not overlap the dashboard's toolbar (layout-fit 'Type defaults' 150%/800, WIN-TOOLBAR-QC-FIT).
+        StartPage.Visibility = home && !DashboardShown ? Visibility.Visible : Visibility.Collapsed;
         SyncSessionSurface(); // UI-06: window tones follow what shows
     }
 

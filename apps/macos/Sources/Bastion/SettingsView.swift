@@ -25,10 +25,11 @@ struct SettingsView: View {
         NavigationSplitView {
             List(selection: $category) {
                 ForEach(settings.categories, id: \.id) { c in
-                    Label(c.label, systemImage: Icons.symbol(c.icon)).tag(c.id)
+                    Label(c.label, systemImage: Icons.symbol(c.icon)).tag(c.id).accentSelection(category == c.id)
                 }
-                Label("Plugins", systemImage: AppIcons.plugins.rawValue).tag(Self.pluginsPage)
-                Label("Managed Policy", systemImage: "building.columns").tag(Self.policyPage)
+                Label("Library", systemImage: "doc.text").tag(Self.libraryPage).accentSelection(category == Self.libraryPage)
+                Label("Plugins", systemImage: AppIcons.plugins.rawValue).tag(Self.pluginsPage).accentSelection(category == Self.pluginsPage)
+                Label("Managed Policy", systemImage: "building.columns").tag(Self.policyPage).accentSelection(category == Self.policyPage)
             }
             .frame(minWidth: 200)
             .searchable(text: $query, placement: .sidebar, prompt: "Search settings")
@@ -42,6 +43,8 @@ struct SettingsView: View {
                     SearchResults(query: query)
                 } else if category == "about" {
                     AboutPage()
+                } else if category == Self.libraryPage {
+                    LibraryFilePage()
                 } else if category == Self.policyPage {
                     PolicyPage()
                 } else if category == Self.pluginsPage {
@@ -52,7 +55,8 @@ struct SettingsView: View {
                     // Clicking into the sidebar's search field clears the selection; show General
                     // rather than an empty page.
                     SettingsPage(definitions: settings.definitions(in: category ?? "general"),
-                                 showsInterfaceSize: (category ?? "general") == "appearance")
+                                 showsInterfaceSize: (category ?? "general") == "appearance",
+                                 showsNewTabShell: category == "terminal")
                 }
             }
             .frame(minWidth: 420, maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -78,16 +82,26 @@ extension SettingsView {
     static let policyPage = "policy"
     /// Not a core settings category: install, catalogue and updates (`PluginsView`).
     static let pluginsPage = "plugins"
+    static let libraryPage = "library-file"
 
     private func takePending() {
         if let c = settings.pendingCategory {
             settings.pendingCategory = nil
             query = ""
-            category = c
+            category = resolve(c)
         }
         guard let q = settings.pendingQuery else { return }
         settings.pendingQuery = nil
         query = q
+    }
+
+    /// Command ids that name a page (palette, links, UI driver) map to its page id. An id that names no page
+    /// opens General: before, it drew an empty page titled "Settings" (parity row 66, `managed-policy`).
+    func resolve(_ id: String) -> String {
+        let aliases = ["managed-policy": Self.policyPage, "keyboard-shortcuts": "keyboard", "library": Self.libraryPage]
+        let page = aliases[id] ?? id
+        let known = [Self.policyPage, Self.pluginsPage, Self.libraryPage, "about", "keyboard"] + settings.categories.map(\.id)
+        return known.contains(page) ? page : "general"
     }
 
     /// The window title names the page, so the toolbar band carries information.
@@ -95,6 +109,7 @@ extension SettingsView {
         if !query.trimmingCharacters(in: .whitespaces).isEmpty { return "Search" }
         if category == Self.policyPage { return "Managed Policy" }
         if category == Self.pluginsPage { return "Plugins" }
+        if category == Self.libraryPage { return "Library" }
         return settings.categories.first { $0.id == category }?.label ?? "Settings"
     }
 }
@@ -102,13 +117,15 @@ extension SettingsView {
 private struct SettingsPage: View {
     let definitions: [SettingDefView]
     var showsInterfaceSize = false
+    var showsNewTabShell = false
 
     var body: some View {
         Form {
             if showsInterfaceSize { InterfaceSizeRow() }
+            if showsNewTabShell { NewTabShellRow() }
             ForEach(definitions, id: \.id) { SettingRow(def: $0) }
         }
-        .formStyle(.grouped)
+        .dsForm()
     }
 }
 
@@ -136,7 +153,7 @@ private struct SearchResults: View {
                     }
                 }
             }
-            .formStyle(.grouped)
+            .dsForm()
         }
     }
 }
@@ -258,6 +275,40 @@ struct AccentSwatches: View {
     }
 }
 
+/// Settings › Library (1.1): the library file, its last backup, Back Up Now.
+private struct LibraryFilePage: View {
+    @State private var lastBackup = LibraryFile.lastBackup
+    @State private var problem: String?
+    private var path: URL? { LibraryModel.personalDocumentPath }
+
+    var body: some View {
+        Form {
+            LabeledContent("File") {
+                Text(path?.path ?? "Not created yet").textSelection(.enabled).lineLimit(1).truncationMode(.middle)
+                    .help(path?.path ?? "")
+            }
+            LabeledContent("Last backup") { Text(LibraryFile.lastBackupText(lastBackup)).accessibilityIdentifier("settings-library-last-backup") }
+            HStack {
+                Button("Show in Finder") { if let path { NSWorkspace.shared.activateFileViewerSelecting([path]) } }
+                    .disabled(path.map { !FileManager.default.fileExists(atPath: $0.path) } ?? true)
+                Button("Back Up Now", action: backUp)
+                    .disabled(path.map { !FileManager.default.fileExists(atPath: $0.path) } ?? true)
+                    .accessibilityIdentifier("settings-library-backup")
+            }
+            if let problem { Text(problem).foregroundStyle(.red).font(DS.Font.caption) }
+            Text("Backups are kept in \(StartText.shortPath(LibraryFile.backupFolder.path)) (newest \(LibraryFile.maxBackups)).")
+                .font(DS.Font.caption).foregroundStyle(.secondary)
+        }
+        .dsForm()
+    }
+
+    private func backUp() {
+        guard let path else { return }
+        do { try LibraryFile.backUp(path); problem = nil; lastBackup = LibraryFile.lastBackup }
+        catch { problem = "Could not back up: \(error.localizedDescription)" }
+    }
+}
+
 private struct AboutPage: View {
     var body: some View {
         Form {
@@ -265,7 +316,7 @@ private struct AboutPage: View {
             LabeledContent("Library") { Text(LibraryModel.libraryPath.path).textSelection(.enabled).truncationMode(.middle) }
             LabeledContent("Settings") { Text(SettingsModel.path.path).textSelection(.enabled).truncationMode(.middle) }
         }
-        .formStyle(.grouped)
+        .dsForm()
     }
 }
 
@@ -303,6 +354,27 @@ struct SettingsSheet: Identifiable {
 
 /// The app's own UI scale (`UIZoom`). Only here: ⌘+ / ⌘- / ⌘0 zoom the session, not the app
 /// (owner feedback 2026-11-07 #13).
+/// Settings › Terminal › New tab opens: the shell a new Local Shell tab starts (Windows' `terminal.new-tab`).
+private struct NewTabShellRow: View {
+    @AppStorage(NewTabShell.key) private var shell = ""
+    private let shells = NewTabShell.available()
+
+    var body: some View {
+        Picker(selection: $shell) {
+            Text("Login shell").tag("")
+            ForEach(shells, id: \.self) { Text(NewTabShell.label($0)).tag($0) }
+            // A saved shell that is no longer in /etc/shells stays visible, so the picker never shows blank.
+            if !shell.isEmpty && !shells.contains(shell) { Text(NewTabShell.label(shell) + " — not available").tag(shell) }
+        } label: {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("New tab opens")
+                Text("The shell a new Local Shell tab starts (⌥⌘T).").font(DS.Font.caption).foregroundStyle(.secondary)
+            }
+        }
+        .accessibilityIdentifier("setting-new-tab-shell")
+    }
+}
+
 private struct InterfaceSizeRow: View {
     var body: some View {
         Picker(selection: Binding(get: { UIZoom.shared.scale }, set: { UIZoom.shared.set($0) })) {
@@ -327,10 +399,20 @@ private struct SettingTextField: View {
     @State private var draft = ""
     @FocusState private var focused: Bool
 
+    /// Three to ten lines of the editor's monospaced font, following the text (design audit U25).
+    private var editorHeight: CGFloat {
+        let font = NSFont.monospacedSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
+        let lines = min(10, max(3, draft.split(separator: "\n", omittingEmptySubsequences: false).count))
+        return CGFloat(lines) * NSLayoutManager().defaultLineHeight(for: font) + DS.Space.xxs * 2
+    }
+
     var body: some View {
         Group {
             if multiline {
-                TextEditor(text: $draft).font(DS.Font.body.monospaced()).frame(width: 320, height: 72)
+                // Design audit U25: as wide as the settings column allows, growing with its content.
+                TextEditor(text: $draft).font(DS.Font.body.monospaced())
+                    .frame(minWidth: 320, maxWidth: .infinity)
+                    .frame(height: editorHeight)
                     .overlay(RoundedRectangle(cornerRadius: 4).stroke(.separator))
             } else {
                 TextField(def.label, text: $draft, prompt: Text("Default")).labelsHidden().textFieldStyle(.roundedBorder).frame(width: 320)

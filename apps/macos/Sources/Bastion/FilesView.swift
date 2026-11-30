@@ -142,6 +142,8 @@ struct FilesView: View {
             }
             .width(150)
         }
+        // U104: no alternating stripes, which painted empty rounded bars below the last file.
+        .dsTable()
         .contextMenu(forSelectionType: String.self) { names in
             if names.count == 1, let f = entries.first(where: { $0.id == names.first }), f.kind != "dir" {
                 if f.kind == "file" { Button("Edit") { edit(f) } }

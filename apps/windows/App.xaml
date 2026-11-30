@@ -15,6 +15,9 @@
                 <ResourceDictionary Source="ms-appx:///Themes/Tokens.xaml" />
                 <ResourceDictionary Source="ms-appx:///Themes/Icons.xaml" />
                 <ResourceDictionary Source="ms-appx:///Themes/Buttons.xaml" />
+                <!-- Every ToggleButton is the subtle toggle (no fill or border at rest, an accent tint when checked), by
+                     resources so a toggle can still set its own (design rule DEFAULT-STYLE). -->
+                <ResourceDictionary Source="ms-appx:///Themes/SubtleToggle.xaml" />
             </ResourceDictionary.MergedDictionaries>
         </ResourceDictionary>
     </Application.Resources>

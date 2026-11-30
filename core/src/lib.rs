@@ -31,6 +31,7 @@ pub mod ftps;
 pub mod localfile;
 pub mod gateway;
 pub mod hostcert;
+pub mod knownhosts;
 pub mod hostcolors;
 pub mod hoststatus;
 pub mod icons;

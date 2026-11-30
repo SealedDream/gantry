@@ -1,4 +1,5 @@
 ﻿using System;
+using System.Collections.Generic;
 using System.Linq;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
@@ -14,6 +15,7 @@ public sealed partial class MainWindow
     /// <summary>Size each visible tab to its title, then show the scroll buttons if they overflow.</summary>
     private void LayoutTabs()
     {
+        foreach (var t in _tabs) if (t.Pinned || t.Label.Visibility != Visibility.Visible) StylePinned(t); // vertical list: titles back
         SyncSessionRows(); // UI-05: tabs opened, closed or moved; a no-op when the rows already match
         UpdateToolbarLabels(); // tabs opened or closed change how much room labels may take (deferred, coalesced)
         UpdateAllTabsButton();
@@ -28,7 +30,8 @@ public sealed partial class MainWindow
         // Terminal profiles and All tabs off-screen. Only a bar with no width yet waits for its SizeChanged.
         if (TabBarSlotWidth() <= 0) return;
         var viewport = TabAreaAvailableWidth();
-        var shown = _tabs.Where(t => t.Header.Visibility == Visibility.Visible).ToList();
+        // Pinned tabs keep their fixed icon width (MainWindow.TabPin.cs) and count as fixed room, like the chips.
+        var shown = _tabs.Where(t => t.Header.Visibility == Visibility.Visible && !t.Pinned).ToList();
         if (shown.Count == 0)
         {
             SetTabScrollButtons(false);
@@ -49,7 +52,17 @@ public sealed partial class MainWindow
         // Layout rounding at display scales above 100 % can make shrunk tabs measure a pixel over the room; that turned
         // the scroll arrows on, and the arrows' width then stood unused beside the tabs (#1090, 125 %). So the shrink
         // aims RoundingSlack under the room, and the overflow test allows the same slack.
-        var cap = TabShareCap(shown.Select(t => t.Header.DesiredSize.Width).ToList(), viewport - RoundingSlack - (TabStrip.DesiredSize.Width - shown.Sum(t => t.Header.DesiredSize.Width)), min);
+        var widths = shown.Select(t => t.Header.DesiredSize.Width).ToList();
+        var room = viewport - RoundingSlack - (TabStrip.DesiredSize.Width - widths.Sum());
+        var cap = TabShareCap(widths, room, min);
+        // Design audit U68: as on the Mac, tabs shrink further before the strip scrolls. When even TabMinWidth tabs
+        // overflow, they go down to TabNarrowMinWidth (icon, a few letters, close); only past that do the arrows show.
+        if (!double.IsPositiveInfinity(cap) && widths.Sum(w => Math.Min(w, cap)) > room + 0.5)
+        {
+            min = Ui.Double("TabNarrowMinWidth");
+            foreach (var tab in shown) tab.Header.MinWidth = min;
+            cap = TabShareCap(widths, room, min);
+        }
         var capped = !double.IsPositiveInfinity(cap);
         if (capped) foreach (var tab in shown) tab.Header.MaxWidth = cap;
         TabStrip.Measure(new Windows.Foundation.Size(double.PositiveInfinity, double.PositiveInfinity));
@@ -106,13 +119,59 @@ public sealed partial class MainWindow
     }
 
     /// <summary>Caps the scroller at the room left after the scroll arrows, so overflowing tabs scroll and + stays in view.</summary>
-    private void UpdateTabAreaMax()
+    private void UpdateTabAreaMax() => SetTabViewport(TabScroller.HorizontalOffset);
+
+    /// <summary>Room for the tab viewport: the tab area less the scroll arrows when they show.</summary>
+    private double TabViewportRoom()
     {
         var arrows = TabScrollLeftButton.Visibility == Visibility.Visible ? TabScrollLeftButton.ActualWidth + TabScrollRightButton.ActualWidth : 0;
-        var max = Math.Max(0, TabAreaAvailableWidth() - arrows);
+        return Math.Max(0, TabAreaAvailableWidth() - arrows);
+    }
+
+    /// <summary>
+    /// 1.1 hit-target fix: an overflowing strip shows whole tabs only. A viewport cut at an arbitrary pixel left a sliver
+    /// of the next tab (a 5 px tab, a 2 px close button at 90 % and 125 %) that the pointer could still hit. The viewport
+    /// is as wide as the whole tabs and chips that fit from <paramref name="offset"/>, which is a tab edge.
+    /// </summary>
+    private void SetTabViewport(double offset)
+    {
+        var room = TabViewportRoom();
+        var max = room;
+        if (TabScrollLeftButton.Visibility == Visibility.Visible)
+        {
+            var edges = StripEdges();
+            max = TabViewport.WholeItemsWidth(edges, TabViewport.SnapToEdge(edges, offset, up: false), room);
+        }
         if (Math.Abs(TabScroller.MaxWidth - max) > 0.5) TabScroller.MaxWidth = max;
         TraceTabBar(max);
     }
+
+    /// <summary>Scrolls the strip to the tab edge at or past <paramref name="offset"/> (<paramref name="up"/>) or before it.</summary>
+    private void ShowTabsFrom(double offset, bool up)
+    {
+        var edges = StripEdges();
+        var to = TabScrollLeftButton.Visibility == Visibility.Visible ? TabViewport.SnapToEdge(edges, offset, up) : offset;
+        SetTabViewport(to);
+        if (Math.Abs(to - TabScroller.HorizontalOffset) > 0.5) TabScroller.ChangeView(to, null, null, disableAnimation: true);
+    }
+
+    /// <summary>Left and right of each visible tab and group chip in the strip, from their measured widths (valid right
+    /// after LayoutTabs measures, before the arrange pass).</summary>
+    private List<(double Left, double Right)> StripEdges()
+    {
+        var edges = new List<(double, double)>();
+        var x = 0.0;
+        foreach (var child in TabStrip.Children)
+        {
+            if (child.Visibility != Visibility.Visible) continue;
+            var w = child.DesiredSize.Width;
+            if (w <= 0) continue;
+            edges.Add((x, x + w));
+            x += w + TabStrip.Spacing;
+        }
+        return edges;
+    }
+
 
     /// <summary>Test hooks only (BASTION_TABBAR_TRACE): the numbers behind the overflow decision, one line per layout.</summary>
     private void TraceTabBar(double max)
@@ -157,7 +216,8 @@ public sealed partial class MainWindow
         if (left < offset) offset = left;
         if (right > offset + viewport) offset = right - viewport;
         if (tabLeft < offset) offset = tabLeft;
-        if (Math.Abs(offset - TabScroller.HorizontalOffset) > 0.5) TabScroller.ChangeView(offset, null, null, disableAnimation: true);
+        // Moving right (the tab's right edge set the offset), snap forward so the tab stays whole; moving left, back.
+        ShowTabsFrom(offset, up: offset > TabScroller.HorizontalOffset);
     }
 
     private double LeftInStrip(UIElement el) => el.TransformToVisual(TabStrip).TransformPoint(new Windows.Foundation.Point(0, 0)).X;
@@ -177,14 +237,19 @@ public sealed partial class MainWindow
 
     private void TabScroller_SizeChanged(object sender, SizeChangedEventArgs e) => LayoutTabs();
 
-    private void TabScroller_ViewChanged(object? sender, ScrollViewerViewChangedEventArgs e) => UpdateTabScrollButtons();
+    private void TabScroller_ViewChanged(object? sender, ScrollViewerViewChangedEventArgs e)
+    {
+        UpdateTabScrollButtons();
+        // Wheel and touch scrolling stop anywhere: settle on a tab edge so no tab is cut at the viewport's sides.
+        if (!e.IsIntermediate && TabScrollLeftButton.Visibility == Visibility.Visible) ShowTabsFrom(TabScroller.HorizontalOffset, up: false);
+    }
 
     /// <summary>Most of a page of tabs per click; no animation (docs/TESTING.md, "WinUI CPU spin").</summary>
     private void ScrollTabs(int direction)
     {
         var page = Math.Max(Ui.Double("TabMinWidth"), TabScroller.ViewportWidth * 0.8);
         var to = Math.Clamp(TabScroller.HorizontalOffset + direction * page, 0, TabScroller.ScrollableWidth);
-        TabScroller.ChangeView(to, null, null, disableAnimation: true);
+        ShowTabsFrom(to, up: false); // snap back: a tab cut by the page step shows whole
     }
 
     private void TabScrollLeft_Click(object sender, RoutedEventArgs e) => ScrollTabs(-1);

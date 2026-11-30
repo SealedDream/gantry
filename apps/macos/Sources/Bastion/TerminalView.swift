@@ -781,6 +781,7 @@ struct TerminalViewRepresentable: NSViewRepresentable {
         view.cursorStyle = appSettings.value("terminal.cursor-style")
         view.bellStyle = appSettings.value("terminal.bell")
         TermEventsRuntime.shared.programNotifications = appSettings.value("terminal.program-notifications") != "false"
+        TabTitle.followsProgram = appSettings.value("terminal.program-title") != "false"
         view.copyOnSelect = appSettings.value("terminal.copy-on-select") == "true"
         let lines = UInt32(appSettings.value("terminal.scrollback")) ?? 10_000
         if view.appliedScrollback != lines {

@@ -16,9 +16,9 @@ internal sealed class MultiExecForm
     private const int DefaultConcurrency = 4;
     private const int MaxConcurrency = 16;
     private readonly List<(string Id, string Name, bool Saved, CheckBox Box)> _hosts = new();
-    private readonly TextBox _command = new() { Header = "Command (one line)", PlaceholderText = "uptime", IsSpellCheckEnabled = false, FontFamily = new FontFamily("Consolas") };
+    private readonly TextBox _command = new() { Header = "Command", PlaceholderText = "uptime", IsSpellCheckEnabled = false, FontFamily = new FontFamily("Consolas") };
     private readonly NumberBox _concurrency = new() { Header = "At a time", Minimum = 1, Maximum = MaxConcurrency, Value = DefaultConcurrency, SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Compact };
-    private readonly TextBox _user = new() { Header = "User name (optional)", PlaceholderText = "Each connection's own", IsSpellCheckEnabled = false };
+    private readonly TextBox _user = new() { Header = "User", PlaceholderText = "Each connection's own", IsSpellCheckEnabled = false };
     private readonly RadioButtons _kind = new() { Header = "Sign in with", MaxColumns = 3, Items = { "Password", "SSH agent", "Key file" }, SelectedIndex = 0 };
     private readonly PasswordBox _password = new() { Header = "Password" };
     private readonly TextBox _keyPath = new() { Header = "Private key file", PlaceholderText = @"C:\Users\you\.ssh\id_ed25519", IsSpellCheckEnabled = false, Visibility = Visibility.Collapsed };
@@ -27,6 +27,10 @@ internal sealed class MultiExecForm
     private readonly FieldMessage _hostsError = new(), _commandError = new(), _loginError = new();
 
     private readonly Button _saveAsTask = new() { Content = "Save as Task", IsEnabled = false };
+    private readonly TextBlock _hint = Ui.Text("One line, run exactly as typed. Hosts must already be trusted (connect once to verify their keys).", "CaptionSecondaryTextStyle");
+
+    /// <summary>The footer's Save as Task (beside Done and Run…, as on the Mac); it keeps the dialog open.</summary>
+    public Button SaveAsTaskButton => _saveAsTask;
 
     /// <summary>Saves a task; returns an error to show, or null when saved.</summary>
     public Func<TaskDto, string?>? SaveTask { get; set; }
@@ -46,11 +50,14 @@ internal sealed class MultiExecForm
     /// <param name="hosts">SSH connections to offer (<c>Saved</c>: has a saved credential); <paramref name="preselected"/> are ticked.</param>
     public MultiExecForm(IReadOnlyList<(string Id, string Name, string Detail, bool Saved)> hosts, ISet<string> preselected)
     {
-        var list = new StackPanel();
+        // Two panes as on the Mac (MultiExecView): the host checklist (name, address below) on the left, the plan on the right.
+        var list = new StackPanel { Spacing = Ui.Double("Space4") };
         AutomationProperties.SetName(list, "Hosts");
         foreach (var (id, name, detail, saved) in hosts)
         {
-            var box = new CheckBox { Content = $"{name}  ·  {detail}", IsChecked = preselected.Contains(id) };
+            var address = Ui.Text(detail, "CaptionSecondaryTextStyle");
+            var label = new StackPanel { Children = { new TextBlock { Text = name, TextTrimming = TextTrimming.CharacterEllipsis }, address } };
+            var box = new CheckBox { Content = label, IsChecked = preselected.Contains(id) };
             AutomationProperties.SetName(box, name);
             box.Checked += (_, _) => { _hostsError.Hide(); ApplyLogin(); };
             box.Unchecked += (_, _) => ApplyLogin();
@@ -58,22 +65,24 @@ internal sealed class MultiExecForm
             list.Children.Add(box);
         }
         if (hosts.Count == 0) list.Children.Add(Ui.Text("No SSH connections in the library.", "BodySecondaryTextStyle"));
-        var scroller = new ScrollViewer { Content = list, MaxHeight = 200 };
-        var row = new Grid { ColumnSpacing = Ui.Double("Space8") };
-        row.ColumnDefinitions.Add(new ColumnDefinition());
-        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(120) });
-        row.Children.Add(new StackPanel { Children = { _command, _commandError.Element } });
-        Grid.SetColumn(_concurrency, 1);
-        row.Children.Add(_concurrency);
-        Body = new StackPanel
+        var left = new StackPanel { Children = { new ScrollViewer { Content = list, MaxHeight = Ui.Double("MultiExecHostsHeight") }, _hostsError.Element } };
+        _hint.TextWrapping = TextWrapping.Wrap;
+        var right = new StackPanel
         {
             Spacing = Ui.Double("Space12"),
-            Children =
-            {
-                Ui.Text("Hosts", "BodyStrongTextStyle"), scroller, _hostsError.Element, row, _saveAsTask,
-                _savedNote, _login,
-            },
+            Children = { new StackPanel { Children = { _command, _commandError.Element } }, _concurrency, _savedNote, _login, _hint },
         };
+        var panes = new Grid { ColumnSpacing = Ui.Double("Space16") };
+        panes.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(Ui.Double("MultiExecHostsWidth")) });
+        panes.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        panes.ColumnDefinitions.Add(new ColumnDefinition());
+        var divider = new Border { Width = 1, Background = (Brush)Application.Current.Resources["DividerBrush"] };
+        Grid.SetColumn(divider, 1);
+        Grid.SetColumn(right, 2);
+        panes.Children.Add(left);
+        panes.Children.Add(divider);
+        panes.Children.Add(right);
+        Body = new StackPanel { Children = { panes } };
         foreach (var c in new UIElement[] { _user, _kind, _password, _keyPath, _loginError.Element }) _login.Children.Add(c);
         ToolTipService.SetToolTip(_savedNote, "Each chosen host signs in with its own saved credential.");
         ApplyLogin();

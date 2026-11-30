@@ -23,6 +23,26 @@ struct CredentialPickerGroup: Identifiable {
         return out
     }
 
+    /// CRED-PICK: groups narrowed to credentials whose name, username or folder or username contains
+    /// `query` (case- and accent-insensitive). `keep` (the current choice) always stays so the picker's
+    /// selection stays valid. A blank query returns `groups` unchanged.
+    static func filtered(_ groups: [CredentialPickerGroup], query: String, keep: String? = nil) -> [CredentialPickerGroup] {
+        let q = query.trimmingCharacters(in: .whitespaces)
+        guard !q.isEmpty else { return groups }
+        func hit(_ s: String) -> Bool { s.range(of: q, options: [.caseInsensitive, .diacriticInsensitive]) != nil }
+        return groups.compactMap { g in
+            let items = g.items.filter { hit($0.name) || hit($0.username) || $0.id == keep }
+            return items.isEmpty ? nil : CredentialPickerGroup(header: g.header, items: items)
+        }
+    }
+
+    /// The first credential `filtered` shows that is not `keep`: what Return in the filter picks.
+    static func firstMatch(_ groups: [CredentialPickerGroup], query: String, keep: String? = nil) -> String? {
+        guard !query.trimmingCharacters(in: .whitespaces).isEmpty else { return nil }
+        let items = filtered(groups, query: query, keep: keep).flatMap(\.items)
+        return (items.first { $0.id != keep } ?? items.first)?.id
+    }
+
     /// The first row's text: what the item gets from its parents, by name.
     static func inheritLabel(_ resolved: String?) -> String {
         resolved.map { "Inherit (\($0))" } ?? "Ask when connecting"

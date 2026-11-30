@@ -5,25 +5,41 @@ using Microsoft.UI.Xaml.Controls;
 
 namespace Bastion.Shell;
 
-// Host certificate authorities (core hostcert over C ABI 20) on the Credential Manager page: each is a
+// Host certificate authorities (core hostcert over C ABI 20) in an in-window sheet, as on the Mac (HostCAManager.swift): each is a
 // `@cert-authority <patterns> <key>` line in the app's known_hosts, the same file and rules as the macOS CA manager.
 // Adding one is an explicit trust decision, so the dialog shows the fingerprint back before anything is written.
 public sealed partial class MainWindow
 {
-    private void AddHostCaSection(StackPanel content)
+    private HostCaForm? _hostCaForm;
+
+    /// <summary>
+    /// The Mac sheet: a line on what is trusted (or the empty-state line), one row per CA, then the add form (Hosts, CA public
+    /// key, the trust warning); footer Done and Add CA. Adding is still an explicit trust decision: the fingerprint is shown back.
+    /// </summary>
+    private void ShowHostCasSheet()
     {
-        content.Children.Add(SectionHeader("Host certificate authorities"));
-        var note = Ui.Text("Servers whose host certificate is signed by one of these CAs connect without a fingerprint prompt, for the hosts listed. Check a CA key with its owner before you add it.", "CaptionSecondaryTextStyle");
-        note.TextWrapping = TextWrapping.Wrap;
-        content.Children.Add(note);
+        if (_pageKind != "hostcas") return;
+        var content = new StackPanel { Spacing = Ui.Double("Space12") };
         try
         {
             var cas = Sessions.HostCas();
-            if (cas.Count == 0) content.Children.Add(Ui.Text("No certificate authorities.", "BodySecondaryTextStyle"));
+            var summary = Ui.Text(cas.Count == 0
+                ? "No CAs trusted. Servers prove themselves with their host key, checked against known hosts."
+                : "Servers whose host certificate is signed by one of these CAs connect without a fingerprint prompt, for the hosts listed.", "BodySecondaryTextStyle");
+            summary.TextWrapping = TextWrapping.Wrap;
+            content.Children.Add(summary);
             foreach (var ca in cas) content.Children.Add(HostCaRow(ca));
         }
         catch (BastionException ex) { content.Children.Add(CodedErrorText("APP", ex.Message)); }
-        content.Children.Add(PageButton("Add Certificate Authority…", () => _ = AddHostCaFromPageAsync()));
+        var form = _hostCaForm = new HostCaForm();
+        content.Children.Add(form.Body);
+        var warning = Ui.Text("Only add a CA you got from its owner over a channel you trust: it can vouch for every host its patterns match.", "CaptionSecondaryTextStyle");
+        warning.TextWrapping = TextWrapping.Wrap;
+        content.Children.Add(warning);
+        var add = new Button { Content = "Add CA", Style = Ui.Style("AccentButtonStyle") };
+        AutomationProperties.SetName(add, "Add certificate authority");
+        add.Click += (_, _) => _ = AddHostCaAsync(form);
+        ShowSheet("Host Certificate Authorities", content, trailing: [add]);
     }
 
     private Grid HostCaRow(HostCaDto ca)
@@ -31,44 +47,38 @@ public sealed partial class MainWindow
         var row = new Grid { ColumnSpacing = Ui.Double("Space12"), MinHeight = Ui.Double("ControlHeight") };
         row.ColumnDefinitions.Add(new ColumnDefinition());
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        var detail = $"{ca.Algorithm} {ca.Fingerprint}{(ca.Comment is { Length: > 0 } c ? " · " + c : "")}";
+        var detail = $"{ca.Algorithm} {ca.Fingerprint}{(ca.Comment is { Length: > 0 } c ? " (" + c + ")" : "")}";
         var fp = Ui.Text(detail, "CaptionSecondaryTextStyle");
         fp.IsTextSelectionEnabled = true;
         row.Children.Add(new StackPanel { VerticalAlignment = VerticalAlignment.Center, Children = { Ui.Text(ca.Patterns, "BodyTextStyle"), fp } });
-        var remove = new Button { Style = Ui.Style("SubtleButtonStyle"), Content = Ui.Icon("GlyphDelete", "IconSize") };
-        ToolTipService.SetToolTip(remove, "Remove");
+        var remove = new Button { Content = "Remove" };
         AutomationProperties.SetName(remove, "Remove certificate authority for " + ca.Patterns);
-        remove.Click += (_, _) => _ = RemoveHostCaFromPageAsync(ca);
+        remove.Click += (_, _) => _ = RemoveHostCaAsync(ca);
         Grid.SetColumn(remove, 1);
         row.Children.Add(remove);
         return row;
     }
 
-    private async Task AddHostCaFromPageAsync()
+    private async Task AddHostCaAsync(HostCaForm form)
     {
-        var form = new HostCaForm();
-        while (await ShowModal("Add certificate authority", form.Body, primary: "Trust", cancel: "Cancel", validate: form.Validate, focus: form.FirstField, wide: true))
+        if (!form.Validate()) return;
+        try
         {
-            try
-            {
-                var added = Sessions.AddHostCa(form.Patterns, form.PublicKey);
-                await ShowModal("Certificate authority added", ErrorText($"{added.Algorithm} {added.Fingerprint} now signs host certificates for {added.Patterns}."), primary: "OK", cancel: null);
-                break;
-            }
-            catch (BastionException ex) { form.ShowError(ex.Message); }
+            var added = Sessions.AddHostCa(form.Patterns, form.PublicKey);
+            Announce($"{added.Algorithm} {added.Fingerprint} now signs host certificates for {added.Patterns}.");
+            await ShowModal("Certificate authority added", ErrorText($"{added.Algorithm} {added.Fingerprint} now signs host certificates for {added.Patterns}."), primary: "OK", cancel: null);
+            ShowHostCasSheet();
         }
-        ShowCredentialManagerPage();
+        catch (BastionException ex) { form.ShowError(ex.Message); }
     }
 
-    private async Task RemoveHostCaFromPageAsync(HostCaDto ca)
+    private async Task RemoveHostCaAsync(HostCaDto ca)
     {
         var body = ErrorText($"Host certificates signed by {ca.Fingerprint} will no longer be trusted for {ca.Patterns}. Those servers will ask for a fingerprint again.");
-        if (await ShowModal("Remove certificate authority?", body, primary: "Remove", cancel: "Cancel", focusCancel: true))
-        {
-            try { Sessions.RemoveHostCa(ca.Patterns, ca.Fingerprint); }
-            catch (BastionException ex) { await ShowModal("Could not remove the certificate authority", CodedErrorText("APP", ex.Message), primary: "OK", cancel: null); }
-        }
-        ShowCredentialManagerPage();
+        if (!await ShowModal("Remove certificate authority?", body, primary: "Remove", cancel: "Cancel", focusCancel: true)) return;
+        try { Sessions.RemoveHostCa(ca.Patterns, ca.Fingerprint); }
+        catch (BastionException ex) { await ShowModal("Could not remove the certificate authority", CodedErrorText("APP", ex.Message), primary: "OK", cancel: null); }
+        ShowHostCasSheet();
     }
 
     // ---- Snapshot mode hooks (SnapshotRunner, BASTION_SNAPSHOT_HOST_CAS) ----
@@ -82,11 +92,14 @@ public sealed partial class MainWindow
         if (Sessions.HostCas().Count == 0) Sessions.AddHostCa("*.lab,[127.0.0.1]:2240", demoCa);
     }
 
+    /// <summary>The inline form is always shown; Add CA presses it (snapshot: the error for a pasted private key).</summary>
     internal Task AddHostCaForSnapshot()
     {
-        _snapshotHostCaForm = new HostCaForm();
-        return ShowModal("Add certificate authority", _snapshotHostCaForm.Body, primary: "Trust", cancel: "Cancel", validate: _snapshotHostCaForm.Validate, focus: _snapshotHostCaForm.FirstField, wide: true);
+        _snapshotHostCaForm = _hostCaForm;
+        return Task.CompletedTask;
     }
+
+    internal Task PressAddHostCaForSnapshot() => _hostCaForm is { } f ? AddHostCaAsync(f) : Task.CompletedTask;
 
     internal void FillHostCaForSnapshot(string patterns, string key) => _snapshotHostCaForm?.Fill(patterns, key);
 }

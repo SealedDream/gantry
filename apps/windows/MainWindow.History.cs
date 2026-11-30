@@ -2,29 +2,24 @@ using System;
 using System.Globalization;
 using Bastion.Shell.Interop;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Controls;
 
 namespace Bastion.Shell;
 
-// The inspector footer (owner rule: exactly two lines): "Last connected: <time> as <user>" and "Last result: OK / <short
+// Connection history, shown on the connection page (design audit U29): "Last connected: <time> as <user>" and "Last result: OK / <short
 // error>". The core keeps the history next to the library, owner-only and secret-free; the app only records outcomes.
 public sealed partial class MainWindow
 {
-    /// <summary>Show the footer for a connection, or hide it for folders and nothing selected.</summary>
-    private void UpdateInspectorFooter(ConnectionDto? c)
+    /// <summary>
+    /// Activity: session state and favourite (design audit U8). The history (Last connected, Last result) is on the
+    /// connection page only (U29, coordinator 2026-11-28): the inspector does not repeat it.
+    /// </summary>
+    private void AddActivitySection(ConnectionDto c, string session)
     {
-        if (c is null || _library.IsQuickConnect)
-        {
-            InspectorFooter.Visibility = Visibility.Collapsed;
-            return;
-        }
-        ConnectionHistoryDto h;
-        try { h = ConnectionHistory.Get(HistoryDir, c.Id); }
-        catch (BastionException) { h = new(null, null, null); } // an unreadable history only blanks the footer
-        LastConnectedText.Text = "Last connected: " + (h.LastConnectedAt is { } at
-            ? FormatWhen(DateTimeOffset.FromUnixTimeSeconds(at).ToLocalTime(), DateTimeOffset.Now) + (h.LastUser is { Length: > 0 } u ? " as " + u : "")
-            : "Never");
-        LastResultText.Text = "Last result: " + (h.LastResult ?? "—");
-        InspectorFooter.Visibility = Visibility.Visible;
+        var content = new StackPanel { Spacing = InspectorRowSpacing, Children = { TextRowsGrid(("Session", session), ("Favorite", c.Favorite ? "Yes" : "No")) } };
+        InspectorBody.Children.Add(SectionToggle("Activity", content));
+        InspectorBody.Children.Add(content);
     }
 
     /// <summary>"Today 14:05", "Yesterday 09:12", or a short date and time.</summary>
@@ -40,7 +35,7 @@ public sealed partial class MainWindow
         };
     }
 
-    /// <summary>Record a successful connect and refresh the footer if it shows this connection.</summary>
+    /// <summary>Record a successful connect and refresh the inspector if it shows this connection.</summary>
     private void RecordConnected(string connectionId, string? user)
     {
         if (_library.IsQuickConnect) return;

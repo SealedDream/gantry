@@ -2,6 +2,8 @@ using System.Runtime.InteropServices;
 using System.Text.Json;
 using Bastion.Shell.Interop;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Controls;
 
 namespace Bastion.Shell.Interop
 {
@@ -53,11 +55,42 @@ public sealed partial class MainWindow
         ReloadThenSave(result.Folder);
         var summary = $"{result.Connections} {(result.Connections == 1 ? "connection" : "connections")} imported from {result.Format}.";
         Announce(summary);
-        var body = result.Skipped.Count == 0
-            ? summary
-            : summary + " Left out: " + string.Join("; ", result.Skipped.Take(8)) + (result.Skipped.Count > 8 ? $" and {result.Skipped.Count - 8} more." : ".");
-        await ShowModal("Import finished", ErrorText(body), primary: "OK", cancel: null);
+        await ShowModal("Import finished", ImportSummaryBody(summary, result.Skipped), primary: "OK", cancel: null);
         return result;
+    }
+
+    /// <summary>
+    /// Design audit U52: the summary line, then what was left out grouped by reason (each "name: reason" from the
+    /// core), names one per line, in a scroll area so a long list keeps OK on screen.
+    /// </summary>
+    private static StackPanel ImportSummaryBody(string summary, IReadOnlyList<string> skipped)
+    {
+        var text = Ui.Text(summary, "BodyTextStyle");
+        text.TextWrapping = TextWrapping.Wrap;
+        var panel = new StackPanel { Spacing = Ui.Double("Space8"), Children = { text } };
+        if (skipped.Count == 0) return panel;
+        panel.Children.Add(Ui.Text($"Left out ({skipped.Count})", "BodyStrongTextStyle"));
+        var groups = new StackPanel { Spacing = Ui.Double("Space12") };
+        foreach (var g in skipped.Select(SplitSkipped).GroupBy(x => x.Reason))
+        {
+            var reason = Ui.Text(g.Key, "CaptionSecondaryTextStyle");
+            reason.TextWrapping = TextWrapping.Wrap;
+            var names = Ui.Text(string.Join("\n", g.Select(x => x.Name)), "BodyTextStyle");
+            names.TextWrapping = TextWrapping.Wrap;
+            names.IsTextSelectionEnabled = true;
+            groups.Children.Add(new StackPanel { Spacing = Ui.Double("Space4"), Children = { reason, names } });
+        }
+        var scroll = new ScrollViewer { Content = groups, MaxHeight = Ui.Double("DialogWidth") / 2, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        AutomationProperties.SetName(scroll, "Left out: " + string.Join("; ", skipped));
+        panel.Children.Add(scroll);
+        return panel;
+    }
+
+    /// <summary>"dc01: password not imported" → (dc01, password not imported); a line with no reason keeps it whole.</summary>
+    private static (string Name, string Reason) SplitSkipped(string line)
+    {
+        var at = line.IndexOf(": ", StringComparison.Ordinal);
+        return at > 0 ? (line[..at], line[(at + 2)..]) : (line, "Other");
     }
 }
 }

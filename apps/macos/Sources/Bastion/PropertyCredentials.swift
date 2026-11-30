@@ -81,6 +81,7 @@ struct CredentialsPage: View {
     @Environment(SessionsModel.self) private var sessions
     @Environment(\.openWindow) private var openWindow
     @State private var reveal = false
+    @State private var credentialFilter = ""
 
     private var isConnection: Bool { !target.isDefaults }
     private var supportsKeys: Bool {
@@ -114,6 +115,10 @@ struct CredentialsPage: View {
             // Saved credentials are the subject of these two choices; an inline secret or a name stands alone.
             if case .connection(let id, _, _) = target, draft.mode == .existing || draft.mode == .parent {
                 LoginsList(connectionId: id) { draft.loginsChanged(defaultId: $0) }
+            }
+            // A folder's main login and its backups, tried in order by its connections (owner 2026-11-27).
+            if case .folder(let id, _) = target, draft.mode == .existing || draft.mode == .parent {
+                FolderLoginsList(folderId: id) { draft.loginsChanged(defaultId: $0) }
             }
         }
         .task {
@@ -198,14 +203,21 @@ struct CredentialsPage: View {
             if credentials.vault == nil {
                 Text("Unlocking the vault…").foregroundStyle(.secondary)
             } else {
+                let all = CredentialPickerGroup.build(credentials.tree)
                 HStack {
+                    // CRED-PICK: type to narrow the list; Return chooses the first match.
+                    TextField("Filter", text: $credentialFilter)
+                        .textFieldStyle(.roundedBorder)
+                        .frame(width: 110)
+                        .accessibilityIdentifier("credential-filter")
+                        .help("Type part of a credential or username; Return chooses the first match")
+                        .onSubmit {
+                            guard let id = CredentialPickerGroup.firstMatch(all, query: credentialFilter, keep: draft.credentialId) else { return }
+                            chooseCredential(id)
+                        }
                     // Folders as sections; the first row goes back to inheriting from the parents.
-                    Picker("Credential", selection: Binding(get: { draft.credentialId }, set: { id in
-                        draft.credentialId = id
-                        if id == nil { draft.mode = .parent }
-                        draft.touch()
-                    })) {
-                        CredentialPickerRows(groups: CredentialPickerGroup.build(credentials.tree), inherit: inheritRow,
+                    Picker("Credential", selection: Binding(get: { draft.credentialId }, set: chooseCredential)) {
+                        CredentialPickerRows(groups: CredentialPickerGroup.filtered(all, query: credentialFilter, keep: draft.credentialId), inherit: inheritRow,
                                              detail: { $0.username.isEmpty ? $0.name : "\($0.name) (\($0.username))" })
                     }
                     .labelsHidden()
@@ -280,6 +292,12 @@ struct CredentialsPage: View {
     }
 
     // MARK: Actions
+
+    private func chooseCredential(_ id: String?) {
+        draft.credentialId = id
+        if id == nil { draft.mode = .parent }
+        draft.touch()
+    }
 
     private func openManager() {
         credentials.source = .local
@@ -395,6 +413,106 @@ struct LoginsList: View {
     private func change(_ edit: (CredentialVault, Library) throws -> Void) {
         LoginResolver.change(connectionId, model: model, credentials: credentials, edit)
         changed(model.connection(id: connectionId)?.credentialId)
+    }
+}
+
+/// A folder's logins in order: the main one first, then backups. Its connections sign in with the main
+/// login; when the server refuses it, the core tries the backups in this order (like OpenSSH trying each
+/// IdentityFile), and the connect sheet shows only when every one is refused.
+struct FolderLoginsList: View {
+    let folderId: String
+    /// The folder's main credential id after a change.
+    let changed: (String?) -> Void
+    @Environment(CredentialsModel.self) private var credentials
+    @Environment(LibraryModel.self) private var model
+    @State private var selection: String?
+    @State private var error: String?
+
+    private var order: [String] {
+        _ = model.revision
+        guard let vault = credentials.vault, let library = model.library else { return [] }
+        return (try? vault.nodeLogins(library: library, nodeId: folderId)) ?? []
+    }
+    private var addable: [CredentialView] {
+        let taken = Set(order)
+        return credentials.items.filter { !taken.contains($0.id) }.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+    }
+    private var index: Int? { selection.flatMap { order.firstIndex(of: $0) } }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: DS.Space.xs) {
+            Text("Logins").font(DS.Font.bodyStrong)
+            if credentials.vault == nil {
+                Text("Saved logins are locked.").foregroundStyle(.secondary)
+            } else {
+                list
+                HStack(spacing: DS.Space.xs) {
+                    Menu("Add") {
+                        ForEach(addable, id: \.id) { c in
+                            Button(c.username.isEmpty ? c.name : "\(c.name) (\(c.username))") { change { try $0.addLogin(library: $1, connectionId: folderId, credentialId: c.id) } }
+                        }
+                    }
+                    .fixedSize()
+                    .disabled(addable.isEmpty)
+                    .help("Add a saved credential as a backup login")
+                    .accessibilityIdentifier("folder-logins-add")
+                    Button("Move Up") { move(-1) }.disabled((index ?? 0) == 0).accessibilityIdentifier("folder-logins-up")
+                    Button("Move Down") { move(1) }.disabled(index.map { $0 >= order.count - 1 } ?? true).accessibilityIdentifier("folder-logins-down")
+                    Button("Remove") { if let s = selection { change { _ = try $0.removeLogin(library: $1, connectionId: folderId, credentialId: s) } } }
+                        .disabled(index == nil)
+                        .accessibilityIdentifier("folder-logins-remove")
+                    Spacer(minLength: 0)
+                }
+                if let error { Text(error).font(DS.Font.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
+                Text("Connections here sign in with the main login. If the server refuses it, the backups are tried in order.")
+                    .font(DS.Font.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .accessibilityIdentifier("folder-logins")
+    }
+
+    private var list: some View {
+        VStack(spacing: 0) {
+            if order.isEmpty {
+                Text("No saved login. Gantry asks when connecting.")
+                    .foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading).padding(DS.Space.xs)
+            }
+            ForEach(Array(order.enumerated()), id: \.element) { i, id in
+                let c = credentials.items.first { $0.id == id }
+                HStack(spacing: DS.Space.xs) {
+                    Image(systemName: c?.kind == "ssh-key" ? "key" : "person").foregroundStyle(.secondary)
+                    Text(c.map { $0.username.isEmpty ? $0.name : "\($0.name) (\($0.username))" } ?? "Missing credential").lineLimit(1)
+                    Spacer(minLength: DS.Space.xs)
+                    Text(i == 0 ? "Main" : "Backup \(i)").foregroundStyle(.secondary).lineLimit(1)
+                }
+                .padding(.horizontal, DS.Space.xs)
+                .frame(minHeight: 24)
+                .background(selection == id ? Color.accentColor.opacity(0.18) : .clear)
+                .contentShape(Rectangle())
+                .onTapGesture { selection = id }
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("folder-login-row")
+                .accessibilityAddTraits(.isButton)
+            }
+        }
+        .padding(.vertical, DS.Space.xxs)
+        .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(.separator))
+    }
+
+    private func move(_ by: Int) {
+        guard let i = index, order.indices.contains(i + by) else { return }
+        var next = order
+        next.swapAt(i, i + by)
+        change { try $0.reorderLogins(library: $1, nodeId: folderId, order: next) }
+    }
+
+    private func change(_ edit: (CredentialVault, Library) throws -> Void) {
+        guard let vault = credentials.vault else { error = "Saved logins are locked. Unlock them in Credentials, then try again."; return }
+        error = nil
+        model.mutate { try edit(vault, $0) }
+        // Connections remember the login that worked this run; the new order must win over it.
+        for c in AppIpc.connections(in: model.folder(id: folderId)) { credentials.forgetLastLogin(for: c.id) }
+        changed(order.first)
     }
 }
 

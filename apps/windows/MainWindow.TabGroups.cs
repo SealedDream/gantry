@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text.Json.Nodes;
@@ -33,11 +33,10 @@ public sealed partial class MainWindow
         ["cyan"] = ColorHelper.FromArgb(0xFF, 0x1F, 0xA8, 0xC0),
     };
 
-    private const double GroupMarkSize = 8;
+    private const double GroupMarkSize = 6;
+    /// <summary>Group colours light enough to need dark chip text (Mac StripGroup.ink).</summary>
+    private static readonly HashSet<string> LightGroupColors = ["yellow", "cyan", "grey"];
     private const double GroupedTabRule = 2;
-
-    /// <summary>Alpha of a grouped tab's tint (Edge: tabs carry a faint wash of their group's colour).</summary>
-    private const byte GroupedTabTintAlpha = 0x24;
 
     /// <summary>The strip's groups as the core last returned them (replaced, never edited in place).</summary>
     private JsonArray _groups = [];
@@ -72,6 +71,27 @@ public sealed partial class MainWindow
         ApplyStrip(change["strip"] as JsonObject);
         var closed = (change["closed"] as JsonArray ?? []).Select(n => (string?)n).ToHashSet();
         foreach (var tab in _tabs.Where(t => closed.Contains(t.StripId.ToString())).ToList()) await RequestCloseTab(tab, FocusState.Pointer);
+    }
+
+    /// <summary>
+    /// Settings › General › Group tabs by folder (tabs.auto-group), as the Mac's TabStrip.regroup: after a tab opens or
+    /// closes, tabs of one folder join its group; off dissolves only the automatic groups. Queued, so the new tab's
+    /// connection id is set first.
+    /// </summary>
+    /// With the setting off, only turning it off (<paramref name="settingChanged"/>) takes the folder groups apart: on
+    /// each tab open or close the core's off pass dropped every folder group, so a group the user made with Group by
+    /// Folder, saved with a workspace, vanished as the workspace reopened its tabs (1.1 regression, tab-groups-workspace).
+    private void QueueAutoGroup(bool settingChanged = false)
+    {
+        if (_demo) return;
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            if (_windowClosed || _tabs.Count == 0) return;
+            var enabled = SettingValue("tabs.auto-group") != "false";
+            if (!enabled && !settingChanged) return;
+            try { ApplyStrip(TabGroups.AutoGroup(_library, StripJson(), enabled)); }
+            catch (BastionException ex) { Announce("Tabs could not be grouped by folder: " + ex.Message); }
+        });
     }
 
     private async Task GroupByFolderAsync()
@@ -140,6 +160,7 @@ public sealed partial class MainWindow
         var before = _animateNextStrip ? StripPositions() : null;
         var hiddenBefore = _tabs.Where(t => t.Header.Visibility != Visibility.Visible).ToList();
         _animateNextStrip = false;
+        KeepPinnedFirst();
         var used = _tabs.Select(t => t.Group).Where(g => g is not null).ToHashSet();
         _groups = new JsonArray(_groups.OfType<JsonObject>().Where(g => used.Contains((string?)g["id"])).Select(g => (JsonNode)g.DeepClone()).ToArray());
         foreach (var t in _tabs.Where(t => GroupById(t.Group) is null)) t.Group = null;
@@ -157,8 +178,11 @@ public sealed partial class MainWindow
             tab.Header.Visibility = IsCollapsed(group) && !ReferenceEquals(tab, _active) ? Visibility.Collapsed : Visibility.Visible;
             tab.Header.BorderBrush = group is null ? null : new SolidColorBrush(ColorOf(group));
             tab.Header.BorderThickness = new Thickness(0, 0, 0, group is null ? 0 : GroupedTabRule);
-            PaintTab(tab); // grouped tabs take their group's tint (GroupTint)
-            AutomationProperties.SetHelpText(tab.Select, group is null ? "" : "In group " + GroupLabel(group));
+            StylePinned(tab);
+            PaintTab(tab); // no fill for grouped tabs (Mac): the chip and the underline mark the group
+            // Grouping adds "In group …" to the tab's help text; a saved connection's user@host stays (it was wiped, 1.1).
+            var inGroup = group is null ? null : "In group " + GroupLabel(group);
+            AutomationProperties.SetHelpText(tab.Select, string.Join(" · ", new[] { tab.Login, inGroup }.Where(t => !string.IsNullOrEmpty(t))));
             TabStrip.Children.Add(tab.Header);
         }
         LayoutTabs();
@@ -169,12 +193,6 @@ public sealed partial class MainWindow
 
     private static Windows.UI.Color ColorOf(JsonObject group) => GroupColors.GetValueOrDefault((string?)group["color"] ?? "", GroupColors["grey"]);
 
-    /// <summary>An inactive, unhovered tab's fill in its group's colour (Edge-style), or null outside a group.</summary>
-    private Brush? GroupTint(WorkspaceTab tab) =>
-        GroupById(tab.Group) is { } group ? new SolidColorBrush(WithAlpha(ColorOf(group), GroupedTabTintAlpha)) : null;
-
-    private static Windows.UI.Color WithAlpha(Windows.UI.Color c, byte a) => ColorHelper.FromArgb(a, c.R, c.G, c.B);
-
     private static string GroupLabel(JsonObject group) => (string?)group["name"] is { Length: > 0 } name ? name : "Unnamed group";
 
     /// <summary>The chip that leads a group: colour mark plus name (and the tab count when collapsed). Click collapses or expands.</summary>
@@ -183,15 +201,17 @@ public sealed partial class MainWindow
         var id = (string)group["id"]!;
         var collapsed = IsCollapsed(group);
         var count = _tabs.Count(t => t.Group == id);
-        // Edge-style label: a chip filled with the group colour, its name in white (a dot alone when unnamed).
+        // Mac TabStrip GroupChip: a rounded rectangle in the group colour, sized to the name; dark text on the light colours.
         var colour = ColorOf(group);
-        var onColour = new SolidColorBrush(Colors.White);
+        var ink = new SolidColorBrush(LightGroupColors.Contains((string?)group["color"] ?? "grey") ? ColorHelper.FromArgb(0xD9, 0, 0, 0) : Colors.White);
         var content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = Ui.Double("Space4") };
-        if ((string?)group["name"] is { Length: > 0 } name) content.Children.Add(new TextBlock { Text = name, Foreground = onColour, VerticalAlignment = VerticalAlignment.Center, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
-        else content.Children.Add(new Border { Width = GroupMarkSize, Height = GroupMarkSize, CornerRadius = new CornerRadius(GroupMarkSize / 2), Background = onColour, VerticalAlignment = VerticalAlignment.Center });
-        if (collapsed) content.Children.Add(new TextBlock { Text = count.ToString(), Foreground = onColour, Opacity = 0.85, VerticalAlignment = VerticalAlignment.Center });
-        var chip = new Button { Style = Ui.Style("TabSelectButtonStyle"), Content = content, Height = Ui.Double("ControlHeight"),
-            Background = new SolidColorBrush(colour), CornerRadius = new CornerRadius(Ui.Double("ControlHeight") / 2) };
+        if ((string?)group["name"] is { Length: > 0 } name)
+            content.Children.Add(new TextBlock { Text = name, Foreground = ink, VerticalAlignment = VerticalAlignment.Center, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+                FontSize = Ui.Double("CaptionFontSize"), TextTrimming = TextTrimming.CharacterEllipsis, MaxLines = 1 });
+        else content.Children.Add(new Border { Width = GroupMarkSize, Height = GroupMarkSize, CornerRadius = new CornerRadius(GroupMarkSize / 2), Background = ink, VerticalAlignment = VerticalAlignment.Center });
+        if (collapsed) content.Children.Add(new TextBlock { Text = count.ToString(), Foreground = ink, Opacity = 0.8, FontSize = Ui.Double("CaptionFontSize"),
+            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center });
+        var chip = new Button { Style = Ui.Style("TabGroupChipStyle"), Content = content, Background = new SolidColorBrush(colour) };
         AutomationProperties.SetName(chip, "Tab group " + GroupLabel(group));
         AutomationProperties.SetItemStatus(chip, (collapsed ? "Collapsed, " : "Expanded, ") + (count == 1 ? "1 tab" : $"{count} tabs"));
         ToolTipService.SetToolTip(chip, collapsed ? "Expand group" : "Collapse group");
@@ -238,22 +258,37 @@ public sealed partial class MainWindow
         return sub;
     }
 
-    private async Task RenameGroupAsync(string id)
+    /// <summary>The first free "Group N" among the open groups' names.</summary>
+    private string DefaultGroupName()
+    {
+        var names = _groups.OfType<JsonObject>().Select(g => (string?)g["name"]).ToHashSet();
+        return Enumerable.Range(1, names.Count + 1).Select(n => $"Group {n}").First(n => !names.Contains(n));
+    }
+
+    private async Task RenameGroupAsync(string id, string title = "Rename Group", string primary = "Rename")
     {
         var name = new TextBox { Header = "Name", Text = (string?)GroupById(id)?["name"] ?? "" };
         AutomationProperties.SetName(name, "Group name");
-        if (await ShowModal("Rename Group", name, primary: "Rename", cancel: "Cancel", focus: name))
+        if (await ShowModal(title, name, primary: primary, cancel: "Cancel", focus: name))
             await RunStripOp(new JsonObject { ["op"] = "rename", ["group"] = id, ["name"] = name.Text });
     }
 
     /// <summary>The group entries of a tab's right-click menu; Add to Group lists the open groups when the menu opens.</summary>
     private void AddGroupItems(MenuFlyout menu, WorkspaceTab tab)
     {
-        var newGroup = new MenuFlyoutItem { Text = "Add Tab to New Group" };
-        var addTo = new MenuFlyoutSubItem { Text = "Add Tab to Group" };
+        var newGroup = new MenuFlyoutItem { Text = "Add to New Group" };
+        var addTo = new MenuFlyoutSubItem { Text = "Add to Group" };
         var remove = new MenuFlyoutItem { Text = "Remove from Group" };
         var byFolder = new MenuFlyoutItem { Text = "Group Tabs by Folder" };
-        newGroup.Click += (_, _) => _ = RunStripOp(new JsonObject { ["op"] = "newGroup", ["tabs"] = new JsonArray(tab.StripId.ToString()) });
+        // Mac TabMenu: a new group asks for its name at once, so it never sits as a bare dot.
+        newGroup.Click += async (_, _) =>
+        {
+            await RunStripOp(new JsonObject { ["op"] = "newGroup", ["tabs"] = new JsonArray(tab.StripId.ToString()) });
+            if (tab.Group is not { } created) return;
+            // Every new group starts with a name ("Group 1", "Group 2", …), so its chip is never a bare dot.
+            await RunStripOp(new JsonObject { ["op"] = "rename", ["group"] = created, ["name"] = DefaultGroupName() });
+            await RenameGroupAsync(created, "Name Group", "OK");
+        };
         remove.Click += (_, _) => _ = RunStripOp(new JsonObject { ["op"] = "removeFromGroup", ["tab"] = tab.StripId.ToString() });
         byFolder.Click += (_, _) => _ = GroupByFolderAsync();
         menu.Opening += (_, _) =>
@@ -266,7 +301,9 @@ public sealed partial class MainWindow
                 item.Click += (_, _) => _ = RunStripOp(new JsonObject { ["op"] = "addToGroup", ["tab"] = tab.StripId.ToString(), ["group"] = gid });
                 addTo.Items.Add(item);
             }
-            addTo.Visibility = addTo.Items.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+            // Mac: a pinned tab offers no group entries.
+            newGroup.Visibility = tab.Pinned ? Visibility.Collapsed : Visibility.Visible;
+            addTo.Visibility = addTo.Items.Count > 0 && !tab.Pinned ? Visibility.Visible : Visibility.Collapsed;
             remove.Visibility = tab.Group is null ? Visibility.Collapsed : Visibility.Visible;
             byFolder.IsEnabled = _tabs.Count(t => t.ConnectionId is not null) >= 2;
         };

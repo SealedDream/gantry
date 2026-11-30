@@ -43,6 +43,25 @@ public sealed partial class MainWindow
         DispatcherQueue.TryEnqueue(() => { if (_pageConnectionId == id && !_windowClosed) ApplyHome(); });
     }
 
+    /// <summary>
+    /// WIN-RDP-REOPEN, as the Mac's onConnectionClicked: a click on the row that is already selected raises no selection
+    /// change, so it did nothing after the row's tab closed while another tab took the session area, or while Home
+    /// showed. Show its live tab, or its page when it has none; either leaves Home. Enter's toggle is left to the tree.
+    /// </summary>
+    private void ShowSelectedConnection(TreeItem item)
+    {
+        if (_tabs.FirstOrDefault(t => IsTabOf(t, item.Id) && IsDocked(t)) is { } live)
+        {
+            if (!ReferenceEquals(live, _active) || _homeShown) ActivateTab(live, focus: false);
+            return;
+        }
+        var wasHome = _homeShown;
+        _homeShown = false;
+        if (_pageConnectionId != item.Id) { SetConnectionPageFor(item); return; }
+        // Same page, Home over it: show it. Queued, as SetConnectionPageFor does (never inside a tree event).
+        if (wasHome) DispatcherQueue.TryEnqueue(() => { if (!_windowClosed) ApplyHome(); });
+    }
+
     /// <summary>Show or hide the page; called from ApplyHome. Returns true when it shows.</summary>
     private bool ApplyConnectionPage()
     {
@@ -130,7 +149,22 @@ public sealed partial class MainWindow
         var heading = Ui.Text("History", "BodyStrongTextStyle");
         AutomationProperties.SetHeadingLevel(heading, Microsoft.UI.Xaml.Automation.Peers.AutomationHeadingLevel.Level2);
         AutomationProperties.SetAutomationId(heading, "ConnectionPageHistory");
-        page.Children.Add(new StackPanel { Spacing = Ui.Double("Space4"), Children = { heading, rows } });
+        // "Show All…" at the heading's right, as the Mac's SessionHistoryList: Activity limited to this connection.
+        var all = new Button { Content = "Show All…", HorizontalAlignment = HorizontalAlignment.Right };
+        AutomationProperties.SetName(all, $"Show all sessions of {c.Name}");
+        AutomationProperties.SetAutomationId(all, "ConnectionPageShowAll");
+        all.Click += (_, _) => OpenActivityFor(("connection", c.Id, c.Name));
+        var headRow = new Grid { ColumnSpacing = Ui.Double("Space8") };
+        headRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        headRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        heading.VerticalAlignment = VerticalAlignment.Center;
+        // A narrow page cuts the heading with an ellipsis (full text in the tooltip), never under Show All.
+        heading.TextTrimming = TextTrimming.CharacterEllipsis;
+        ToolTipService.SetToolTip(heading, "History");
+        headRow.Children.Add(heading);
+        Grid.SetColumn(all, 1);
+        headRow.Children.Add(all);
+        page.Children.Add(new StackPanel { Spacing = Ui.Double("Space4"), Children = { headRow, rows } });
         _ = FillHistoryAsync(rows, "connection", c.Id);
         if (ConnectionNotes(c.Id) is { Length: > 0 } notes) page.Children.Add(ConnectionPageNotes(notes));
         return page;
@@ -143,6 +177,15 @@ public sealed partial class MainWindow
     {
         var id = c.Icon ?? c.Protocol;
         var accent = HostColorFor(c.Id) is { } paint ? HostColors.Brush(paint.Accent) : null;
+        // The Mac's header draws the type as a plain symbol in the identity colour, else secondary grey (audit row 39):
+        // the monochrome art here, the coloured tile only where the set has no monochrome form (folder, plugins).
+        if (c.OwnIcon is null && (ConnectionIcon.Art(id) ?? ConnectionIcon.Art(c.Protocol)) is { } mono
+            && ConnectionIcon.Mono(mono, ConnectionIcon.Hex(((accent ?? Ui.Brush(RootGrid, "TextSecondaryBrush")) as SolidColorBrush)?.Color ?? Microsoft.UI.Colors.Gray),
+                (int)Math.Ceiling(size), RootGrid) is { } plain)
+        {
+            plain.VerticalAlignment = VerticalAlignment.Center;
+            return plain;
+        }
         if (c.OwnIcon is null && (ConnectionIcon.Art(id) ?? ConnectionIcon.Art(c.Protocol)) is { } art)
             return new ConnectionIcon { IconId = art, Tint = accent, Width = size, Height = size, VerticalAlignment = VerticalAlignment.Center };
         var glyph = MenuIcon(FluentIcons.Object(c.OwnIcon ?? id));
@@ -193,7 +236,25 @@ public sealed partial class MainWindow
             entry.Click += (_, _) => _ = Mutate(() => { _library.SetProperty(c.Id, "protocol", id); return c.Id; }, "Could not change the protocol");
             flyout.Items.Add(entry);
         }
-        var button = new DropDownButton { Content = label, Flyout = flyout, MinHeight = Ui.Double("MinHitTarget") };
+        // WIN-MAIN-POLISH: a filled pop-up as on the Mac (label and chevron).
+        var content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = Ui.Double("Space8") };
+        // The protocol's icon before its name, as the Mac's picker (audit row 39).
+        if (ConnectionIcon.Art(current) is { } art)
+        {
+            var size = Ui.Double("SmallIconSize") + 2;
+            var tile = new ConnectionIcon { IconId = art, Width = size, Height = size, VerticalAlignment = VerticalAlignment.Center };
+            AutomationProperties.SetAccessibilityView(tile, Microsoft.UI.Xaml.Automation.Peers.AccessibilityView.Raw);
+            content.Children.Add(tile);
+        }
+        content.Children.Add(new TextBlock { Text = label, VerticalAlignment = VerticalAlignment.Center });
+        var chevron = Ui.Icon("GlyphChevronDown", "SmallIconSize");
+        chevron.VerticalAlignment = VerticalAlignment.Center;
+        AutomationProperties.SetAccessibilityView(chevron, Microsoft.UI.Xaml.Automation.Peers.AccessibilityView.Raw);
+        content.Children.Add(chevron);
+        var button = new DropDownButton
+        {
+            Content = content, Flyout = flyout, MinHeight = Ui.Double("MinHitTarget"), Style = Ui.Style("FilledPopupButtonStyle"),
+        };
         AutomationProperties.SetName(button, "Protocol " + label);
         AutomationProperties.SetAutomationId(button, "ConnectionPageProtocol");
         ToolTipService.SetToolTip(button, "Change the connection type");
@@ -205,7 +266,12 @@ public sealed partial class MainWindow
     private HyperlinkButton ConnectionPageLoginLine(ConnectionDto c)
     {
         var text = ConnectionSummary.LoginLine(ConnectionLoginState(c));
-        var link = new HyperlinkButton { Content = text, Padding = new Thickness(0), MinHeight = Ui.Double("MinHitTarget") };
+        // A key before the line, as the Mac's Label(…, systemImage: "key.horizontal") (audit row 39).
+        var key = Ui.Icon("GlyphKey", "SmallIconSize");
+        key.VerticalAlignment = VerticalAlignment.Center;
+        AutomationProperties.SetAccessibilityView(key, Microsoft.UI.Xaml.Automation.Peers.AccessibilityView.Raw);
+        var content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = Ui.Double("Space8"), Children = { key, new TextBlock { Text = text, VerticalAlignment = VerticalAlignment.Center } } };
+        var link = new HyperlinkButton { Content = content, Padding = new Thickness(0), MinHeight = Ui.Double("MinHitTarget") };
         AutomationProperties.SetName(link, text);
         AutomationProperties.SetAutomationId(link, "ConnectionPageLogin");
         ToolTipService.SetToolTip(link, "Edit this connection's logins");
@@ -258,13 +324,25 @@ public sealed partial class MainWindow
         }
         if (tools.Items.Count > 0)
         {
-            var toolsButton = new Button { Content = Ui.Icon("GlyphSettings"), Flyout = tools, Style = Ui.Style("SubtleButtonStyle") };
+            var toolsButton = new Button { Content = Ui.Icon("GlyphTools"), Flyout = tools, Style = Ui.Style("SubtleButtonStyle") };
             AutomationProperties.SetName(toolsButton, $"Tools, {c.Name}");
             AutomationProperties.SetAutomationId(toolsButton, "ConnectionPageTools");
             ToolTipService.SetToolTip(toolsButton, "Tools");
-            quiet.Children.Add(toolsButton);
+            // Tools sits before Logs…, as on the Mac.
+            var logs = quiet.Children.OfType<Button>().FirstOrDefault(x => AutomationProperties.GetAutomationId(x) == "ConnectionPageLogs");
+            quiet.Children.Insert(logs is null ? quiet.Children.Count : quiet.Children.IndexOf(logs), toolsButton);
         }
-        var moreButton = new Button { Content = Ui.Icon("GlyphMore"), Flyout = more, Style = Ui.Style("SubtleButtonStyle") };
+        // Design audit U70: while the icons fit, Properties is the only thing left for "…", which opened a one-item pill.
+        // Then it is a plain Properties button; "…" appears only when the icons fold into it (folded actions, then
+        // Properties after a separator), as the Mac's menu does when folded.
+        var propertiesEntry = more.Items.OfType<MenuFlyoutItem>().LastOrDefault();
+        if (propertiesEntry is not null && folded.Count > 0) more.Items.Insert(more.Items.IndexOf(propertiesEntry), new MenuFlyoutSeparator());
+        var propertiesButton = new Button { Content = Ui.Icon("GlyphEdit"), Style = Ui.Style("SubtleButtonStyle") };
+        ToolTipService.SetToolTip(propertiesButton, "Properties (Alt+Enter)");
+        AutomationProperties.SetName(propertiesButton, $"Properties, {c.Name}");
+        AutomationProperties.SetAutomationId(propertiesButton, "ConnectionPageProperties");
+        propertiesButton.Click += (_, _) => _ = PropertiesAsync(item);
+        var moreButton = new Button { Content = Ui.Icon("GlyphMore"), Flyout = more, Style = Ui.Style("SubtleButtonStyle"), Visibility = Visibility.Collapsed };
         ToolTipService.SetToolTip(moreButton, "More");
         AutomationProperties.SetName(moreButton, "More actions");
         AutomationProperties.SetAutomationId(moreButton, "ConnectionPageMore");
@@ -272,7 +350,7 @@ public sealed partial class MainWindow
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         row.Children.Add(connect);
-        var rest = new StackPanel { Orientation = Orientation.Horizontal, Spacing = Ui.Double("Space8"), Children = { quiet, moreButton } };
+        var rest = new StackPanel { Orientation = Orientation.Horizontal, Spacing = Ui.Double("Space8"), Children = { quiet, propertiesButton, moreButton } };
         Grid.SetColumn(rest, 1);
         row.Children.Add(rest);
         // Fold by the room left after Connect, not by window size: the column narrows with the panes too (point 22).
@@ -286,13 +364,15 @@ public sealed partial class MainWindow
                 var infinite = new Windows.Foundation.Size(double.PositiveInfinity, double.PositiveInfinity);
                 needed = quiet.Spacing * Math.Max(0, quiet.Children.Count - 1);
                 foreach (var child in quiet.Children) { child.Measure(infinite); needed += child.DesiredSize.Width; }
-                moreButton.Measure(infinite);
-                needed += moreButton.DesiredSize.Width + rest.Spacing;
+                propertiesButton.Measure(infinite);
+                needed += propertiesButton.DesiredSize.Width + rest.Spacing;
             }
             var fits = needed + ConnectionPageFoldSlack <= row.ActualWidth - connect.ActualWidth - row.ColumnSpacing;
             var quietState = fits ? Visibility.Visible : Visibility.Collapsed;
             if (quiet.Visibility == quietState) return;
             quiet.Visibility = quietState;
+            propertiesButton.Visibility = quietState;
+            moreButton.Visibility = fits ? Visibility.Collapsed : Visibility.Visible;
             foreach (var m in folded) m.Visibility = fits ? Visibility.Collapsed : Visibility.Visible;
         };
         return row;
@@ -310,10 +390,14 @@ public sealed partial class MainWindow
     {
         "ShowSession" => Ui.Icon("GlyphTerminal"),
         "Files" => new AppIcon { Kind = "Folder" },
-        "Tunnel" => Ui.Icon("GlyphConnect"),
+        "Tunnel" => Ui.Icon("GlyphSwap"),
+        "Logs" => Ui.Icon("GlyphDocument"),
         "Properties" => null,
-        _ => Ui.Icon("GlyphSettings"), // Tools entries: one Tools button holds them
+        _ => Ui.Icon("GlyphTools"), // Tools entries: one Tools button holds them
     };
+
+    /// <summary>Types whose terminal output can be logged (core schema session_log), as the Mac's loggedProtocols.</summary>
+    private static readonly HashSet<string> LoggedProtocols = ["ssh", "sftp", "telnet", "local"];
 
     private List<(string Label, string Id, Action Run)> ConnectionPageQuietActions(TreeItem item, ConnectionDto c)
     {
@@ -322,10 +406,11 @@ public sealed partial class MainWindow
         if (IsSsh(item))
         {
             list.Add(("Files", "Files", () => _ = RunAsync("open-sftp", item)));
-            list.Add(("Tunnel", "Tunnel", OpenTunnelManager));
+            list.Add(("Tunnel Manager", "Tunnel", OpenTunnelManager));
         }
         if (c.HasTools)
             foreach (var (id, label) in SystemViews) list.Add((label, "Tool" + label.Replace(" ", ""), () => _ = OpenSystemViewAsync(item, id)));
+        if (LoggedProtocols.Contains(c.Protocol)) list.Add(("Logs…", "Logs", () => _ = ShowConnectionLogsAsync(item)));
         list.Add(("Properties", "Properties", () => _ = PropertiesAsync(item)));
         return list;
     }
@@ -340,6 +425,7 @@ public sealed partial class MainWindow
             : "Never";
         var open = _tabs.Count(t => IsTabOf(t, c.Id));
         var facts = new StackPanel { Spacing = Ui.Double("Space8") };
+        AutomationProperties.SetName(facts, "Connection history"); // the group the history tests read
         // Ids in the same camel case as the Mac and the tests: ConnectionPageLastConnected, …LastResult, …OpenSessions.
         foreach (var (label, id, value) in new[] { ("Last connected", "LastConnected", last), ("Last result", "LastResult", ConnectionSummary.LastResult(h.LastResult)), ("Open sessions", "OpenSessions", open == 0 ? "None" : open.ToString()) })
         {

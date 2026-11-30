@@ -8,7 +8,7 @@ using Windows.System;
 namespace Bastion.Shell;
 
 /// <summary>One entry of a local folder in the Files panel's local pane.</summary>
-public sealed record LocalEntry(string Path, string Name, bool IsDir, ulong Size);
+public sealed record LocalEntry(string Path, string Name, bool IsDir, ulong Size, DateTimeOffset? Modified = null);
 
 /// <summary>
 /// The local pane of the Files panel: a folder on this PC (Downloads at first). Downloads land in it; files picked
@@ -20,6 +20,7 @@ public sealed partial class SftpPanel
     private const string LocalDragKey = "bastion-local-path";
     private const string RemoteDragKey = "bastion-remote-path";
     private readonly TextBox _localPath = new() { MinWidth = 0 };
+    private readonly TextBlock _localEmpty = new() { Text = "Empty folder", Visibility = Visibility.Collapsed };
     private readonly ListView _local = new() { SelectionMode = ListViewSelectionMode.Single, CanDragItems = true, AllowDrop = true };
     private IReadOnlyList<LocalEntry> _localEntries = [];
     private string _localDir = DownloadsDir;
@@ -30,7 +31,7 @@ public sealed partial class SftpPanel
 
     private UIElement BuildLocal()
     {
-        var bar = new Grid { ColumnSpacing = 4 };
+        var bar = new Grid { ColumnSpacing = 8 };
         bar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         bar.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         bar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -39,13 +40,17 @@ public sealed partial class SftpPanel
         ToolTipService.SetToolTip(up, "Up one folder");
         up.Click += (_, _) => _ = NavigateLocal(LocalParent(_localDir));
         AutomationProperties.SetName(_localPath, "Local folder");
+        Ui.QuietField(_localPath);
         _localPath.KeyDown += (_, e) => { if (e.Key == VirtualKey.Enter) { e.Handled = true; _ = NavigateLocal(_localPath.Text.Trim()); } };
-        var send = new Button { Style = Ui.Style("SubtleButtonStyle"), Content = Ui.IconLabel(Ui.Icon("GlyphUpload"), "Upload selected") };
+        // U12: an icon button like the rest of the row; the name stays in the tooltip and UI Automation.
+        var send = new Button { Style = Ui.Style("SubtleButtonStyle"), Content = Ui.Icon("GlyphUpload") };
+        ToolTipService.SetToolTip(send, "Upload selected");
         AutomationProperties.SetName(send, "Upload selected");
         send.Click += (_, _) => _ = UploadSelectedLocal();
         bar.Children.Add(up);
-        Grid.SetColumn(_localPath, 1);
-        bar.Children.Add(_localPath);
+        var crumbs = new PathCrumbs(_localPath, "Local folder", PathCrumbs.SplitLocal, p => _ = NavigateLocal(p)).Root;
+        Grid.SetColumn(crumbs, 1);
+        bar.Children.Add(crumbs);
         Grid.SetColumn(send, 2);
         bar.Children.Add(send);
 
@@ -94,8 +99,9 @@ public sealed partial class SftpPanel
         grid.Children.Add(Ui.Text("This PC", "BodyStrongTextStyle"));
         Grid.SetRow(bar, 1);
         grid.Children.Add(bar);
-        Grid.SetRow(_local, 2);
-        grid.Children.Add(_local);
+        var area = FileListArea(_local, _localEmpty);
+        Grid.SetRow(area, 2);
+        grid.Children.Add(area);
         return grid;
     }
 
@@ -118,6 +124,7 @@ public sealed partial class SftpPanel
         _localEntries = entries;
         _local.Items.Clear();
         foreach (var e in entries) _local.Items.Add(LocalRow(e));
+        _localEmpty.Visibility = entries.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         if (keep is not null) SelectLocal(keep);
     }
 
@@ -128,30 +135,14 @@ public sealed partial class SftpPanel
         var info = new DirectoryInfo(dir);
         if (!info.Exists) throw new IOException($"{dir} is not a folder.");
         var dirs = info.EnumerateDirectories().Where(d => !d.Attributes.HasFlag(FileAttributes.Hidden))
-            .Select(d => new LocalEntry(d.FullName, d.Name, true, 0));
+            .Select(d => new LocalEntry(d.FullName, d.Name, true, 0, d.LastWriteTime));
         var files = info.EnumerateFiles().Where(f => !f.Attributes.HasFlag(FileAttributes.Hidden))
-            .Select(f => new LocalEntry(f.FullName, f.Name, false, (ulong)f.Length));
+            .Select(f => new LocalEntry(f.FullName, f.Name, false, (ulong)f.Length, f.LastWriteTime));
         return dirs.OrderBy(d => d.Name, StringComparer.OrdinalIgnoreCase)
             .Concat(files.OrderBy(f => f.Name, StringComparer.OrdinalIgnoreCase)).ToList();
     }
 
-    private static UIElement LocalRow(LocalEntry e)
-    {
-        var g = new Grid { ColumnSpacing = 8, Tag = e };
-        g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        g.Children.Add(e.IsDir ? new AppIcon { Kind = "Folder", VerticalAlignment = VerticalAlignment.Center } : Ui.Icon("GlyphDocument", "SmallIconSize"));
-        var name = new TextBlock { Text = e.Name, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center };
-        Grid.SetColumn(name, 1);
-        g.Children.Add(name);
-        var detail = Ui.Text(e.IsDir ? "" : Size(e.Size), "CaptionSecondaryTextStyle");
-        detail.VerticalAlignment = VerticalAlignment.Center;
-        Grid.SetColumn(detail, 2);
-        g.Children.Add(detail);
-        AutomationProperties.SetName(g, e.IsDir ? $"{e.Name}, folder" : $"{e.Name}, {Size(e.Size)}");
-        return g;
-    }
+    private static UIElement LocalRow(LocalEntry e) => FileRow(e, e.IsDir, e.Name, e.Size, e.Modified);
 
     private Task OpenLocalSelected() => LocalSelected switch
     {

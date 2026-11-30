@@ -28,6 +28,7 @@ struct BastionApp: App {
         let model = LibraryModel()
         let sessions = SessionsModel(dataDir: LibraryModel.dataDir)
         let settings = SettingsModel()
+        TelnetPolicy.use(settings)
         let credentials = CredentialsModel()
         credentials.confirmOpen = { settings.value("security.confirm-vault-open") == "true" }
         credentials.userReuseMinutes = { UInt32(settings.value("security.session-login-reuse-minutes")) ?? 0 }
@@ -44,8 +45,15 @@ struct BastionApp: App {
         _router = State(initialValue: router)
         _themes = State(initialValue: ThemesModel(dataDir: LibraryModel.dataDir))
         _snippets = State(initialValue: SnippetsModel(dataDir: LibraryModel.dataDir))
+        // With the setting off, only the first pass after it was turned off takes the folder groups apart; later tab
+        // opens and closes leave groups alone, so a Group by Folder group saved with a workspace survives its reopen
+        // (1.1 regression, tab-groups-workspace on Windows; same rule on both apps).
+        var wasEnabled = settings.value("tabs.auto-group") == "true"
         sessions.autoGroup = { [weak model] strip in
-            try? model?.library?.tabStripAutoGroup(stripJson: strip, enabled: settings.value("tabs.auto-group") == "true")
+            let enabled = settings.value("tabs.auto-group") == "true"
+            defer { wasEnabled = enabled }
+            guard enabled || wasEnabled else { return nil }
+            return try? model?.library?.tabStripAutoGroup(stripJson: strip, enabled: enabled)
         }
         sessions.wantsLog = { [weak model] id in ((try? model?.library?.sessionLog(connectionId: id)) ?? nil) ?? false }
         SessionLogPurge.run(library: model.library, settingFolder: settings.value("logging.session-log-folder"))
@@ -80,6 +88,14 @@ struct BastionApp: App {
             guard let model, let commands, let id = view.entryId, let c = model.connection(id: id) else { return }
             Task { @MainActor in
                 guard await PluginCertificateTrust.ask(c, model: model) else { return }
+                PluginViewWindow.reopen(entryId: id) { commands.openPluginEntry(id) }
+            }
+        }
+        PluginViewWindow.unlockLogins = { [weak credentials, weak sessions, weak commands] view in
+            guard let credentials, let sessions, let commands, let id = view.entryId else { return }
+            Task { @MainActor in
+                await credentials.openInBackground(sessions: sessions)
+                guard credentials.vault != nil else { return }
                 PluginViewWindow.reopen(entryId: id) { commands.openPluginEntry(id) }
             }
         }
@@ -335,6 +351,7 @@ final class LibraryModel {
     /// Personal.bastion`, or a `.bastion` `BASTION_LIBRARY` in tests. `nil` keeps the older
     /// `library.json` + credential vault (UI driver tests that point at a `.json` library).
     static var personalDocumentPath: URL? {
+        if let chosen = LibraryFile.stored { return chosen }
         if let custom = TestHooks.libraryOverride {
             let url = URL(fileURLWithPath: custom)
             return isDocumentExtension(url.pathExtension) ? url : nil
@@ -353,7 +370,7 @@ final class LibraryModel {
     /// Open Personal. Any failure to get the key or migrate (a cancelled Keychain prompt included)
     /// falls back to the old files for this launch, quietly for a cancel, and nothing is lost.
     private func openPersonal(context: LAContext? = nil) throws -> Library {
-        guard let path = Self.personalDocumentPath else { return try Library.open(path: Self.libraryPath.path) }
+        guard let path = personalPathThisLaunch ?? Self.personalDocumentPath else { return try Library.open(path: Self.libraryPath.path) }
         do {
             let key = try LibraryKey.deviceKey(in: Self.dataDir, touchID: SettingsModel().value("security.touch-id-unlock") != "false", context: context)
             let doc = try PersonalLibrary.open(dataDir: Self.dataDir.path, path: path.path, deviceKeyHex: key)
@@ -393,7 +410,9 @@ final class LibraryModel {
         } catch {
             self.error = "Could not open the library: \(KeychainQuiet.message(error))"
         }
-        if Self.shouldDeferPersonal() { personalDeferred = true } else { loadPersonal(context: nil) }
+        if LibraryFile.needsFirstLaunch(defaultPath: Self.personalDocumentPath) {
+            firstLaunchPending = true
+        } else if Self.shouldDeferPersonal() { personalDeferred = true } else { loadPersonal(context: nil) }
         restoreDocuments()
     }
 
@@ -407,8 +426,88 @@ final class LibraryModel {
         } catch is KeychainQuiet.LockedPersonal {
             self.error = "Personal stays locked because Touch ID was cancelled. Quit and reopen Gantry to unlock it."
         } catch {
-            self.error = "Could not open the library: \(KeychainQuiet.message(error))"
+            let message = KeychainQuiet.message(error)
+            // 1.1: no device key on this Mac (a stale profile): offer a way forward, not a dead end.
+            if LibraryRecovery.isMissingDeviceKey(message) { personalRecovery = true; return }
+            self.error = "Could not open the library: \(message)"
         }
+    }
+
+    /// 1.1 (first-launch document): no library yet; the start window shows the create form.
+    var firstLaunchPending = false
+
+    /// First launch: create `<folder>/<name>.<ext>`, name it, and protect it with the OS login
+    /// (the device key) or a password. Returns an error to show, or nil.
+    func createFirstLibrary(name: String, folder: URL, password: String?) -> String? {
+        let trimmed = name.trimmingCharacters(in: .whitespaces)
+        guard !trimmed.isEmpty else { return "Enter a name." }
+        let url = LibraryFile.target(name: trimmed, folder: folder)
+        guard !FileManager.default.fileExists(atPath: url.path) else { return "\(url.lastPathComponent) already exists there. Open it, or pick another name." }
+        do {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try LibraryFile.store(url)
+        } catch { return "Could not use that folder: \(KeychainQuiet.message(error))" }
+        guard let problem = finishFirstLaunch() else {
+            do {
+                try personalDocument?.rename(name: trimmed)
+                personalName = personalDocument?.info().name ?? trimmed
+                if let password, !password.isEmpty { try personalDocument?.setMasterPassword(password: password) }
+            } catch { self.error = KeychainQuiet.message(error) }
+            return nil
+        }
+        try? FileManager.default.removeItem(at: LibraryFile.locationFile)
+        return problem
+    }
+
+    /// First launch: open a library file made earlier (another Mac, a backup).
+    func openExistingLibrary(_ url: URL) -> String? {
+        do { try LibraryFile.store(url) } catch { return KeychainQuiet.message(error) }
+        guard let problem = finishFirstLaunch() else { return nil }
+        try? FileManager.default.removeItem(at: LibraryFile.locationFile)
+        return problem
+    }
+
+    private func finishFirstLaunch() -> String? {
+        error = nil
+        loadPersonal(context: nil)
+        guard personal != nil else {
+            personalRecovery = false
+            let problem = error ?? "Could not open the library."
+            error = nil
+            return problem
+        }
+        firstLaunchPending = false
+        reload()
+        return nil
+    }
+
+    /// 1.1 (LibraryRecovery): this Mac has no key for Personal; the window shows the recovery alert.
+    var personalRecovery = false
+    /// Another Personal file picked in the recovery alert; this launch opens it instead of the default.
+    @ObservationIgnored private var personalPathThisLaunch: URL?
+
+    /// Recovery: open another Personal file for this launch.
+    func recoverOpenOther(_ url: URL) {
+        personalRecovery = false
+        personalPathThisLaunch = url
+        loadPersonal(context: nil)
+        if personal != nil { reload() }
+    }
+
+    /// Recovery: move the unopenable file aside (renamed, never deleted) and start a new empty Personal.
+    func recoverStartNew() {
+        personalRecovery = false
+        guard let path = Self.personalDocumentPath else { return }
+        do {
+            let aside = try LibraryRecovery.moveAside(path)
+            migrationNotice = aside.map { "Started a new library. The old file is kept at \($0.path)." }
+        } catch {
+            self.error = "Could not move the old library aside: \(KeychainQuiet.message(error))"
+            return
+        }
+        personalPathThisLaunch = nil
+        loadPersonal(context: nil)
+        if personal != nil { reload() }
     }
 
     /// Open the deferred Personal. A cancelled Touch ID keeps it closed (quietly) for a retry.

@@ -3,8 +3,9 @@ import BastionCore
 
 /// Runs the file panel's transfer queue (core `TransferQueueModel`) for one SFTP browser: takes the
 /// next job when a slot is free, probes the target so the overwrite rule decides before any byte
-/// moves, copies with the browser off the main thread, and reports back. Pausing a running file
-/// lets that file finish (SFTP copies a file in one call); queued files wait until resumed.
+/// moves, copies with the browser off the main thread, and reports back. Cancelling or pausing a
+/// running file tells its copy to stop (ER-C04): over SFTP before the next chunk and before the
+/// commit, leaving the target as it was. A copy that already committed is reported as Done.
 @MainActor
 final class TransferQueueRunner: ObservableObject {
     /// Files copied at once.
@@ -26,6 +27,9 @@ final class TransferQueueRunner: ObservableObject {
     private static let ruleKey = "bastion.transfers.overwrite"
     private let model = TransferQueueModel(parallel: TransferQueueRunner.parallel)
     private let browser: FilesBrowser
+    /// Stop signal of each running copy, by job id. A job stays here until its worker returns,
+    /// so a resumed job never starts a second copy beside the one still stopping.
+    private var live: [UInt64: TransferCancel] = [:]
 
     init(browser: FilesBrowser) {
         self.browser = browser
@@ -85,10 +89,10 @@ final class TransferQueueRunner: ObservableObject {
 
     // MARK: Controls
 
-    func pause(_ id: UInt64) { act { try $0.pause(id: id) } }
+    func pause(_ id: UInt64) { act { try $0.pause(id: id) }; live[id]?.cancel() }
     func resume(_ id: UInt64) { act { try $0.resume(id: id) } }
     func retry(_ id: UInt64) { act { try $0.retry(id: id) } }
-    func cancel(_ id: UInt64) { act { try $0.cancel(id: id) } }
+    func cancel(_ id: UInt64) { act { try $0.cancel(id: id) }; live[id]?.cancel() }
     func answer(_ id: UInt64, rule: String) { act { try $0.answerConflict(id: id, rule: rule) } }
     func clearFinished() { model.clearFinished(); refresh() }
 
@@ -106,22 +110,25 @@ final class TransferQueueRunner: ObservableObject {
 
     /// Start every job a free slot allows.
     private func pump() {
-        while let job = model.startNext() { run(job) }
+        while let next = model.jobs().first(where: { $0.state == "queued" }), live[next.id] == nil, let job = model.startNext() { run(job) }
         refresh()
     }
 
     private func run(_ job: TransferJobView) {
         let b = browser
         let m = model
+        let stop = TransferCancel()
+        live[job.id] = stop
         Task {
-            await Task.detached { Self.copy(job, browser: b, model: m) }.value
+            await Task.detached { Self.copy(job, browser: b, model: m, cancel: stop) }.value
+            live[job.id] = nil
             pump()
             onJobEnded?()
         }
     }
 
     /// Probe, resolve and copy one job. Every outcome lands in the model.
-    nonisolated private static func copy(_ job: TransferJobView, browser: FilesBrowser, model: TransferQueueModel) {
+    nonisolated private static func copy(_ job: TransferJobView, browser: FilesBrowser, model: TransferQueueModel, cancel: TransferCancel) {
         let upload = job.direction == "upload"
         do {
             let probe = try upload ? remoteProbe(job, browser: browser) : localProbe(job, browser: browser)
@@ -130,9 +137,9 @@ final class TransferQueueRunner: ObservableObject {
             guard r.action == "copy" else { return }
             let started = Date()
             let bytes = upload
-                ? try browser.upload(local: job.source, remote: r.target, overwrite: r.replace)
-                : try browser.download(remote: job.source, local: r.target, overwrite: r.replace)
-            if model.jobs().first(where: { $0.id == job.id })?.state == "cancelled" { return }
+                ? try browser.uploadCancellable(local: job.source, remote: r.target, overwrite: r.replace, cancel: cancel)
+                : try browser.downloadCancellable(remote: job.source, local: r.target, overwrite: r.replace, cancel: cancel)
+            // Committed: the core records Done even if a cancel came too late to stop it.
             try model.progress(id: job.id, done: bytes, elapsedMs: UInt64(max(1, Date().timeIntervalSince(started) * 1000)))
             try model.finish(id: job.id)
         } catch {

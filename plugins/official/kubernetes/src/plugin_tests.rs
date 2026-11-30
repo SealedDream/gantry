@@ -100,6 +100,25 @@ fn opening_reads_the_cluster_with_the_core_login_only() {
 }
 
 #[test]
+fn actions_sit_in_their_tab_and_status_has_a_dot() {
+    let view = dashboard("x", ui::label(""), &[], None, [0; 4], true);
+    assert_eq!(ui::check(&view), Ok(()));
+    let parent = |id: NodeId| view.iter().find(|n| n.id == id).unwrap().parent.unwrap();
+    let tab_of = |id: NodeId| parent(parent(id));
+    // Logs and Delete Pod in the Pods tab, Scale and Restart in Deployments; none in the top toolbar.
+    assert_eq!(tab_of(LOGS), parent(PODS));
+    assert_eq!(tab_of(DELETE), parent(PODS));
+    assert_eq!(tab_of(SCALE), parent(DEPLOYMENTS));
+    assert_eq!(tab_of(RESTART), parent(DEPLOYMENTS));
+    assert!(view.iter().filter(|n| n.parent == Some(TOOLBAR)).all(|n| !matches!(n.component, Component::Button(ref b) if b.label != "Refresh")));
+    assert_eq!(pod_tone("Running"), Tone::Good);
+    assert_eq!(pod_tone("CrashLoopBackOff"), Tone::Critical);
+    assert_eq!(pod_tone("Evicted"), Tone::Critical);
+    assert_eq!(pod_tone("Pending"), Tone::Warning);
+    assert_eq!(pod_tone("Completed"), Tone::Off);
+}
+
+#[test]
 fn pod_rows_show_metrics_when_present_and_a_dash_when_not() {
     let pods: crate::model::List<Pod> = serde_json::from_slice(&fixture("pods.json")).unwrap();
     let metrics: crate::model::List<PodMetrics> = serde_json::from_slice(&fixture("metrics.json")).unwrap();
@@ -232,3 +251,22 @@ fn errors_show_as_banners_in_plain_words() {
     let core = run_plugin::<Kubernetes>(c.with(open()));
     assert!(matches!(&last_view(&core)[STATUS as usize].component, Component::Banner(b) if b.text == "API server not reachable: connection refused"));
 }
+
+#[test]
+fn node_rows_show_status_dot_roles_ip_and_capacity() {
+    let n: Vec<crate::model::Node> = crate::api::calls::nodes().finish(crate::Response { status: 200, body: include_bytes!("../tests/fixtures/nodes.json").to_vec() }).unwrap();
+    let rows = node_rows(&n, crate::model::epoch("2026-11-03T00:00:00Z").unwrap());
+    let text = |c: &bastion_plugin_sdk::bindings::bastion::plugin::ui::Cell| format!("{c:?}");
+    assert_eq!(rows[0].cells.len(), NODE_COLUMNS.len());
+    let r0: Vec<String> = rows[0].cells.iter().map(text).collect();
+    assert!(r0[1].contains("Good") && r0[1].contains("Ready"), "{}", r0[1]);
+    for (i, want) in [(2, "control-plane, master"), (3, "10.0.0.11"), (4, "4.00"), (5, "7.8 Gi")] {
+        assert!(r0[i].contains(want), "column {i}: {}", r0[i]);
+    }
+    let r1: Vec<String> = rows[1].cells.iter().map(text).collect();
+    assert!(r1[1].contains("Critical") && r1[1].contains("NotReady"), "{}", r1[1]);
+    for i in 2..=5 {
+        assert!(r1[i].contains('—'), "column {i}: {}", r1[i]);
+    }
+}
+

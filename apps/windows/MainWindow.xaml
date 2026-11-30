@@ -12,12 +12,21 @@
       transitions, scrollbars hidden (wheel, touch and keyboard scrolling still work), Button templates without
       BrushTransition (Themes/Buttons.xaml).
     -->
-    <!-- The shell background is the solid fallback; ApplyBackdrop swaps it for Mica on Windows 11 only. -->
-    <Grid x:Name="RootGrid" Background="{ThemeResource ShellBackgroundBrush}">
+    <!-- The shell background is solid in both themes (no Mica: WIN-THEME-SETTINGS, the Mac's layered surfaces). -->
+    <Grid x:Name="RootGrid" Background="{ThemeResource LayerBackgroundBrush}">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
         </Grid.RowDefinitions>
+
+        <!-- WIN-MAIN-POLISH (owner 2026-11-27): the sidebar is one block, as on the Mac. One surface from the window's top
+             edge to its bottom, behind the title bar's library pop-up and the navigation pane, with one divider line;
+             the title bar and the pane are transparent over it. Width: the sidebar column plus its splitter
+             (UpdateCompactLibraryWidth); collapsed while the sidebar is hidden. ZIndex -1: under the title bar, which the
+             window inserts as RootGrid's first child after the first frame (BuildTitleBar). -->
+        <Border x:Name="SidebarBackdrop" Grid.RowSpan="2" Canvas.ZIndex="-1" HorizontalAlignment="Left" Background="{ThemeResource ShellBackgroundBrush}"
+                BorderBrush="{ThemeResource DividerBrush}" BorderThickness="{StaticResource RightDividerThickness}" IsHitTestVisible="False"
+                AutomationProperties.AccessibilityView="Raw" />
 
         <!-- Row 0: the title bar (library switcher, tabs, New, Bastion menu), TitleBarView.xaml. Built after the first frame,
              when the content moves into the title bar (MainWindow.LightStart.cs); until then the system title bar shows. -->
@@ -34,20 +43,22 @@
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="Auto" />
-                    <RowDefinition Height="*" />
+                    <RowDefinition Height="*" MinHeight="{StaticResource NavTreeMinHeight}" />
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="Auto" />
                 </Grid.RowDefinitions>
                 <StackPanel x:Name="NavHeaderStack">
-                <!-- W1-W4, W7: the open library (switch, open or create from its menu) and the pane's pin. -->
-                <Grid x:Name="NavHeaderRow" Margin="{StaticResource NavSearchMargin}" ColumnSpacing="{StaticResource Space4}">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="Auto" />
-                    </Grid.ColumnDefinitions>
+                <!-- The search box alone, as on the Mac; the library switcher is in the title bar and Hide Library at the foot. -->
+                <Grid x:Name="NavHeaderRow" Margin="{StaticResource NavSearchMargin}">
                     <!-- One box (owner 2026-11-15, as on the Mac): it filters the tree as you type; Enter connects to the top match or to a
-                         typed address (SearchBox_KeyDown). It sits in the sidebar's top row beside the pin; the switcher is in the title bar. -->
+                         typed address (SearchBox_KeyDown). It sits alone in the sidebar's top row; the switcher is in the title bar. -->
                     <Grid x:Name="SearchHost">
+                        <!-- WIN-MAIN-POLISH: the TextBox inside is a quiet field (Themes/QuietField.xaml), as the Mac's sidebar field. -->
+                        <Grid.Resources>
+                            <ResourceDictionary Source="ms-appx:///Themes/QuietField.xaml" />
+                        </Grid.Resources>
                         <!-- WIN-COLD-LIGHT: the first frame paints this look-alike (the TextBox's own theme resources, padding and
                              placeholder); right after it the real TextBox takes its place (MainWindow.LightStart.cs, BuildSearchBox).
                              A TextBox loads WinUIEdit.dll and its text services: 86 ms of page-ins plus 33 ms of set-up on a slow
@@ -63,11 +74,6 @@
                                   Foreground="{ThemeResource TextSecondaryBrush}" HorizontalAlignment="Left" VerticalAlignment="Center"
                                   Margin="{StaticResource SearchIconMargin}" IsHitTestVisible="False" AutomationProperties.AccessibilityView="Raw" />
                     </Grid>
-                    <Button x:Name="NavPinButton" Grid.Column="1" Style="{StaticResource SubtleButtonStyle}" VerticalAlignment="Center"
-                            Click="NavPin_Click"
-                            ToolTipService.ToolTip="Unpin navigation pane (Ctrl+Alt+N)" AutomationProperties.Name="Unpin navigation pane">
-                        <FontIcon Glyph="{StaticResource GlyphUnpin}" FontFamily="{StaticResource SymbolFontFamily}" FontSize="{StaticResource SmallIconSize}" />
-                    </Button>
                 </Grid>
                 </StackPanel>
                 <TextBlock x:Name="NavMessage" Grid.Row="1" Style="{StaticResource CaptionSecondaryTextStyle}" Margin="{StaticResource NavMessageMargin}"
@@ -81,7 +87,7 @@
                           AutomationProperties.Name="Connections">
                     <!-- Filled from the core registry when it opens (MainWindow.Tree.cs, TreeMenu_Opening). -->
                     <FlyoutBase.AttachedFlyout>
-                        <MenuFlyout x:Name="TreeMenu" Opening="TreeMenu_Opening" />
+                        <MenuFlyout x:Name="TreeMenu" Opening="TreeMenu_Opening" ShouldConstrainToRootBounds="False" />
                     </FlyoutBase.AttachedFlyout>
                     <local:LibraryTree.ItemTemplate>
                         <DataTemplate x:DataType="local:TreeItem">
@@ -90,55 +96,66 @@
                                           AutomationProperties.Name="{x:Bind AccessibleName, Mode=OneWay}" AutomationProperties.HelpText="{x:Bind Description}"
                                           local:LazyToolTip.Text="{x:Bind RowTip, Mode=OneWay}">
                                 <Grid>
-                                <StackPanel Orientation="Horizontal" Spacing="{StaticResource Space8}" Visibility="{x:Bind RowVisibility}">
-                                    <Grid Width="{StaticResource IconSize}" Height="{StaticResource IconSize}" VerticalAlignment="Center">
+                                <!-- WIN-PANEL-PARITY: icon, name, then the trailing marks at the row's right edge in the Mac's order
+                                     (OutlineCell): host colour, count, unavailable, status, favourite star. -->
+                                <Grid ColumnSpacing="{StaticResource Space8}" Visibility="{x:Bind RowVisibility}">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <Grid Width="{StaticResource IconSize}" Height="{StaticResource IconSize}" VerticalAlignment="Center" Visibility="{x:Bind IconCellVisibility}">
                                         <!-- UI-05 / D12: the shared connection, folder and credential art (docs/design/icons); the font glyph only for
-                                             rows outside the set (Favorites, Application). The tooltip gives the icon's full name. -->
+                                             rows outside the set (plugin types). The tooltip gives the icon's full name. -->
                                         <local:ConnectionIcon IconId="{x:Bind ArtId}" Tint="{x:Bind HostColorBrush}" Visibility="{x:Bind ArtVisibility}"
                                                               local:LazyToolTip.Text="{x:Bind IconLabel}" AutomationProperties.AccessibilityView="Raw" />
                                         <FontIcon Glyph="{x:Bind Glyph}" FontFamily="{StaticResource SymbolFontFamily}" FontSize="{StaticResource IconSize}"
                                                   Foreground="{x:Bind IconBrush}" Visibility="{x:Bind FontGlyphVisibility}" local:LazyToolTip.Text="{x:Bind IconLabel}" />
                                         <local:AppIcon Kind="Folder" Visibility="{x:Bind FolderVisibility}" />
                                     </Grid>
-                                    <TextBlock Text="{x:Bind Name}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" FontWeight="Medium" Visibility="{x:Bind PlainNameVisibility}" />
-                                    <!-- UI-01: the name in the core's text-safe tone of the identity colour (plain in high contrast). -->
-                                    <TextBlock Text="{x:Bind Name}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" FontWeight="Medium" Visibility="{x:Bind TintedNameVisibility}"
-                                               Foreground="{x:Bind NameBrush}" />
-                                    <TextBlock Text="{x:Bind Name}" VerticalAlignment="Center" Style="{StaticResource SectionHeaderTextStyle}" Visibility="{x:Bind GroupVisibility}"
-                                               AutomationProperties.HeadingLevel="Level2" />
-                                    <!-- VAULT-TOLERANT-01: "Unsupported" after a credential a newer version saved (part of the row's name for UIA). -->
-                                    <TextBlock Text="{x:Bind Badge}" VerticalAlignment="Center" Foreground="{ThemeResource TextSecondaryBrush}"
-                                               Visibility="{x:Bind BadgeVisibility}" AutomationProperties.AccessibilityView="Raw" />
-                                    <!-- UI-05: a collapsed connection with open sessions shows their count, "build-01 (3)". -->
-                                    <TextBlock Text="{x:Bind CountText, Mode=OneWay}" VerticalAlignment="Center" Foreground="{ThemeResource TextSecondaryBrush}"
-                                               Visibility="{x:Bind CountVisibility, Mode=OneWay}" AutomationProperties.AccessibilityView="Raw" AutomationProperties.AutomationId="SessionCount" />
-                                    <!-- UI-01: a collapsed folder's connected items, "2/5". -->
-                                    <TextBlock Text="{x:Bind FolderCountText, Mode=OneWay}" VerticalAlignment="Center" Style="{StaticResource CaptionTextBlockStyle}"
-                                               Foreground="{ThemeResource TextSecondaryBrush}" Visibility="{x:Bind FolderCountVisibility, Mode=OneWay}"
-                                               AutomationProperties.AccessibilityView="Raw" AutomationProperties.AutomationId="FolderConnectedCount" />
-                                    <!-- UI-01: status marks. Dot connected, ring connecting (static), warning failed; the words are in the tooltip and name. -->
-                                    <Ellipse Width="8" Height="8" VerticalAlignment="Center" Fill="{ThemeResource StatusConnectedBrush}"
-                                             Visibility="{x:Bind ConnectedMarkVisibility, Mode=OneWay}" local:LazyToolTip.Text="{x:Bind LinkText, Mode=OneWay}"
-                                             AutomationProperties.Name="{x:Bind LinkText, Mode=OneWay}" AutomationProperties.AutomationId="StatusConnected" />
-                                    <Ellipse Width="8" Height="8" VerticalAlignment="Center" Stroke="{ThemeResource StatusConnectingBrush}" StrokeThickness="1.5"
-                                             Visibility="{x:Bind ConnectingMarkVisibility, Mode=OneWay}" local:LazyToolTip.Text="{x:Bind LinkText, Mode=OneWay}"
-                                             AutomationProperties.Name="{x:Bind LinkText, Mode=OneWay}" AutomationProperties.AutomationId="StatusConnecting" />
-                                    <FontIcon Glyph="{StaticResource GlyphError}" FontFamily="{StaticResource SymbolFontFamily}" FontSize="{StaticResource SmallIconSize}"
-                                              Foreground="{ThemeResource StatusFailedBrush}" VerticalAlignment="Center" Visibility="{x:Bind FailedMarkVisibility, Mode=OneWay}"
-                                              local:LazyToolTip.Text="{x:Bind LinkText, Mode=OneWay}" AutomationProperties.Name="{x:Bind LinkText, Mode=OneWay}"
-                                              AutomationProperties.AutomationId="StatusFailed" />
-                                    <!-- Per-host colour (core host_color, own or a folder's): a small dot, like the Mac and Tauri badge. -->
-                                    <Ellipse Width="8" Height="8" VerticalAlignment="Center" Fill="{x:Bind HostColorBrush}" Visibility="{x:Bind HostColorVisibility}"
-                                             local:LazyToolTip.Text="{x:Bind HostColorLabel}" AutomationProperties.Name="{x:Bind HostColorLabel}" AutomationProperties.AutomationId="HostColorBadge" />
-                                    <FontIcon Glyph="{StaticResource GlyphFavorite}" FontFamily="{StaticResource SymbolFontFamily}" FontSize="{StaticResource SmallIconSize}"
-                                              Foreground="{ThemeResource TextTertiaryBrush}" VerticalAlignment="Center" Visibility="{x:Bind FavoriteVisibility}"
-                                              local:LazyToolTip.Text="Favorite" AutomationProperties.AccessibilityView="Raw" />
-                                    <!-- PLUG-03a: a type this build does not know. The core's text, also in the row's help text and name. -->
-                                    <FontIcon Glyph="{StaticResource GlyphInfo}" FontFamily="{StaticResource SymbolFontFamily}" FontSize="{StaticResource SmallIconSize}"
-                                              Foreground="{ThemeResource TextSecondaryBrush}" VerticalAlignment="Center" Visibility="{x:Bind UnavailableVisibility}"
-                                              local:LazyToolTip.Text="{x:Bind UnavailableText}" AutomationProperties.Name="{x:Bind UnavailableText}"
-                                              AutomationProperties.AutomationId="UnavailableMarker" />
-                                </StackPanel>
+                                    <Grid Grid.Column="1" VerticalAlignment="Center">
+                                        <TextBlock Text="{x:Bind Name}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Visibility="{x:Bind PlainNameVisibility}" />
+                                        <!-- UI-01: the name in the core's text-safe tone of the identity colour (plain in high contrast). -->
+                                        <TextBlock Text="{x:Bind Name}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Visibility="{x:Bind TintedNameVisibility}"
+                                                   Foreground="{x:Bind NameBrush}" />
+                                        <TextBlock Text="{x:Bind Name}" VerticalAlignment="Center" Style="{StaticResource SectionHeaderTextStyle}" Visibility="{x:Bind GroupVisibility}"
+                                                   AutomationProperties.HeadingLevel="Level2" />
+                                    </Grid>
+                                    <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="{StaticResource Space8}" Margin="0,0,6,0" VerticalAlignment="Center">
+                                        <!-- VAULT-TOLERANT-01: "Unsupported" after a credential a newer version saved (part of the row's name for UIA). -->
+                                        <TextBlock Text="{x:Bind Badge}" VerticalAlignment="Center" Foreground="{ThemeResource TextSecondaryBrush}"
+                                                   Visibility="{x:Bind BadgeVisibility}" AutomationProperties.AccessibilityView="Raw" />
+                                        <!-- Per-host colour (core host_color, own or a folder's): a small dot, like the Mac and Tauri badge. -->
+                                        <Ellipse Width="8" Height="8" VerticalAlignment="Center" Fill="{x:Bind HostColorBrush}" Visibility="{x:Bind HostColorVisibility}"
+                                                 local:LazyToolTip.Text="{x:Bind HostColorLabel}" AutomationProperties.Name="{x:Bind HostColorLabel}" AutomationProperties.AutomationId="HostColorBadge" />
+                                        <!-- UI-05: a collapsed connection with open sessions shows their count, "build-01 (3)". -->
+                                        <TextBlock Text="{x:Bind CountText, Mode=OneWay}" VerticalAlignment="Center" Foreground="{ThemeResource TextSecondaryBrush}"
+                                                   Visibility="{x:Bind CountVisibility, Mode=OneWay}" AutomationProperties.AccessibilityView="Raw" AutomationProperties.AutomationId="SessionCount" />
+                                        <!-- A folder's connections at any depth, "2/5" while collapsed with connected items inside (Mac OutlineCell). -->
+                                        <TextBlock Text="{x:Bind FolderCountText, Mode=OneWay}" VerticalAlignment="Center" Style="{StaticResource CaptionTextBlockStyle}" local:LazyToolTip.Text="{x:Bind FolderCountTip, Mode=OneWay}"
+                                                   Foreground="{ThemeResource TextSecondaryBrush}" Visibility="{x:Bind FolderCountVisibility}"
+                                                   AutomationProperties.AccessibilityView="Raw" AutomationProperties.AutomationId="FolderConnectedCount" />
+                                        <!-- PLUG-03a: a type this build does not know. The core's text, also in the row's help text and name. -->
+                                        <FontIcon Glyph="{StaticResource GlyphInfo}" FontFamily="{StaticResource SymbolFontFamily}" FontSize="{StaticResource SmallIconSize}"
+                                                  Foreground="{ThemeResource TextSecondaryBrush}" VerticalAlignment="Center" Visibility="{x:Bind UnavailableVisibility}"
+                                                  local:LazyToolTip.Text="{x:Bind UnavailableText}" AutomationProperties.Name="{x:Bind UnavailableText}"
+                                                  AutomationProperties.AutomationId="UnavailableMarker" />
+                                        <!-- UI-01: status marks. Dot connected, ring connecting (static), warning failed; the words are in the tooltip and name. -->
+                                        <Ellipse Width="8" Height="8" VerticalAlignment="Center" Fill="{ThemeResource StatusConnectedBrush}"
+                                                 Visibility="{x:Bind ConnectedMarkVisibility, Mode=OneWay}" local:LazyToolTip.Text="{x:Bind LinkText, Mode=OneWay}"
+                                                 AutomationProperties.Name="{x:Bind LinkText, Mode=OneWay}" AutomationProperties.AutomationId="StatusConnected" />
+                                        <Ellipse Width="8" Height="8" VerticalAlignment="Center" Stroke="{ThemeResource StatusConnectingBrush}" StrokeThickness="1.5"
+                                                 Visibility="{x:Bind ConnectingMarkVisibility, Mode=OneWay}" local:LazyToolTip.Text="{x:Bind LinkText, Mode=OneWay}"
+                                                 AutomationProperties.Name="{x:Bind LinkText, Mode=OneWay}" AutomationProperties.AutomationId="StatusConnecting" />
+                                        <FontIcon Glyph="{StaticResource GlyphError}" FontFamily="{StaticResource SymbolFontFamily}" FontSize="{StaticResource SmallIconSize}"
+                                                  Foreground="{ThemeResource StatusFailedBrush}" VerticalAlignment="Center" Visibility="{x:Bind FailedMarkVisibility, Mode=OneWay}"
+                                                  local:LazyToolTip.Text="{x:Bind LinkText, Mode=OneWay}" AutomationProperties.Name="{x:Bind LinkText, Mode=OneWay}"
+                                                  AutomationProperties.AutomationId="StatusFailed" />
+                                        <FontIcon Glyph="{StaticResource GlyphFavorite}" FontFamily="{StaticResource SymbolFontFamily}" FontSize="{StaticResource SmallIconSize}"
+                                                  Foreground="{x:Bind StarBrush}" VerticalAlignment="Center" Visibility="{x:Bind FavoriteVisibility}"
+                                                  local:LazyToolTip.Text="Favorite" AutomationProperties.AccessibilityView="Raw" />
+                                    </StackPanel>
+                                </Grid>
                                 <!-- UI-05: a session row is an 8 px status dot and the tab's title; the state is also in words (name, tooltip). -->
                                 <StackPanel Orientation="Horizontal" Spacing="{StaticResource Space8}" Visibility="{x:Bind SessionVisibility}">
                                     <Grid Width="{StaticResource IconSize}" Height="{StaticResource IconSize}" VerticalAlignment="Center">
@@ -152,17 +169,18 @@
                         </DataTemplate>
                     </local:LibraryTree.ItemTemplate>
                 </local:LibraryTree>
-                <!-- Row 3: the Credentials section pinned under the tree (Native Mac parity), CredentialsPane.xaml. Built after the
+                <!-- Row 3: the Application section (Tasks, Triggers; MainWindow.ApplicationPane.cs), row 4: the Credentials section pinned under the tree (Native Mac parity), CredentialsPane.xaml. Built after the
                      first frame (MainWindow.LightStart.cs), so its TreeView is not part of the first layout. -->
                 <!-- Bottom bar (Royal TS layout, MainWindow.AppSection.cs): Add and Settings menus, then the favourite toggle and
                      Connect with its menu for the selected connection. Icon buttons with tooltips so it fits the narrowest pane. -->
-                <Grid x:Name="NavBottomBar" Grid.Row="4" Padding="{StaticResource NavBottomBarPadding}" ColumnSpacing="{StaticResource Space4}"
+                <Grid x:Name="NavBottomBar" Grid.Row="6" Padding="{StaticResource NavBottomBarPadding}" ColumnSpacing="{StaticResource Space4}"
                       BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}" BorderThickness="0,1,0,0"
                       AutomationProperties.Name="Navigation commands">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto" />
                         <ColumnDefinition Width="Auto" />
                         <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
                         <ColumnDefinition Width="Auto" />
                         <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
@@ -186,7 +204,7 @@
                         <Button.Flyout>
                             <MenuFlyout Placement="TopEdgeAlignedLeft">
                                 <MenuFlyoutItem Text="Properties…" Click="BottomProperties_Click" AutomationProperties.Name="Bottom properties" />
-                                <MenuFlyoutItem Text="Application settings…" Click="Settings_Click" AutomationProperties.Name="Application settings" />
+                                <MenuFlyoutItem Text="Settings…" Click="Settings_Click" AutomationProperties.Name="Bottom Settings" />
                                 <MenuFlyoutItem Text="Credential Manager…" Click="CredentialManager_Click" AutomationProperties.Name="Bottom Credential Manager" />
                                 <MenuFlyoutItem Text="Tunnel Manager…" Click="TunnelManager_Click" AutomationProperties.Name="Bottom Tunnel Manager" />
                             </MenuFlyout>
@@ -198,6 +216,13 @@
                         <FontIcon Glyph="{StaticResource GlyphFavorite}" FontFamily="{StaticResource SymbolFontFamily}" FontSize="{StaticResource SmallIconSize}" />
                     </ToggleButton>
                     <!-- Connect: the button connects the selection, its arrow opens the Connect menu (the registry's commands). -->
+                    <!-- WIN-PANEL-PARITY (diff row 3): Hide Library at the panel's foot, as on the Mac (LibrarySidebar bottomBar);
+                         Ctrl+Alt+N does the same. Hidden, the left edge brings the library back over the content. -->
+                    <Button x:Name="NavPinButton" Grid.Column="5" Style="{StaticResource SubtleButtonStyle}" VerticalAlignment="Center"
+                            Click="NavPin_Click"
+                            ToolTipService.ToolTip="Hide Library (Ctrl+Alt+N)" AutomationProperties.Name="Hide Library">
+                        <FontIcon Glyph="{StaticResource GlyphSidebar}" FontFamily="{StaticResource SymbolFontFamily}" FontSize="{StaticResource SmallIconSize}" />
+                    </Button>
                     <SplitButton x:Name="BottomConnectButton" Grid.Column="4" Visibility="Collapsed" IsEnabled="False" MinHeight="{StaticResource MinHitTarget}" Click="BottomConnect_Click"
                                  ToolTipService.ToolTip="Connect to the selected connection (Enter); the arrow shows more ways to connect"
                                  AutomationProperties.Name="Bottom connect">
@@ -215,8 +240,8 @@
                                 AutomationProperties.HelpText="Left and Right arrows resize, Enter restores the default width" />
 
             <!-- The layer: workspace and inspector on one raised surface. -->
-            <Border x:Name="Layer" Grid.Column="2" Background="{ThemeResource LayerBackgroundBrush}" BorderBrush="{ThemeResource LayerStrokeBrush}"
-                    BorderThickness="{StaticResource LayerBorderThickness}" CornerRadius="{StaticResource LayerCornerRadius}">
+            <Border x:Name="Layer" Grid.Column="2" Background="{ThemeResource LayerBackgroundBrush}"
+                    CornerRadius="{StaticResource LayerCornerRadius}">
                 <Grid x:Name="LayerGrid">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*" />
@@ -262,11 +287,11 @@
                                        AutomationProperties.HeadingLevel="Level1" />
                             <TextBlock x:Name="EmptyText" Style="{StaticResource BodySecondaryTextStyle}" HorizontalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap" />
                             <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Spacing="{StaticResource Space8}" Margin="{StaticResource DialogBodyMargin}">
-                                <Button x:Name="EmptyNewConnection" Style="{StaticResource TextButtonStyle}" Content="New connection" Click="NewConnection_Click"
+                                <Button x:Name="EmptyNewConnection" Style="{StaticResource FilledButtonStyle}" Content="New connection" Click="NewConnection_Click"
                                         AutomationProperties.Name="Add a connection" />
-                                <!-- As on the Mac: Quick Connect… and New Local Shell as plain buttons; PowerShell and WSL stay in + ▾. -->
-                                <Button x:Name="EmptyQuickConnect" Content="Quick Connect…" Click="QuickConnect_Click" AutomationProperties.Name="Quick Connect" />
-                                <Button x:Name="EmptyLocalShell" Content="New Local Shell" Click="NewLocalShell_Click"
+                                <!-- As on the Mac: Quick Connect… and New Local Shell as quiet filled capsules (WIN-MAIN-POLISH); PowerShell and WSL stay in + ▾. -->
+                                <Button x:Name="EmptyQuickConnect" Style="{StaticResource FilledButtonStyle}" Content="Quick Connect…" Click="QuickConnect_Click" AutomationProperties.Name="Quick Connect" />
+                                <Button x:Name="EmptyLocalShell" Style="{StaticResource FilledButtonStyle}" Content="New Local Shell" Click="NewLocalShell_Click"
                                         AutomationProperties.Name="Open local shell" />
                                 <Button x:Name="EmptyPowerShell" Visibility="Collapsed" Style="{StaticResource TextButtonStyle}" Content="PowerShell" Click="NewPowerShell_Click"
                                         AutomationProperties.Name="Open PowerShell" />
@@ -308,7 +333,7 @@
 
                     <local:PaneSplitter x:Name="InspectorSplitter" Grid.Column="1" Width="{StaticResource SplitterWidth}"
                                         ToolTipService.ToolTip="Drag to resize; double-click to reset"
-                                        AutomationProperties.Name="Resize details pane"
+                                        AutomationProperties.Name="Resize inspector"
                                         AutomationProperties.HelpText="Left and Right arrows resize, Enter restores the default width" />
 
                     <!-- Inspector (the details pane): InspectorView.xaml, built on its first showing (MainWindow.EnsureInspector). -->
@@ -316,19 +341,21 @@
             </Border>
         </Grid>
 
-        <!-- Settings and the Credential Manager: full pages over the body, built in MainWindow.Settings.cs. -->
+        <!-- Full pages over the body (Activity, Workspaces and the like), built in MainWindow.Settings.cs. -->
         <Grid x:Name="PageHost" Grid.Row="1" Visibility="Collapsed" KeyDown="PageHost_KeyDown">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition x:Name="PageSidebarColumn" Width="*" />
                 <ColumnDefinition Width="2*" />
             </Grid.ColumnDefinitions>
             <ContentControl x:Name="PageSidebar" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" IsTabStop="False" />
-            <Border Grid.Column="1" Background="{ThemeResource LayerBackgroundBrush}" BorderBrush="{ThemeResource LayerStrokeBrush}"
+            <!-- PageCard: a full page, or (ShowSheet) a centred sheet over a scrim with a footer, as the Mac's manager sheets. -->
+            <Border x:Name="PageCard" Grid.Column="1" Background="{ThemeResource LayerBackgroundBrush}" BorderBrush="{ThemeResource DividerBrush}"
                     BorderThickness="{StaticResource LayerBorderThickness}" CornerRadius="{StaticResource LayerCornerRadius}">
                 <Grid>
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="*" />
+                        <RowDefinition Height="Auto" />
                     </Grid.RowDefinitions>
                     <Grid Padding="{StaticResource InspectorHeaderPadding}" BorderBrush="{ThemeResource DividerBrush}" BorderThickness="{StaticResource BottomDividerThickness}"
                           ColumnSpacing="{StaticResource Space8}">
@@ -344,17 +371,28 @@
                             <FontIcon Glyph="{StaticResource GlyphClose}" FontFamily="{StaticResource SymbolFontFamily}" FontSize="{StaticResource SmallIconSize}" />
                         </Button>
                     </Grid>
-                    <!-- Content fills the page up to a readable width, anchored left (the column caps it, not the content's own size). -->
-                    <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Hidden">
+                    <!-- Content fills the page up to a readable width, anchored left (the column caps it, not the content's own size).
+                         A table or viewer page (ShowPage fill: true) takes the whole width and the viewport height instead, and
+                         scrolls inside itself (UI-7, UI-10). -->
+                    <ScrollViewer x:Name="PageScroll" Grid.Row="1" VerticalScrollBarVisibility="Hidden">
                         <Grid>
                             <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*" MaxWidth="760" />
+                                <ColumnDefinition x:Name="PageContentColumn" Width="*" MaxWidth="760" />
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
                             <ContentControl x:Name="PageContent" Padding="{StaticResource InspectorBodyPadding}"
                                             HorizontalContentAlignment="Stretch" IsTabStop="False" />
                         </Grid>
                     </ScrollViewer>
+                    <Grid x:Name="PageFooter" Grid.Row="2" Visibility="Collapsed" Padding="{StaticResource InspectorHeaderPadding}" ColumnSpacing="{StaticResource Space8}"
+                          BorderBrush="{ThemeResource DividerBrush}" BorderThickness="{StaticResource TopDividerThickness}">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel x:Name="PageFooterLeft" Orientation="Horizontal" Spacing="{StaticResource Space8}" VerticalAlignment="Center" />
+                        <StackPanel x:Name="PageFooterRight" Grid.Column="1" Orientation="Horizontal" Spacing="{StaticResource Space8}" VerticalAlignment="Center" />
+                    </Grid>
                 </Grid>
             </Border>
         </Grid>
@@ -374,13 +412,20 @@
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="Auto" />
                     </Grid.RowDefinitions>
-                    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollMode="Disabled" CornerRadius="{StaticResource DialogTopCornerRadius}">
-                    <StackPanel Background="{ThemeResource DialogBackgroundBrush}" CornerRadius="{StaticResource DialogTopCornerRadius}" Padding="{StaticResource DialogPadding}">
+                    <!-- A Grid, not a StackPanel: in sheet mode (Properties) the scroll is off and the body fills the
+                         height, keeping its own header and tabs fixed while its fields scroll. -->
+                    <ScrollViewer x:Name="ModalScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollMode="Disabled" CornerRadius="{StaticResource DialogTopCornerRadius}">
+                    <Grid x:Name="ModalSurfaceGrid" Background="{ThemeResource DialogBackgroundBrush}" CornerRadius="{StaticResource DialogTopCornerRadius}" Padding="{StaticResource DialogPadding}">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="*" />
+                        </Grid.RowDefinitions>
                         <TextBlock x:Name="ModalTitle" Style="{StaticResource SubtitleTextStyle}" TextWrapping="Wrap" AutomationProperties.HeadingLevel="Level1" />
-                        <TextBlock x:Name="ModalCaption" Style="{StaticResource CaptionSecondaryTextStyle}" Margin="{StaticResource DialogCaptionMargin}"
+                        <TextBlock x:Name="ModalCaption" Grid.Row="1" Style="{StaticResource CaptionSecondaryTextStyle}" Margin="{StaticResource DialogCaptionMargin}"
                                    TextTrimming="CharacterEllipsis" Visibility="Collapsed" />
-                        <ContentControl x:Name="ModalBody" Margin="{StaticResource DialogBodyMargin}" HorizontalContentAlignment="Stretch" IsTabStop="False" />
-                    </StackPanel>
+                        <ContentControl x:Name="ModalBody" Grid.Row="2" Margin="{StaticResource DialogBodyMargin}" HorizontalContentAlignment="Stretch" IsTabStop="False" />
+                    </Grid>
                     </ScrollViewer>
                     <!-- A decision the body asks for (Test Connection's host-key question, SEC-07-FIT) sits here, outside
                          the scroll, so it never ends up below the window. Empty and collapsed otherwise. -->

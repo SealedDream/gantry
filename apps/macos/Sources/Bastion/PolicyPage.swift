@@ -27,7 +27,7 @@ struct PolicyPage: View {
                 rules
             }
         }
-        .formStyle(.grouped)
+        .dsForm()
     }
 
     @ViewBuilder private var rules: some View {

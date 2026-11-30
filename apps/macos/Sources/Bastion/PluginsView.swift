@@ -104,6 +104,7 @@ struct PluginsView: View {
             }
             .width(min: 80, ideal: 200)
         }
+        .dsTable()
         .overlay { if installed.isEmpty { Text("No plugins installed").foregroundStyle(.secondary) } }
         .accessibilityLabel("Installed plugins")
     }
@@ -128,6 +129,7 @@ struct PluginsView: View {
             }
             .width(min: 80, ideal: 200)
         }
+        .dsTable()
         .overlay { if updates.isEmpty { Text("No updates").foregroundStyle(.secondary) } }
         .accessibilityLabel("Plugin updates")
     }

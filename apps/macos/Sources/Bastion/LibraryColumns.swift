@@ -78,7 +78,7 @@ struct LibraryColumns: View {
             .overlay(alignment: .topTrailing) {
                 Color.clear.frame(width: 1, height: 1)
                     .padding(.trailing, DS.Size.quickConnectAnchorInset)
-                    .popover(isPresented: $showingQuickConnect, arrowEdge: .bottom) { QuickConnectView() }
+                    .popover(isPresented: $showingQuickConnect, arrowEdge: .bottom) { QuickConnectView().appAppearancePopover() }
                     .allowsHitTesting(false)
             }
         }

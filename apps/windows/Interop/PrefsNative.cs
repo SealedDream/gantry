@@ -100,10 +100,15 @@ public sealed partial class SettingsClient : IDisposable
 
     /// <summary>Link targets this app opens; settings that link elsewhere are hidden by the core.</summary>
     public static readonly string[] HandledLinks = ["credential-manager", "vaultwarden", "workspace-manager", "keyboard-shortcuts", "lock-credentials", "ssh-import", "defaults:ssh", "defaults:rdp", "defaults:vnc", "defaults:web", "window-current-size",
+        // Mac parity (audit rows 23, 28, 30): Edit themes and SSH config sources (MainWindow.Settings.cs OpenLinkAsync), and the
+        // library auto-hide, full-screen dock and folder tab groups (MainWindow.Settings.cs SettingValue, MainWindow.TabGroups.cs).
+        "terminal-themes", "ssh-sources", "library-auto-hide", "full-screen-dock", "tab-groups",
+        // Settings › Updates (MainWindow.Updates.cs): the launch check and Check for updates now.
+        "check-updates",
         // Capabilities: Settings › General › Window at launch (MainWindow.WindowLaunch.cs).
         "window-launch",
         // Capabilities: settings only this frontend honours.
-        "terminal-font-family", "terminal-ligatures", "terminal-bell", "terminal-program-notifications", "terminal-copy-on-select", "terminal-confirm-close", "terminal-session-bar",
+        "terminal-font-family", "terminal-ligatures", "terminal-bell", "terminal-program-notifications", "terminal-program-title", "terminal-copy-on-select", "terminal-confirm-close", "terminal-session-bar",
         "terminal-cursor-style", "terminal-scrollback", "ui-zoom", "vertical-tabs", "tab-previews", "terminal-new-tab",
         // UI-06: window colours follow the terminal theme (MainWindow.WindowTones.cs).
         "window-tones",

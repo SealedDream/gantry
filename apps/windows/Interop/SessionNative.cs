@@ -85,6 +85,10 @@ internal static class SessionNative
     [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
     internal static extern IntPtr bastion_session_jump_hosts_json(IntPtr m, IntPtr lib, [MarshalAs(UnmanagedType.LPUTF8Str)] string connectionId, out IntPtr err);
 
+    // ABI 151: an imported host's key files (its IdentityFiles that exist here), in OpenSSH order.
+    [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern IntPtr bastion_session_identity_files_json(IntPtr m, IntPtr lib, [MarshalAs(UnmanagedType.LPUTF8Str)] string connectionId, out IntPtr err);
+
     // The secrets go over as raw pointers, not marshalled strings: the caller owns those buffers and
     // zeroes them (see Utf8Secret), which a runtime-marshalled copy would not let us do. The jump logins
     // carry secrets too, so their JSON travels the same way.
@@ -222,6 +226,16 @@ public sealed partial class SessionManagerClient : IDisposable
         var p = SessionNative.bastion_session_jump_hosts_json(H, library.NativeHandle, connectionId, out var err);
         if (p == IntPtr.Zero) throw new BastionException(Take(err) ?? "could not resolve the jump hosts");
         return JsonSerializer.Deserialize(Take(p) ?? "[]", Json.Info<List<JumpHostDto>>()) ?? [];
+    }
+
+    /// <summary>An imported host's key files (IdentityFile lines that exist on this computer), in OpenSSH order. With no
+    /// saved login the connect uses the first; the core tries the others when the server refuses it.</summary>
+    public IReadOnlyList<string> IdentityFiles(LibraryClient library, string connectionId)
+    {
+        var p = SessionNative.bastion_session_identity_files_json(H, library.NativeHandle, connectionId, out var err);
+        if (p == IntPtr.Zero) throw new BastionException(Take(err) ?? "could not read the key files");
+        using var doc = System.Text.Json.JsonDocument.Parse(Take(p) ?? "[]");
+        return doc.RootElement.EnumerateArray().Select(e => e.GetString() ?? "").Where(f => f.Length > 0).ToList();
     }
 
     /// <summary>Let <see cref="SshLoginKind.Vault"/> connects read from this vault (shared, not copied; no secret comes back).</summary>

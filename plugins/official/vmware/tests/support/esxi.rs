@@ -144,12 +144,15 @@ impl Esxi {
             );
             for vm in self.vms.values() {
                 out += &format!(
-                    r#"<objects><obj type="VirtualMachine">{}</obj>{}{}{}{}</objects>"#,
+                    r#"<objects><obj type="VirtualMachine">{}</obj>{}{}{}{}{}{}{}</objects>"#,
                     vm.id,
                     prop("name", "xsd:string", vm.name),
                     prop("runtime.powerState", "VirtualMachinePowerState", vm.power),
                     prop("config.hardware.numCPU", "xsd:int", &vm.cpus.to_string()),
-                    prop("config.hardware.memoryMB", "xsd:int", &vm.memory.to_string())
+                    prop("config.hardware.memoryMB", "xsd:int", &vm.memory.to_string()),
+                    prop("config.guestFullName", "xsd:string", if vm.family == "windowsGuest" { "Microsoft Windows Server 2022 (64-bit)" } else { "Ubuntu Linux (64-bit)" }),
+                    if vm.ip.is_empty() { String::new() } else { prop("guest.ipAddress", "xsd:string", vm.ip) },
+                    if vm.power == "poweredOn" { prop("summary.quickStats.uptimeSeconds", "xsd:int", "93720") } else { String::new() }
                 );
             }
             return out;

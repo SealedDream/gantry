@@ -109,11 +109,12 @@ struct PluginSaveConnectionsSheet: View {
             Divider()
             ScrollView {
                 Grid(alignment: .leading, horizontalSpacing: DS.Space.s, verticalSpacing: DS.Space.xs) {
+                    // Same column names as Windows (design audit U91).
                     GridRow {
-                        Text("")
+                        Text("Save").foregroundStyle(.secondary)
                         Text("Name").foregroundStyle(.secondary)
-                        Text("Protocol").foregroundStyle(.secondary)
-                        Text("Host").foregroundStyle(.secondary)
+                        Text("Type").foregroundStyle(.secondary)
+                        Text("Address").foregroundStyle(.secondary)
                     }
                     ForEach($rows) { $r in
                         let isDup = r.id < dup.count && dup[r.id]

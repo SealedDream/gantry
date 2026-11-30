@@ -238,16 +238,25 @@ pub fn edit_dir(base: &Path, session: &str) -> Result<PathBuf> {
     if session.is_empty() || !session.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
         return Err(CoreError::Invalid("bad session id".into()));
     }
-    let dir = base.join("edit-locally").join(session);
+    let root = base.join("edit-locally");
+    let dir = root.join(session);
     fs::create_dir_all(&dir)?;
+    // The root too (ER-C03): the data dir can be anywhere (BASTION_LIBRARY), so other users must
+    // not even list the session folders.
+    owner_only_dir(&root)?;
+    owner_only_dir(&dir)?;
+    Ok(dir)
+}
+
+fn owner_only_dir(dir: &Path) -> Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
     }
     #[cfg(windows)]
-    crate::winacl::restrict_path(&dir, true)?;
-    Ok(dir)
+    crate::winacl::restrict_path(dir, true)?;
+    Ok(())
 }
 
 /// Local path for a remote file inside an edit folder: the remote file name only, so a hostile
@@ -260,9 +269,57 @@ pub fn edit_path(dir: &Path, remote: &str) -> Result<PathBuf> {
     Ok(dir.join(name))
 }
 
+/// Local path for the edit copy of `remote` in a session's edit folder (ER-C03):
+/// `<dir>/<opaque id of the full remote path>/<remote file name>`. Two remote files with the same
+/// name (or names differing only in case, on a case-insensitive volume) get distinct folders, so
+/// they never share a copy or a watcher entry. The id is a hex SHA-256 prefix: no remote path is
+/// written to disk except the file name. The sub-folder is owner-only, like `dir`.
+pub fn edit_copy_path(dir: &Path, remote: &str) -> Result<PathBuf> {
+    let name_only = edit_path(dir, remote)?;
+    let digest: [u8; 32] = Sha256::digest(remote.as_bytes()).into();
+    let id: String = digest[..12].iter().map(|b| format!("{b:02x}")).collect();
+    let sub = dir.join(id);
+    fs::create_dir_all(&sub)?;
+    owner_only_dir(&sub)?;
+    Ok(sub.join(name_only.file_name().expect("edit_path returns a file name")))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn edit_copy_paths_are_distinct_per_remote_path() {
+        let base = tempfile::tempdir().unwrap();
+        let dir = edit_dir(base.path(), "s").unwrap();
+        let a = edit_copy_path(&dir, "/etc/app/config.yml").unwrap();
+        let b = edit_copy_path(&dir, "/srv/app/config.yml").unwrap();
+        let c = edit_copy_path(&dir, "/srv/app/Config.yml").unwrap();
+        let d = edit_copy_path(&dir, "/srv/App/config.yml").unwrap();
+        assert_eq!(a.file_name(), b.file_name());
+        let parents: std::collections::HashSet<_> = [&a, &b, &c, &d].iter().map(|p| p.parent().unwrap().to_string_lossy().to_lowercase()).collect();
+        assert_eq!(parents.len(), 4, "distinct folders even case-insensitively");
+        assert_eq!(a, edit_copy_path(&dir, "/etc/app/config.yml").unwrap(), "stable");
+        assert!(a.starts_with(&dir));
+        assert!(!a.to_string_lossy().contains("etc"), "no remote dirs on disk");
+        assert!(edit_copy_path(&dir, "/x/..").is_err());
+        // Two copies, two watcher entries; saving one reports only its remote.
+        fs::write(&a, "A").unwrap();
+        fs::write(&b, "B").unwrap();
+        let mut w = EditWatcher::new();
+        w.watch(&a, "/etc/app/config.yml").unwrap();
+        w.watch(&b, "/srv/app/config.yml").unwrap();
+        assert_eq!(w.watched().count(), 2);
+        fs::write(&b, "B2").unwrap();
+        let (changed, _) = w.poll();
+        assert_eq!(changed.iter().map(|c| c.remote.as_str()).collect::<Vec<_>>(), ["/srv/app/config.yml"]);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(fs::metadata(a.parent().unwrap()).unwrap().permissions().mode() & 0o777, 0o700);
+            assert_eq!(fs::metadata(base.path().join("edit-locally")).unwrap().permissions().mode() & 0o777, 0o700, "root too");
+        }
+    }
 
     #[test]
     fn osc7_parses_paths_and_refuses_hostile_input() {

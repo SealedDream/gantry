@@ -118,7 +118,7 @@ struct VncConnectSheet: View {
     var quickLibrary: Library? = nil
     @Environment(SessionsModel.self) private var sessions
     @Environment(LibraryModel.self) private var model
-    @Environment(\.dismiss) private var dismiss
+    private var dismiss = PanelDismiss()
     @State private var password = ""
     @State private var gateway: GatewayLogin?
     @State private var busy = false
@@ -143,15 +143,16 @@ struct VncConnectSheet: View {
         }
         .scrollDisabled(true)
         .fixedSize(horizontal: false, vertical: true)
-        .formStyle(.grouped)
+        .dsForm()
         .frame(width: 440)
         .disabled(busy)
         .onAppear { if gateway == nil { gateway = GatewayLogin(library: quickLibrary ?? model.library, connectionId: connection.id) } }
         .onDisappear { gateway?.discard() }
-        .toolbar {
-            ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
-            ToolbarItem(placement: .confirmationAction) {
-                Button(busy ? "Connecting…" : "Connect") { Task { await connect() } }.disabled(busy || gateway?.ready == false)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            // Cancel and Connect in the form, not a sheet toolbar: the form is the `.connect` window panel.
+            ConnectFormFooter {
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction).connectFormSecondary()
+                Button(busy ? "Connecting…" : "Connect") { Task { await connect() } }.disabled(busy || gateway?.ready == false).keyboardShortcut(.defaultAction).dsPrimaryButton()
             }
         }
     }

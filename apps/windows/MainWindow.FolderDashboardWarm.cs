@@ -51,6 +51,10 @@ public sealed partial class MainWindow
                 if (_dash is not null) return; // the user opened it first: its first show did this
                 EnsureDashboard();
                 _dash!.Visibility = Visibility.Collapsed; // in the same item: no frame or UI Automation client sees it shown
+                // #1566: the filter TextBox stays out of the warm-up. Laying a WinUIEdit text box out and collapsing it again in
+                // one item crashed Microsoft.UI.Xaml (c0000005 +0x77765) about 3.6 s after launch. A collapsed element is
+                // not laid out, so its engine is first made on the real open (OpenFolderDashboard shows it again).
+                _dashFilter.Visibility = Visibility.Collapsed;
                 SyncDashLayout();
                 break;
             case 1:

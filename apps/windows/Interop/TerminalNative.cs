@@ -200,7 +200,9 @@ public sealed class TerminalScreen
 /// </summary>
 public sealed partial class TerminalSession : IDisposable
 {
-    private IntPtr _handle;
+    private readonly TerminalOwner _owner;
+    /// <summary>The handle for UI-thread calls; zero once disposed. Workers use <see cref="Lease"/> instead (ER-C01).</summary>
+    private IntPtr _handle => _owner.Handle;
 
     static TerminalSession()
     {
@@ -211,7 +213,11 @@ public sealed partial class TerminalSession : IDisposable
 
     private TerminalSession(IntPtr handle)
     {
-        _handle = handle;
+        _owner = new TerminalOwner(handle, TerminalNative.bastion_terminal_close, h =>
+        {
+            TerminalNative.bastion_terminal_free(h);
+            LeakProbe.SessionFreed();
+        });
         LeakProbe.SessionOpened();
         LeakProbe.Track(this, "TerminalSession");
     }
@@ -291,27 +297,24 @@ public sealed partial class TerminalSession : IDisposable
 
     private IntPtr H => _handle != IntPtr.Zero ? _handle : throw new ObjectDisposedException(nameof(TerminalSession));
 
-    /// <summary>The raw handle, for other interop calls that borrow this terminal (the session supervisor).</summary>
+    /// <summary>The raw handle, for UI-thread interop calls that borrow this terminal (the session supervisor).</summary>
     internal IntPtr NativeHandle => H;
+
+    /// <summary>
+    /// For a native call off the UI thread: the terminal stays allocated until the lease is disposed, even when the tab
+    /// closes meanwhile (ER-C01). Throws <see cref="ObjectDisposedException"/> once disposed.
+    /// </summary>
+    internal NativeLifetime.Lease Lease() => _owner.Acquire();
 
     public bool IsDisposed => _handle == IntPtr.Zero;
     public ulong Generation => _handle == IntPtr.Zero ? 0 : TerminalNative.bastion_terminal_generation(_handle);
-
-    /// <summary>Held by a wait in flight; <see cref="Dispose"/> takes it too, so the handle is never freed under a wait.</summary>
-    private readonly object _waitGate = new();
 
     /// <summary>
     /// Off the UI thread: block until the screen generation differs from <paramref name="after"/> or the timeout passes
     /// (TerminalWake). Returns <paramref name="after"/> once the session is disposed.
     /// </summary>
-    public ulong WaitChange(ulong after, uint timeoutMs)
-    {
-        lock (_waitGate)
-        {
-            var h = _handle;
-            return h == IntPtr.Zero ? after : TerminalNative.bastion_terminal_wait_change(h, after, timeoutMs);
-        }
-    }
+    public ulong WaitChange(ulong after, uint timeoutMs) =>
+        _owner.Wait(after, h => TerminalNative.bastion_terminal_wait_change(h, after, timeoutMs));
     public bool IsAlive => _handle != IntPtr.Zero && TerminalNative.bastion_terminal_is_alive(_handle) == 1;
 
     /// <summary>
@@ -506,21 +509,9 @@ public sealed partial class TerminalSession : IDisposable
 
     public void Dispose()
     {
-        if (_handle == IntPtr.Zero) return;
-        IntPtr h;
-        // A TerminalWake wait may be in flight: free only after it returns. An idle shell's wake thread is nearly always
-        // inside a 50 ms wait, so the UI thread waited out the rest of it on every tab close. Closing first ends the wait
-        // at once (the core bumps the generation on close; core generation_tests), and the free closes again harmlessly.
-        TerminalNative.bastion_terminal_close(_handle);
-        lock (_waitGate)
-        {
-            h = _handle;
-            _handle = IntPtr.Zero;
-        }
-        if (h == IntPtr.Zero) return;
-        TerminalNative.bastion_terminal_free(h);
-        LeakProbe.SessionFreed();
-        LeakProbe.MarkDisposed(this);
+        // TerminalOwner closes first (an idle wake wait or a Files open on a worker returns at once), then frees the
+        // native terminal now, or when the last worker lease ends (ER-C01). The UI thread never waits for SFTP.
+        if (_owner.Close()) LeakProbe.MarkDisposed(this);
     }
 }
 

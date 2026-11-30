@@ -37,12 +37,12 @@ public static class PasswordGenerator
 
     public static double StrengthBits(string password) => TextGenNative.bastion_password_strength_bits(password);
 
-    /// <summary>A word for the indicator, from the core's estimate.</summary>
+    /// <summary>A word for the indicator, from the core's estimate; the Mac's thresholds (60, 80, 128 bits).</summary>
     public static string StrengthLabel(double bits) => bits switch
     {
-        < 40 => "Weak",
-        < 64 => "Fair",
-        < 100 => "Strong",
+        < 60 => "Weak",
+        < 80 => "Fair",
+        < 128 => "Strong",
         _ => "Very strong",
     };
 }

@@ -58,7 +58,7 @@ extension Driver {
         case "expect-panel":
             // `expect-panel triggers`: the in-window page that is open now (raw value of WindowPanel).
             await settle(0.4)
-            let open = commands.panel?.rawValue ?? "none"
+            let open = commands.shownPanel?.rawValue ?? "none"
             write((open == arg ? "" : "FAIL ") + "PANEL \(open) expected=\(arg)")
         case "fit-views":
             // Debug: view classes in every visible window, by count.
@@ -71,7 +71,7 @@ extension Driver {
             // The New Connection form in the inspector closes as its Cancel does.
             if commands.addConnection != nil { commands.addConnection = nil; await settle(0.4) }
             // A manager panel in the window closes as Escape does, once no sheet sits on top of it.
-            if commands.panel != nil && window?.attachedSheet == nil { commands.panel = nil; await settle(0.4) }
+            if commands.shownPanel != nil && window?.attachedSheet == nil { commands.closeShownPanel(); await settle(0.4) }
             // Escape to whatever sheet or popover is open (none is fine), then close what is left.
             if let w = window?.attachedSheet ?? popover {
                 w.makeKey()
@@ -164,16 +164,21 @@ extension Driver {
     private func fit(_ name: String) async {
         await settle(0.3)
         if ProcessInfo.processInfo.environment["BASTION_FIT_EVEN"] == "1" { await even(name) }
-        var failures = 0
+        var failures = 0, designFailures = 0
         let windows = NSApp.windows.filter { $0.isVisible && $0.frame.width > 40 && $0.frame.height > 20 }
         for (i, w) in windows.enumerated() {
             let problems = fitProblems(in: w)
             failures += problems.count
             let title = w.title.isEmpty ? (w.identifier?.rawValue ?? String(describing: type(of: w))) : w.title
             problems.forEach { write("FAIL FIT \(name) [\(title) \(Int(w.frame.width))x\(Int(w.frame.height))] \($0)") }
-            guard !problems.isEmpty else { continue }
+            let design = designOn ? designProblems(in: w) : []
+            design.forEach { write("FAIL DESIGN \(name) [\(title) \(Int(w.frame.width))x\(Int(w.frame.height))] \($0)") }
+            designFailures += design.count
+            guard !problems.isEmpty || !design.isEmpty else { continue }
             await capture(w, "fit-\(name)-\(i)")
         }
+        keyboardUsedSinceFit = false
+        if designOn { write("DESIGN \(name) zoom=\(UIZoom.shared.percent)% \(designFailures == 0 ? "ok" : "\(designFailures) problems")") }
         let checked = windows.map { fitElements(in: $0).count }.reduce(0, +)
         write("FIT \(name) zoom=\(UIZoom.shared.percent)% windows=\(windows.count) elements=\(checked) \(failures == 0 ? "ok" : "\(failures) problems")")
     }

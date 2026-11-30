@@ -11,6 +11,55 @@ public enum DesktopFit
     Scale,
 }
 
+public enum RemoteButton { Left, Right, Middle, WheelUp, WheelDown }
+
+/// <summary>
+/// ER-W06: which pointer buttons reach a remote desktop. A press (or wheel step) outside the picture, or before the first
+/// frame, sends nothing; a press inside moves the remote pointer there first and is remembered. A release is sent only for a
+/// remembered button, at the release point when it is inside the picture and otherwise at the last position (a drag that
+/// ends outside still lets go). <see cref="ReleaseAll"/> lets go of every remembered button (capture or focus lost).
+/// At most three buttons are held, so every call is constant time.
+/// </summary>
+public sealed class RemoteButtonGate(Action<int, int> move, Action<RemoteButton, bool> button)
+{
+    private readonly HashSet<RemoteButton> _held = [];
+
+    public bool IsHeld(RemoteButton b) => _held.Contains(b);
+    public int HeldCount => _held.Count;
+
+    public bool Press(RemoteButton b, (int X, int Y)? at)
+    {
+        if (at is not { } p) return false;
+        move(p.X, p.Y);
+        if (!_held.Add(b)) button(b, false); // a press already held (lost release): let go first, so no button stays down
+        button(b, true);
+        return true;
+    }
+
+    public bool Release(RemoteButton b, (int X, int Y)? at)
+    {
+        if (!_held.Remove(b)) return false;
+        if (at is { } p) move(p.X, p.Y);
+        button(b, false);
+        return true;
+    }
+
+    public void ReleaseAll()
+    {
+        foreach (var b in _held.ToArray()) { _held.Remove(b); button(b, false); }
+    }
+
+    public bool Wheel(bool up, (int X, int Y)? at)
+    {
+        if (at is not { } p) return false;
+        var b = up ? RemoteButton.WheelUp : RemoteButton.WheelDown;
+        move(p.X, p.Y);
+        button(b, true);
+        button(b, false);
+        return true;
+    }
+}
+
 /// <summary>Pure rules for <see cref="DesktopFit"/> (no UI, so the unit test compiles this file alone).</summary>
 public static class DesktopFitRules
 {

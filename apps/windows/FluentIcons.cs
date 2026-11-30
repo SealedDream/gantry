@@ -20,7 +20,7 @@ internal static class FluentIcons
     {
         // The app's own pages (docs/design/icons/app-*.svg): Segoe Fluent line icons, drawn in the secondary text
         // colour so they never look like a connection's coloured tile.
-        ["app-tasks"] = "\uE9D5", ["app-triggers"] = "\uE945", ["app-audit"] = "\uEA18", ["app-activity"] = "\uE81C", ["app-plugins"] = "\uEA86",
+        ["app-tasks"] = "\uE9D5", ["app-triggers"] = "\uE945", ["app-audit"] = "\uEA18", ["app-activity"] = "\uE81C", ["app-plugins"] = "\uEA86", ["app-import"] = "\uE8B5", ["app-library"] = "\uE8A5",
         ["ssh"] = "\U000F08A9", ["telnet"] = "\U000F07B7", ["serial"] = "\U000F065C", ["local-terminal"] = "\U000F018D",
         ["powershell"] = "\U000F0A0A", ["wsl"] = "\U000F033D",
         ["rdp"] = "\U000F1483", ["vnc"] = "\U000F0208", ["web"] = "\U000F059F",
@@ -50,13 +50,46 @@ internal static class FluentIcons
         ["power-start"] = "", ["power-shutdown"] = "", ["power-reboot"] = "", ["power-stop"] = "",
         ["power-reset"] = "", ["power-suspend"] = "", ["power-resume"] = "",
         ["monitor"] = "", ["snapshot"] = "", ["backup"] = "", ["refresh"] = "", ["options"] = "",
+        // Plugin toolbar actions (design audit U87): a log, and scaling a workload.
+        ["logs"] = "", ["scale"] = "", ["snapshot-revert"] = "",
+        // Query toolbar (PostgreSQL): Play, Stop, Back, Forward, Info and Speed High.
+        ["run"] = "", ["stop"] = "", ["previous"] = "", ["next"] = "", ["explain"] = "", ["explain-analyze"] = "",
     };
+
+    /// <summary>The bundled Nerd Font on its own, for the glyphs above U+FFFF (the protocol and item icons above).</summary>
+    private const string NerdFont = "ms-appx:///Fonts/JetBrainsMonoNerdFontMono-Regular.ttf#JetBrainsMono Nerd Font Mono";
+
+    /// <summary>
+    /// The font for a glyph in a FontIcon. A FontIcon with the SymbolFontFamily list does not fall back to the Nerd Font
+    /// for code points above U+FFFF and draws an empty box (design audit U28, the inspector's icon picker), so those
+    /// name the bundled font directly; everything else keeps the Segoe list.
+    /// </summary>
+    public static Microsoft.UI.Xaml.Media.FontFamily FamilyFor(string glyph) =>
+        glyph.Length > 0 && char.IsHighSurrogate(glyph[0])
+            ? new Microsoft.UI.Xaml.Media.FontFamily(NerdFont)
+            : (Microsoft.UI.Xaml.Media.FontFamily)Microsoft.UI.Xaml.Application.Current.Resources["SymbolFontFamily"];
 
     /// <summary>Glyph for a core icon id or a connection's protocol wire name.</summary>
     public static string Object(string id) => Objects.TryGetValue(id, out var g) ? g : Pc;
 
+    /// <summary>
+    /// Settings categories draw every icon from Segoe Fluent at one size and stroke. The protocol glyphs (Nerd Font,
+    /// supplementary plane) drew smaller and boxier there, and Edit read larger than its neighbours (owner, 2026-11-27);
+    /// these follow the Mac's SF Symbols for the same categories (Icons.swift: apple.terminal, terminal, slider.horizontal.3).
+    /// </summary>
+    private static readonly Dictionary<string, string> SettingsGlyphs = new()
+    {
+        ["local-terminal"] = "\uE756", ["ssh"] = "\uE703", ["defaults"] = "\uE9E9",
+    };
+
+    /// <summary>Glyph for a Settings category icon id: a Segoe Fluent line glyph, never a protocol glyph.</summary>
+    public static string Setting(string id) => SettingsGlyphs.TryGetValue(id, out var g) ? g : Object(id);
+
     /// <summary>Glyph for a registry action glyph name (<see cref="MenuItemDto.Glyph"/>); a few are icon ids.</summary>
     public static string Action(string glyph) => Actions.TryGetValue(glyph, out var g) ? g : Object(glyph);
+
+    /// <summary>Whether <paramref name="glyph"/> is the stand-in drawn for an unknown name (a unit test keeps plugin icons off it).</summary>
+    public static bool IsFallback(string glyph) => glyph == Pc;
 
     /// <summary>Core icon ids without a glyph here, for a startup check in debug builds.</summary>
     public static IEnumerable<string> Missing(IEnumerable<IconDto> core) => core.Select(i => i.Id).Where(id => !Objects.ContainsKey(id));

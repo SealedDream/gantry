@@ -724,7 +724,8 @@ fn choosing_one_login_does_not_confirm_the_others_the_sender_wrote() {
     add_login(&mut doc, &v, has_ids, team).unwrap();
     assert_eq!(
         sources(&doc, &v, has_ids),
-        vec![(admin, LoginSource::Default, false), (deploy, LoginSource::Connection, false), (team, LoginSource::Connection, true)]
+        // The user's own login first (it signs in without asking), then the sender's, still offered.
+        vec![(team, LoginSource::Connection, true), (admin, LoginSource::Default, false), (deploy, LoginSource::Connection, false)]
     );
     set_default_login(&mut doc, &v, has_ids, team).unwrap();
     assert_eq!(
@@ -853,4 +854,151 @@ fn a_second_import_does_not_touch_what_the_user_confirmed() {
     assert_eq!(mine.resolve(has_ids).unwrap().connection.settings.credential_confirmed, vec![admin], "the user's own list");
     assert_eq!(sources(&mine, &v, has_ids), vec![(admin, LoginSource::Default, true), (deploy, LoginSource::Connection, false)]);
     assert_eq!(sources(&mine, &v, names)[0], (admin, LoginSource::Named, false));
+}
+
+#[test]
+fn a_credential_dropped_on_a_received_folder_is_used_by_its_children_without_asking() {
+    // Owner 2026-11-27: a key put on a folder of an imported library was inherited, but every child still asked.
+    let (mut doc, mut v) = (Document::new("t"), Vault::default());
+    let mut f = folder("Lab");
+    f.defaults.credential_name = Some("old team key".into());
+    f.defaults.credential_unconfirmed = Some(true); // arrived with a received library
+    let fid = f.id;
+    doc.insert(None, Node::Folder(f)).unwrap();
+    let child = conn(&mut doc, Some(fid), "child", Protocol::Ssh, "h");
+    let k = key(&mut v, "mine");
+    crate::credtree::assign_credential(&mut doc, &v, fid, Some(k)).unwrap();
+    let got = login_candidates(&doc, &v, child, LoginPurpose::Any).unwrap();
+    assert_eq!(got[0].credential, k);
+    assert!(got[0].auto_use, "the user's drop is their choice: no picker");
+}
+
+#[test]
+fn a_folder_key_goes_before_a_received_connection_login_that_is_not_confirmed() {
+    // An imported connection still names a credential (received, unconfirmed); the user then puts their key on the folder.
+    let (mut doc, mut v) = (Document::new("t"), Vault::default());
+    let f = folder("Lab");
+    let fid = f.id;
+    doc.insert(None, Node::Folder(f)).unwrap();
+    let child = conn(&mut doc, Some(fid), "child", Protocol::Ssh, "h");
+    let named = pw(&mut v, "team");
+    let mine = key(&mut v, "mine");
+    with_connection(&mut doc, child, |c| {
+        c.settings.credential_name = Some("team".into());
+        c.settings.credential_unconfirmed = Some(true);
+    })
+    .unwrap();
+    crate::credtree::assign_credential(&mut doc, &v, fid, Some(mine)).unwrap();
+    let got = login_candidates(&doc, &v, child, LoginPurpose::Any).unwrap();
+    assert_eq!((got[0].credential, got[0].auto_use), (mine, true), "the user's folder key signs in without the picker");
+    assert!(got.iter().any(|c| c.credential == named && !c.auto_use), "the received login is still offered");
+}
+
+#[test]
+fn hosts_imported_from_openssh_use_a_key_put_on_their_folder_without_asking() {
+    // Owner 2026-11-27: connections imported from ~/.ssh/config, a key put on their folder, and the SSH child still asked.
+    // With and without IdentityFile, and over a ProxyJump to another imported host.
+    let text = "Host web\n  HostName 10.0.0.5\n  User admin\n  IdentityFile ~/.ssh/id_web\n\
+                Host db\n  HostName 10.0.0.6\n\
+                Host app\n  HostName 10.0.0.7\n  User deploy\n  ProxyJump web\n";
+    let hosts = crate::sshconfig::SshConfig::parse_str(text, "config").hosts();
+    let (mut doc, mut v) = (Document::new("t"), Vault::default());
+    assert_eq!(crate::sshworkflow::import_hosts(&mut doc, &hosts).unwrap(), 3);
+    let Some(Node::Folder(f)) = doc.root.children.first() else { panic!("the import makes a folder") };
+    let fid = f.id;
+    let children: Vec<(String, Uuid)> =
+        f.children.iter().filter_map(|n| if let Node::Connection(c) = n { Some((c.name.clone(), c.id)) } else { None }).collect();
+    assert_eq!(children.len(), 3);
+    let k = key(&mut v, "mine");
+    crate::credtree::assign_credential(&mut doc, &v, fid, Some(k)).unwrap();
+    for (name, id) in children {
+        let got = login_candidates(&doc, &v, id, LoginPurpose::Any).unwrap();
+        assert_eq!(got.first().map(|c| c.credential), Some(k), "{name}: the folder key comes first");
+        assert!(got[0].auto_use, "{name}: the folder key is used without the picker");
+        assert!(may_use(&doc, &v, id, k, LoginPurpose::Any).unwrap(), "{name}: the core releases it");
+    }
+}
+
+#[test]
+fn a_folder_holds_a_main_key_and_ordered_backups_that_children_inherit_in_order() {
+    // Owner 2026-11-27: a main key plus backups on a folder, tried in order like OpenSSH IdentityFiles.
+    let (mut doc, mut v) = (Document::new("t"), Vault::default());
+    let f = folder("Lab");
+    let fid = f.id;
+    doc.insert(None, Node::Folder(f)).unwrap();
+    let child = conn(&mut doc, Some(fid), "child", Protocol::Ssh, "h");
+    let (main, backup1, backup2) = (key(&mut v, "main"), key(&mut v, "backup1"), key(&mut v, "backup2"));
+    add_login(&mut doc, &v, fid, main).unwrap();
+    add_login(&mut doc, &v, fid, backup1).unwrap();
+    add_login(&mut doc, &v, fid, backup2).unwrap();
+    assert_eq!(node_logins(&doc, fid).unwrap(), vec![main, backup1, backup2]);
+    let got = login_candidates(&doc, &v, child, LoginPurpose::Any).unwrap();
+    assert_eq!(got.iter().map(|c| c.credential).collect::<Vec<_>>(), vec![main, backup1, backup2]);
+    assert!(got.iter().all(|c| c.auto_use), "every folder key is used without asking");
+    assert!(got.iter().all(|c| c.source == LoginSource::Inherited { folder: Some(fid), name: "Lab".into() }));
+    // Reorder: the backup becomes the main key.
+    reorder_logins(&mut doc, fid, &[backup2, main, backup1]).unwrap();
+    assert_eq!(ids(&doc, &v, child, LoginPurpose::Any), vec![backup2, main, backup1]);
+    // A wrong order (missing or extra) is refused and changes nothing.
+    assert!(reorder_logins(&mut doc, fid, &[backup2, main]).is_err());
+    assert!(reorder_logins(&mut doc, fid, &[backup2, main, backup1, backup1]).is_err());
+    assert_eq!(node_logins(&doc, fid).unwrap(), vec![backup2, main, backup1]);
+    // Removing the main key promotes the first backup.
+    assert!(remove_login(&mut doc, fid, backup2).unwrap());
+    assert_eq!(ids(&doc, &v, child, LoginPurpose::Any), vec![main, backup1]);
+    // A connection's own login still overrides the folder's list.
+    let own = key(&mut v, "own");
+    add_login(&mut doc, &v, child, own).unwrap();
+    assert_eq!(ids(&doc, &v, child, LoginPurpose::Any), vec![own]);
+}
+
+#[test]
+fn the_nearest_folder_with_keys_wins_and_backups_skip_deleted_credentials() {
+    let (mut doc, mut v) = (Document::new("t"), Vault::default());
+    let outer = folder("Outer");
+    let oid = outer.id;
+    doc.insert(None, Node::Folder(outer)).unwrap();
+    let inner = folder("Inner");
+    let iid = inner.id;
+    doc.insert(Some(oid), Node::Folder(inner)).unwrap();
+    let child = conn(&mut doc, Some(iid), "child", Protocol::Ssh, "h");
+    let (o1, o2, i1, i2) = (key(&mut v, "o1"), key(&mut v, "o2"), key(&mut v, "i1"), key(&mut v, "i2"));
+    for (f, k) in [(oid, o1), (oid, o2), (iid, i1), (iid, i2)] {
+        add_login(&mut doc, &v, f, k).unwrap();
+    }
+    assert_eq!(ids(&doc, &v, child, LoginPurpose::Any), vec![i1, i2], "the inner folder's list, not merged with the outer");
+    v.remove(i1).expect("i1 was in the vault");
+    assert_eq!(ids(&doc, &v, child, LoginPurpose::Any), vec![i2], "a deleted credential is skipped");
+    // RDP drops SSH keys from the list.
+    let rdp = conn(&mut doc, Some(iid), "rdp", Protocol::Rdp, "h2");
+    let pw2 = pw(&mut v, "pw");
+    add_login(&mut doc, &v, iid, pw2).unwrap();
+    assert_eq!(ids(&doc, &v, rdp, LoginPurpose::Password), vec![pw2]);
+}
+
+#[test]
+fn whether_a_vault_login_applies_is_read_from_the_library_without_the_vault() {
+    let (mut doc, mut v) = (Document::new("t"), Vault::default());
+    let f = folder("Imported");
+    let fid = f.id;
+    doc.insert(None, Node::Folder(f)).unwrap();
+    let host = conn(&mut doc, Some(fid), "app-c", Protocol::Ssh, "h");
+    let other = conn(&mut doc, None, "elsewhere", Protocol::Ssh, "h");
+    assert!(!has_vault_login(&doc, host).unwrap(), "nothing set: the key files are used without the vault");
+    // A login saved for another connection on the same host is only offered: it does not count.
+    let k = key(&mut v, "k");
+    add_login(&mut doc, &v, other, k).unwrap();
+    assert!(!has_vault_login(&doc, host).unwrap());
+    // A folder login (main or backup) counts: the vault is asked first.
+    add_login(&mut doc, &v, fid, k).unwrap();
+    assert!(has_vault_login(&doc, host).unwrap());
+    remove_login(&mut doc, fid, k).unwrap();
+    assert!(!has_vault_login(&doc, host).unwrap());
+    // An inline secret counts.
+    doc.set_metadata(host, crate::model::INLINE_CREDENTIAL_KEY, Some("ssh-key".into())).unwrap();
+    assert!(has_vault_login(&doc, host).unwrap());
+    doc.set_metadata(host, crate::model::INLINE_CREDENTIAL_KEY, None).unwrap();
+    // Its own login counts too.
+    add_login(&mut doc, &v, host, k).unwrap();
+    assert!(has_vault_login(&doc, host).unwrap());
 }

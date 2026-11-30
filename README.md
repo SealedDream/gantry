@@ -19,7 +19,6 @@
 
 https://github.com/user-attachments/assets/1ecabefe-6c6a-4b16-955f-cd11b079e466
 
-
 <sub><a href="docs/media/video/gantry-launch.mp4">Launch film (68 s)</a> · <a href="docs/media/gallery/README.md">Screenshots</a></sub>
 
 </div>
@@ -87,7 +86,7 @@ Gantry is not signed with a paid certificate, so your system warns you once.
 - **Mac:** drag Gantry to Applications, then right-click it › **Open** › **Open**. If you only see **Done**, go to **System Settings › Privacy & Security** and click **Open Anyway**.
 - **Windows:** run the setup (or `Gantry.exe` from the zip). At "Windows protected your PC", click **More info › Run anyway**.
 
-Windows setup options: a version or all users with `& ([scriptblock]::Create((irm <install.ps1 url>))) -Version 1.0.0 -AllUsers`; silent with `setup.exe /VERYSILENT /CURRENTUSER`. Uninstall from **Settings › Apps › Gantry Terminal**; your library in `%APPDATA%\Gantry` stays unless you tick remove.
+Windows setup options: a version or all users with `& ([scriptblock]::Create((irm <install.ps1 url>))) -Version 1.1.0 -AllUsers`; silent with `setup.exe /VERYSILENT /CURRENTUSER`. Uninstall from **Settings › Apps › Gantry Terminal**; your library in `%APPDATA%\Gantry` stays unless you tick remove.
 
 Check the download first: `shasum -a 256 -c SHA256SUMS --ignore-missing` (Windows: `Get-FileHash`).
 </details>
@@ -105,7 +104,7 @@ cd core && cargo test
 cd apps/macos && ./build-core.sh && ./build-rdp.sh && swift build -c release && ./bundle.sh
 ```
 
-Windows, in `apps\windows`: `build-core.ps1`, `dotnet build -c Release -p:Platform=x64`, `package-windows.ps1 -NoInstaller`. Release archives: [`scripts/package-release.sh`](scripts/package-release.sh). Tests: [docs/TESTING.md](docs/TESTING.md). Design: [ARCHITECTURE.md](ARCHITECTURE.md).
+Windows, in `apps\windows`: `build-core.ps1`, `cargo build --release` in `..\..\cli`, `dotnet publish BastionShell.csproj -c Release -p:Platform=x64 -r win-x64`, `package-windows.ps1 -NoInstaller`. Release archives: [`scripts/package-release.sh`](scripts/package-release.sh). Tests: [docs/TESTING.md](docs/TESTING.md). Design: [ARCHITECTURE.md](ARCHITECTURE.md).
 </details>
 
 <details>

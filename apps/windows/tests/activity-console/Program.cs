@@ -108,7 +108,7 @@ try
     {
         var names = zip.Entries.Select(e => e.FullName).OrderBy(n => n).ToList();
         var text = string.Concat(zip.Entries.Select(e => new StreamReader(e.Open()).ReadToEnd()));
-        Step("diagnostics: the zip holds summary, settings, log and last crash", names.SequenceEqual(new[] { "Bastion diagnostics/bastion.log", "Bastion diagnostics/last-crash.log", "Bastion diagnostics/settings.json", "Bastion diagnostics/summary.txt" }), string.Join(",", names));
+        Step("diagnostics: the zip holds summary, settings, log and last crash", names.SequenceEqual(new[] { "Gantry diagnostics/bastion.log", "Gantry diagnostics/last-crash.log", "Gantry diagnostics/settings.json", "Gantry diagnostics/summary.txt" }), string.Join(",", names));
         Step("diagnostics: no secret, host, profile, account or computer name", !text.Contains("hunter2") && !text.Contains("db-prod") && !text.Contains("alice", StringComparison.OrdinalIgnoreCase)
             && !text.Contains("ALICE-PC", StringComparison.OrdinalIgnoreCase) && text.Contains(@"~\AppData") && text.Contains("  ssh: 2") && text.Contains("Connections: 3"));
     }

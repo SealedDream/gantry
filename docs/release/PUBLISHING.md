@@ -96,30 +96,33 @@ that becomes 1.0.0, so this change goes into the private repo by pull request an
 made after it (go back to step 1 if needed). No owner yes for the pull request; the owner's yes
 in step 8 covers what it publishes.
 
-## 7. Tag v1.0.0 — **needs owner yes**
+## 7. Tag v1.1.0 — **needs owner yes**
 
 ```bash
 cd "$OUT"
-git tag -a v1.0.0 -m "Gantry 1.0.0"
-git push origin v1.0.0
+git tag -a v1.1.0 -m "Gantry 1.1.0"
+git push origin v1.1.0
 ```
 
 ## 8. Build and upload the release assets — **needs owner yes**
 
-1. Windows, on a builder, from the same tree: `apps\windows\package-windows.ps1` gives
+1. Windows, on a builder, from the same tree: `build-core.ps1`, `build-plugin-host.ps1`,
+   `cargo build --release` in `cli`, then
+   `dotnet publish BastionShell.csproj -c Release -p:Platform=x64 -r win-x64` (Native AOT).
+   `apps\windows\package-windows.ps1` then gives
    `Gantry-windows-x64.zip` and the Inno Setup installer.
 2. Mac, from the tagged export (`package-release.sh` refuses anything but a clean tagged tree):
    ```bash
-   cd "$OUT" && git checkout v1.0.0
-   sh scripts/package-release.sh --check v1.0.0 <signed-plugin-dir> <windows-zip> <windows-setup-exe>
-   sh scripts/package-release.sh v1.0.0 <signed-plugin-dir> <windows-zip> <windows-setup-exe>
+   cd "$OUT" && git checkout v1.1.0
+   sh scripts/package-release.sh --check v1.1.0 <signed-plugin-dir> <windows-zip> <windows-setup-exe>
+   sh scripts/package-release.sh v1.1.0 <signed-plugin-dir> <windows-zip> <windows-setup-exe>
    ```
-   Output: `dist/v1.0.0/` with the Mac zip and dmg, the Windows zip and setup, `install.ps1`
+   Output: `dist/v1.1.0/` with the Mac zip and dmg, the Windows zip and setup, `install.ps1`
    and `SHA256SUMS`.
 3. Sign the update manifest and publish (the key file stays outside every repository):
    ```bash
-   NOTES=docs/release/v1.0.0-notes.md sh scripts/release.sh --dry-run 1.0.0 <update-key-file> dist/v1.0.0/*
-   NOTES=docs/release/v1.0.0-notes.md sh scripts/release.sh 1.0.0 <update-key-file> dist/v1.0.0/*
+   NOTES=docs/release/v1.1.0-notes.md sh scripts/release.sh --dry-run 1.1.0 <update-key-file> dist/v1.1.0/*
+   NOTES=docs/release/v1.1.0-notes.md sh scripts/release.sh 1.1.0 <update-key-file> dist/v1.1.0/*
    ```
    The dry run prints the files; read the list before the real run.
 

@@ -28,8 +28,35 @@ final class PluginViewModel: ObservableObject {
             case "delete-rows": "Confirm Delete Rows"
             case "end-session": "Confirm End Session"
             case "run-statements": "Confirm Run Statements"
-            default: "Confirm"
+            default: Self.question(text) ?? "Confirm"
             }
+        }
+        /// The text under the title: for a plain confirmation that opens with a question, what follows it.
+        var detail: String {
+            guard kind == "other", let q = Self.question(text) else { return text }
+            return String(text.trimmingCharacters(in: .whitespaces).dropFirst(q.count)).trimmingCharacters(in: .whitespaces)
+        }
+        /// The confirm button: the question's verb ("Suspend", "Shut Down") when there is one (design audit U90).
+        var action: String { kind == "other" ? Self.verb(text) ?? "Confirm" : "Confirm" }
+
+        // Design audit U90, same rules as Windows ConfirmWording.cs: a plain confirmation that opens with a short
+        // question ("Suspend web?") uses it as the title and its verb as the button.
+        static let maxTitle = 80, maxVerb = 24
+        static let particles: Set<String> = ["down", "off", "on", "up", "out", "back"]
+        static func question(_ text: String) -> String? {
+            let t = text.trimmingCharacters(in: .whitespaces)
+            guard let end = t.firstIndex(of: "?") else { return nil }
+            let head = t[..<end]
+            guard !head.isEmpty, head.count + 1 <= maxTitle, !head.contains("\n"), !head.contains(". ") else { return nil }
+            return String(t[...end])
+        }
+        static func verb(_ text: String) -> String? {
+            guard let q = question(text) else { return nil }
+            let words = q.dropLast().split(separator: " ").map(String.init)
+            guard let first = words.first else { return nil }
+            var v = first.prefix(1).uppercased() + first.dropFirst()
+            if words.count > 2, particles.contains(words[1].lowercased()) { v += " " + words[1].prefix(1).uppercased() + words[1].dropFirst() }
+            return v.count <= maxVerb ? v : nil
         }
         let id: Int
         let kind: String
@@ -89,10 +116,28 @@ final class PluginViewModel: ObservableObject {
     /// The library the entry belongs to (set when opened on an entry).
     private(set) var library: Library?
     @Published private(set) var nodes: [Node] = []
+
+    /// True when a banner in the view already carries `text` (U77: the plugin repeats a refusal in its own banner).
+    func showsBanner(_ text: String) -> Bool {
+        let wanted = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return nodes.contains { n in
+            guard n.kind == "banner", let shown = (n.value as? [String: Any])?["text"] as? String else { return false }
+            let s = shown.lowercased()
+            return !wanted.isEmpty && (s.contains(wanted) || wanted.contains(s))
+        }
+    }
     /// When the plugin last set a loaded view (shown as "Updated hh:mm" beside Refresh).
     @Published private(set) var updatedAt: Date?
+    /// The shown tab of each tabs node (by tab node id); absent means the first.
+    @Published var shownTab: [Int: Int] = [:]
     @Published private(set) var dialogs: [Dialog] = []
-    @Published var confirm: Confirm?
+    /// The confirmation on screen. Further ones wait in `queuedConfirms` until the shown alert sheet has ended
+    /// (`confirmSheetEnded`): presenting a new alert while the last one's sheet was still closing crashed AppKit's
+    /// dialog bridge (SIGSEGV, pve05 rollback then delete, MAC-RC-1.1 B1).
+    @Published private(set) var confirm: Confirm?
+    private var queuedConfirms: [Confirm] = []
+    /// Set by `PluginConfirmHost` while its alert sheet is on screen or closing.
+    var confirmSheetBusy = false
     @Published private(set) var ended: String?
     @Published var message: String?
     @Published private(set) var rows: [Int: [[Any?]]] = [:]
@@ -224,6 +269,10 @@ final class PluginViewModel: ObservableObject {
                 updatedAt = Date()
             }
             reloadTables(in: list)
+            // Plugin set-view reload (1.1): a new view reloads the trees that already loaded, so new data shows
+            // without reopening. A tree still waiting on its first answer is left alone: clearing its ask made the
+            // VMware library tree hang on Windows (e1f282927). Windows: PluginViewModel.cs set-view.
+            reloadTrees(in: list.filter { hasLoaded(tree: $0.id) })
         case "patch-view":
             guard (u["view"] as? Int) == Self.firstView else { return }
             let upsert = Self.parse(u["upsert"])
@@ -243,7 +292,7 @@ final class PluginViewModel: ObservableObject {
             // The environment class is shown only when set: "unclassified" says nothing.
             let env = (e?["environment"] as? String).flatMap { $0.isEmpty || $0 == "unclassified" ? nil : $0 }
             let entry = (e?["name"] as? String).map { n in [n, env].compactMap { $0 }.joined(separator: " · ") }
-            confirm = Confirm(id: req, kind: u["kind"] as? String ?? "other", text: u["text"] as? String ?? "", entry: entry)
+            enqueueConfirm(Confirm(id: req, kind: u["kind"] as? String ?? "other", text: u["text"] as? String ?? "", entry: entry))
         case "open-request":
             guard let req = u["request"] as? Int, let host = u["host"] as? String, let port = u["port"] as? Int else { return }
             let e = u["entry"] as? [String: Any]
@@ -392,9 +441,27 @@ final class PluginViewModel: ObservableObject {
         send(["type": "cancel", "view": Self.firstView])
     }
 
+    /// Answers `c` once; a stale answer (another confirmation is current) is ignored.
     func answer(_ c: Confirm, confirmed: Bool) {
+        guard confirm?.id == c.id else { return }
         confirm = nil
         send(["type": "confirm", "request": c.id, "confirmed": confirmed])
+        if !confirmSheetBusy { showNextConfirm() }
+    }
+
+    /// The alert sheet has ended: the next queued confirmation may be shown.
+    func confirmSheetEnded() {
+        confirmSheetBusy = false
+        showNextConfirm()
+    }
+
+    private func enqueueConfirm(_ c: Confirm) {
+        if confirm == nil && !confirmSheetBusy { confirm = c } else { queuedConfirms.append(c) }
+    }
+
+    private func showNextConfirm() {
+        guard confirm == nil, !confirmSheetBusy, !queuedConfirms.isEmpty else { return }
+        confirm = queuedConfirms.removeFirst()
     }
 
     /// The user's answer to the open sheet. `route` is `entry` or `direct`.
@@ -411,7 +478,13 @@ final class PluginViewModel: ObservableObject {
     }
 
     /// The user selected table rows: their keys go to the plugin.
+    /// The selected rows of each table, by node (the table draws them with the native highlight, also when the UI
+    /// driver selects).
+    @Published var rowSelection: [Int: Set<Int>] = [:]
+
     func selectRows(node: Int, _ indexes: Set<Int>) {
+        guard rowSelection[node] != indexes else { return }
+        rowSelection[node] = indexes
         let keys = rowKeys[node] ?? []
         let picked = indexes.sorted().compactMap { $0 < keys.count && !keys[$0].isEmpty ? keys[$0] : nil }
         input(node: node, ["kind": "selected", "keys": picked])
@@ -470,12 +543,19 @@ final class PluginViewModel: ObservableObject {
         for id in Set(list.filter { $0.kind == "tree" }.map(\.id)) { askChildren(node: id, parent: nil) }
     }
 
+    /// Whether `tree` has any children or refusal cached (an answered ask).
+    func hasLoaded(tree: Int) -> Bool {
+        let prefix = "\(tree)/"
+        return children.keys.contains { $0.hasPrefix(prefix) } || childRefusals.keys.contains { $0.hasPrefix(prefix) }
+    }
+
     private func reloadTables(in list: [Node]) {
         for n in list where n.kind == "table" {
             rows[n.id] = nil
             rowKeys[n.id] = nil
             totals[n.id] = nil
             rowRefusals[n.id] = nil
+            rowSelection[n.id] = nil
             askTarget = askTarget.filter { !($0.value.node == n.id && $0.value.parent == nil) }
             if view != nil { askRows(node: n.id, offset: 0) }
         }

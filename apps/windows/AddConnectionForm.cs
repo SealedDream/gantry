@@ -6,8 +6,8 @@ using Microsoft.UI.Xaml.Controls;
 namespace Bastion.Shell;
 
 /// <summary>
-/// The "New connection" dialog body: Name across the top, then Protocol | Host and Port | User name, each message
-/// under the field it is about. Built in code so the form stays next to its validation: pressing Create with a
+/// The "New Connection" dialog body: Name across the top, then Type | Host, Port | User, Password, each message
+/// under the field it is about. Built in code so the form stays next to its validation: pressing Add Connection with a
 /// missing field keeps the dialog open and says what is missing.
 /// </summary>
 public sealed class AddConnectionForm
@@ -20,7 +20,7 @@ public sealed class AddConnectionForm
     ];
 
     private readonly TextBox _name = new() { Header = "Name", PlaceholderText = "web-1", IsSpellCheckEnabled = false };
-    private readonly ComboBox _protocol = new() { Header = "Protocol", HorizontalAlignment = HorizontalAlignment.Stretch };
+    private readonly ComboBox _protocol = new() { Header = "Type", HorizontalAlignment = HorizontalAlignment.Stretch };
     // PLUG-08-WIN: the built-in protocols, then the installed plugins' connection types (PostgreSQL, Proxmox VE, ...).
     private readonly (string Id, string Label)[] _options;
     private readonly IReadOnlyList<PluginTypeDto> _pluginTypes;
@@ -28,7 +28,9 @@ public sealed class AddConnectionForm
     // A TextBox, not a NumberBox: the NumberBox template made the first sheet of a session measure for 256 ms
     // (q-kern-1), over the 80 ms sheet budget. Validate() already checks the typed text for 1-65535.
     private readonly TextBox _port = new() { Header = "Port", IsSpellCheckEnabled = false, HorizontalAlignment = HorizontalAlignment.Stretch, InputScope = NumberScope() };
-    private readonly TextBox _user = new() { Header = "User name (optional)", IsSpellCheckEnabled = false };
+    private readonly TextBox _user = new() { Header = "User", PlaceholderText = "Optional", IsSpellCheckEnabled = false };
+    // As on the Mac (NewConnectionForm.swift, parity row 11): saved encrypted with the connection (inline secret).
+    private readonly PasswordBox _password = new() { Header = "Password", PlaceholderText = "Optional — saved encrypted" };
     private readonly ComboBox _shell = new() { Header = "Shell", HorizontalAlignment = HorizontalAlignment.Stretch, Visibility = Visibility.Collapsed };
     private readonly CheckBox _showHelpers = new() { Content = "Show helper distributions (docker-desktop)", Visibility = Visibility.Collapsed };
     private readonly Lazy<IReadOnlyList<WslDistro>> _distros;
@@ -60,6 +62,12 @@ public sealed class AddConnectionForm
     /// <summary>null = the protocol's default port.</summary>
     public int? PortValue => int.TryParse(_port.Text.Trim(), out var p) ? p : null;
     public string? UserName => IsLocal || PluginType is not null || string.IsNullOrWhiteSpace(_user.Text) ? null : _user.Text.Trim();
+    /// <summary>The typed password, or null when none (or a local shell, which signs in as you).</summary>
+    public string? Password => !TakesPassword || _password.Password.Length == 0 ? null : _password.Password;
+    /// <summary>Forget the typed password once it has been read.</summary>
+    public void ClearPassword() => _password.Password = "";
+    /// <summary>As the Mac's takesPassword: protocols that sign in with a user name and password, and plugin types.</summary>
+    private bool TakesPassword => Protocol is "ssh" or "rdp" or "vnc" || PluginType is not null;
     private bool IsLocal => Protocol == "local";
     /// <summary>The <c>local.shell</c> to store for a local shell connection; null for other protocols.</summary>
     public string? Shell => IsLocal && _shell.SelectedIndex >= 0 ? _shellOptions[_shell.SelectedIndex].Id : null;
@@ -84,15 +92,20 @@ public sealed class AddConnectionForm
         Body = new Grid { ColumnSpacing = Ui.Double("Space12"), RowSpacing = Ui.Double("Space12") };
         Body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(Ui.Double("FieldNarrowWidth")) });
         Body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        for (var i = 0; i < 4; i++) Body.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        for (var i = 0; i < 5; i++) Body.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
 
         Place(new StackPanel { Children = { _name, _nameError.Element } }, row: 0, column: 0, span: 2);
         Place(_protocol, row: 1, column: 0);
         Place(_hostField = new StackPanel { Children = { _host, _hostError.Element } }, row: 1, column: 1);
         Place(_portField = new StackPanel { Children = { _port, _portError.Element } }, row: 2, column: 0);
         Place(_user, row: 2, column: 1);
+        Place(_password, row: 3, column: 0, span: 2);
+        // Automation names kept from before the Mac labels (suites find the fields by them).
+        AutomationProperties.SetName(_protocol, "Protocol");
+        AutomationProperties.SetName(_user, "User name (optional)");
+        AutomationProperties.SetName(_password, "Password");
         Place(new StackPanel { Spacing = Ui.Double("Space8"), Children = { _shell, _showHelpers } }, row: 1, column: 1);
-        Place(_telnetSlot, row: 3, column: 0, span: 2);
+        Place(_telnetSlot, row: 4, column: 0, span: 2);
         AutomationProperties.SetName(_shell, "Shell");
         AutomationProperties.SetName(_showHelpers, "Show helper distributions");
         _showHelpers.Click += (_, _) => FillShells(Shell);
@@ -147,6 +160,8 @@ public sealed class AddConnectionForm
         _hostField.Visibility = _portField.Visibility = remote;
         // A plugin entry's login is a saved credential (the core releases it to the plugin), so no user name here.
         _user.Visibility = local || PluginType is not null ? Visibility.Collapsed : Visibility.Visible;
+        _password.Visibility = TakesPassword ? Visibility.Visible : Visibility.Collapsed;
+        _password.Header = PluginType is null ? "Password" : "Secret";
         _shell.Visibility = local ? Visibility.Visible : Visibility.Collapsed;
         _showHelpers.Visibility = local && _distros.Value.Any(d => d.Hidden) ? Visibility.Visible : Visibility.Collapsed;
         _hostError.Hide();

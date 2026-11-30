@@ -13,7 +13,6 @@
     <Grid.RowDefinitions>
         <RowDefinition Height="Auto" />
         <RowDefinition Height="*" />
-        <RowDefinition Height="Auto" />
     </Grid.RowDefinitions>
     <Grid Padding="{StaticResource InspectorHeaderPadding}" BorderBrush="{ThemeResource DividerBrush}" BorderThickness="{StaticResource BottomDividerThickness}"
           ColumnSpacing="{StaticResource Space8}">
@@ -44,23 +43,17 @@
                         ToolTipService.ToolTip="More actions" AutomationProperties.Name="More actions">
                     <FontIcon Glyph="{StaticResource GlyphMore}" FontFamily="{StaticResource SymbolFontFamily}" FontSize="{StaticResource IconSize}" />
                     <Button.Flyout>
-                        <MenuFlyout x:Name="InspectorMoreMenu" x:FieldModifier="internal" Placement="BottomEdgeAlignedRight" />
+                        <MenuFlyout x:Name="InspectorMoreMenu" x:FieldModifier="internal" Placement="BottomEdgeAlignedRight" ShouldConstrainToRootBounds="False" />
                     </Button.Flyout>
                 </Button>
             </StackPanel>
         </StackPanel>
         <Button x:Name="HideInspectorButton" x:FieldModifier="internal" Grid.Column="1" Style="{StaticResource SubtleButtonStyle}" VerticalAlignment="Top"
-                ToolTipService.ToolTip="Hide the details pane" AutomationProperties.Name="Hide details pane">
+                ToolTipService.ToolTip="Hide Inspector" AutomationProperties.Name="Hide Inspector">
             <FontIcon Glyph="{StaticResource GlyphClose}" FontFamily="{StaticResource SymbolFontFamily}" FontSize="{StaticResource SmallIconSize}" />
         </Button>
     </Grid>
     <ScrollViewer x:Name="InspectorScroll" x:FieldModifier="internal" Grid.Row="1" VerticalScrollBarVisibility="Hidden">
         <StackPanel x:Name="InspectorBody" x:FieldModifier="internal" Padding="{StaticResource InspectorBodyPadding}" />
     </ScrollViewer>
-    <StackPanel x:Name="InspectorFooter" x:FieldModifier="internal" Grid.Row="2" Padding="{StaticResource InspectorHeaderPadding}" Spacing="{StaticResource Space4}"
-                BorderBrush="{ThemeResource DividerBrush}" BorderThickness="{StaticResource TopDividerThickness}" Visibility="Collapsed"
-                AutomationProperties.Name="Connection history">
-        <TextBlock x:Name="LastConnectedText" x:FieldModifier="internal" Style="{StaticResource CaptionSecondaryTextStyle}" TextTrimming="CharacterEllipsis" />
-        <TextBlock x:Name="LastResultText" x:FieldModifier="internal" Style="{StaticResource CaptionSecondaryTextStyle}" TextTrimming="CharacterEllipsis" />
-    </StackPanel>
 </Grid>

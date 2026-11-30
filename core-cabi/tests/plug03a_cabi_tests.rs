@@ -23,7 +23,7 @@ fn tree_json_marks_an_unknown_entry_and_the_abi_version_is_unchanged() {
     let path = dir.path().join("library.json");
     std::fs::write(&path, LIBRARY).unwrap();
     unsafe {
-        assert_eq!(bastion_abi_version(), 149, "PLUG-03a added a JSON field only; 96 is A1-CORE-01, 97 is CABI-97, 101 is SEC-07, 103 is LOG-CORE-01-WIRING, 104 is A1-CORE-01-FU3, 105 is A1-CORE-02, 106 is LOG-01, 107 is LIB-01, 108 is A1-CORE-01-FU5, 109 is B4-FOLDER-CONNECT-ALL-FU1, 111 is PLUG-02c, 112 is SSH-IMPORT-FORWARDS, 114 is B10, 115 is W11-TERM-SEARCH, 116 is B7-CORE, 117 is B9, 118 is B11, 119 is B14, 120 is PLUG-04b part 2, 121 is custom properties, 122 is item icon, 123 is audit log, 124 is TERMINAL-WAKE, 125 is WIN-LIB-FIRST-SCREEN, 126 is B3-BULK-EDIT, 127 is B8-KEEPASS-IMPORT, 128 is B5-TASK-HOOKS-WIN, 129 is RDP-VNC-FIT, 130 is B15-NATIVE core, 131 is TAGS, 132 is TERM-MARKS, 133 is PAR-WIN-D close check, 134 is PAR-WIN-D carry-over, 135 is PAR-WIN-D task ask, 136 is PLUG-06c, 137 is PLUG-VIEW-CABI, 138 is LOG-CORE-02, 139 is PLUG-08-WIN, 140 is PLUG-OPEN-WIN, 141 is PLUG API 1.3, 142 is PVE-TLS, 143 is UI-06, 144 is PVE-AUTH, 145 is START-WINDOW, 146 is LOG-ERRCODES, 147 is PLUG-EXEC-01, 149 is PLUG-SAVE-CONN");
+        assert_eq!(bastion_abi_version(), bastion_cabi::ABI_VERSION, "PLUG-03a added a JSON field only: the version is whatever the crate declares, not a new one");
         let mut err: *mut c_char = null_mut();
         let lib = bastion_library_open(CString::new(path.to_str().unwrap()).unwrap().as_ptr(), &mut err);
         assert!(!lib.is_null() && err.is_null(), "an unknown connection type is not corruption");

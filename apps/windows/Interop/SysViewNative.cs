@@ -3,11 +3,16 @@ using System.Text.Json;
 
 namespace Bastion.Shell.Interop;
 
-public sealed record SysServiceDto(string Name, string Description, string State, string Sub, string StartType);
+public sealed record SysServiceDto(string Name, string Description, string State, string Sub, string StartType, string Load = "");
 
 public sealed record SysProcessDto(uint Pid, string User, double? CpuPercent, double? CpuSeconds, ulong MemBytes, string Name);
 
-public sealed record SysEventDto(string Cursor, string Time, string Level, string Source, string Message);
+public sealed record SysEventDto(string Cursor, string Time, string Level, string Source, string Message)
+{
+    /// <summary>Windows event ID; empty on Linux. Core field `event_id` (UI-7).</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("event_id")]
+    public string EventId { get; init; } = "";
+}
 
 public sealed record SysViewInfoDto(string Os, string View);
 

@@ -3,7 +3,7 @@
 //! thread. With "Reconnect automatically" on, an SSH browser whose connection dropped dials again
 //! (brokered leases only, strict host keys) on its next call.
 use std::path::Path;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use bastion_core::ftps::Ftps;
@@ -92,21 +92,29 @@ impl Target<'_> {
         })
     }
 
-    /// `upload`, reporting the bytes sent so far. SFTP reports after every chunk; SCP and FTPS
-    /// copy in one call, so they report once, at the end.
-    fn upload_progress(&mut self, local: &Path, remote: &str, overwrite: bool, progress: &(dyn Fn(u64) + Sync)) -> FfiResult<u64> {
+    /// `upload`, reporting the bytes sent so far and stopping when `cancel` is set. SFTP reports
+    /// and checks after every chunk and before the commit; SCP and FTPS copy in one call, so they
+    /// check only before starting and report once, at the end (a cancel during the call lets it
+    /// finish, and the true result is returned).
+    fn upload_progress(&mut self, local: &Path, remote: &str, overwrite: bool, progress: &(dyn Fn(u64) + Sync), cancel: &AtomicBool) -> FfiResult<u64> {
         if let Target::Sftp(s) = self {
-            return Ok(RUNTIME.block_on(s.upload_with_progress(local, remote, overwrite, progress))?);
+            return Ok(RUNTIME.block_on(s.upload_cancellable(local, remote, overwrite, progress, cancel))?);
+        }
+        if cancel.load(Ordering::Acquire) {
+            return Err(bastion_core::error::CoreError::Cancelled.into());
         }
         let n = self.upload(local, remote, overwrite)?;
         progress(n);
         Ok(n)
     }
 
-    /// `download`, reporting the bytes received so far (per chunk over SFTP, once otherwise).
-    fn download_progress(&mut self, remote: &str, local: &Path, overwrite: bool, progress: &(dyn Fn(u64) + Sync)) -> FfiResult<u64> {
+    /// `download`, as `upload_progress`.
+    fn download_progress(&mut self, remote: &str, local: &Path, overwrite: bool, progress: &(dyn Fn(u64) + Sync), cancel: &AtomicBool) -> FfiResult<u64> {
         if let Target::Sftp(s) = self {
-            return Ok(RUNTIME.block_on(s.download_with_progress(remote, local, overwrite, progress))?);
+            return Ok(RUNTIME.block_on(s.download_cancellable(remote, local, overwrite, progress, cancel))?);
+        }
+        if cancel.load(Ordering::Acquire) {
+            return Err(bastion_core::error::CoreError::Cancelled.into());
         }
         let n = self.download(remote, local, overwrite)?;
         progress(n);
@@ -331,6 +339,17 @@ impl FilesBrowser {
         self.call(false, |t| t.upload(Path::new(&local), &remote, overwrite))
     }
 
+    /// `upload` that stops when `cancel` is set (ER-C04): over SFTP between chunks and before the
+    /// commit, leaving `remote` as it was and failing with "cancelled". Once committed it is Ok.
+    pub fn upload_cancellable(&self, local: String, remote: String, overwrite: bool, cancel: Arc<TransferCancel>) -> FfiResult<u64> {
+        self.call(false, |t| t.upload_progress(Path::new(&local), &remote, overwrite, &|_| {}, &cancel.flag))
+    }
+
+    /// `download` that stops when `cancel` is set, as `upload_cancellable`.
+    pub fn download_cancellable(&self, remote: String, local: String, overwrite: bool, cancel: Arc<TransferCancel>) -> FfiResult<u64> {
+        self.call(false, |t| t.download_progress(&remote, Path::new(&local), overwrite, &|_| {}, &cancel.flag))
+    }
+
     pub fn download(&self, remote: String, local: String, overwrite: bool) -> FfiResult<u64> {
         self.call(false, |t| t.download(&remote, Path::new(&local), overwrite))
     }
@@ -434,13 +453,49 @@ mod tests {
     }
 }
 
+/// A stop signal for one transfer attempt (ER-C04). The host makes one per attempt and calls
+/// `cancel` from any thread; the copy sees it before its next chunk and before committing.
+#[derive(uniffi::Object, Default)]
+pub struct TransferCancel {
+    flag: AtomicBool,
+}
+
+#[uniffi::export]
+impl TransferCancel {
+    #[uniffi::constructor]
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self::default())
+    }
+
+    pub fn cancel(&self) {
+        self.flag.store(true, Ordering::Release);
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.flag.load(Ordering::Acquire)
+    }
+}
+
+/// A flag nobody sets, for the copies without a cancel.
+static NEVER: AtomicBool = AtomicBool::new(false);
+
 /// Transfers with byte progress, for the C ABI (not exported through UniFFI: a Rust closure).
 impl FilesBrowser {
     pub fn upload_progress(&self, local: &str, remote: &str, overwrite: bool, progress: &(dyn Fn(u64) + Sync)) -> FfiResult<u64> {
-        self.call(false, |t| t.upload_progress(Path::new(local), remote, overwrite, progress))
+        self.upload_progress_cancellable(local, remote, overwrite, progress, &NEVER)
     }
 
     pub fn download_progress(&self, remote: &str, local: &str, overwrite: bool, progress: &(dyn Fn(u64) + Sync)) -> FfiResult<u64> {
-        self.call(false, |t| t.download_progress(remote, Path::new(local), overwrite, progress))
+        self.download_progress_cancellable(remote, local, overwrite, progress, &NEVER)
+    }
+
+    /// `upload_progress` that stops when `cancel` is set (see [`TransferCancel`]).
+    pub fn upload_progress_cancellable(&self, local: &str, remote: &str, overwrite: bool, progress: &(dyn Fn(u64) + Sync), cancel: &AtomicBool) -> FfiResult<u64> {
+        self.call(false, |t| t.upload_progress(Path::new(local), remote, overwrite, progress, cancel))
+    }
+
+    /// `download_progress` that stops when `cancel` is set.
+    pub fn download_progress_cancellable(&self, remote: &str, local: &str, overwrite: bool, progress: &(dyn Fn(u64) + Sync), cancel: &AtomicBool) -> FfiResult<u64> {
+        self.call(false, |t| t.download_progress(remote, Path::new(local), overwrite, progress, cancel))
     }
 }
