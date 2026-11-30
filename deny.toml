@@ -16,6 +16,7 @@ ignore = [
   { id = "RUSTSEC-2026-0374", reason = "basic-toml unmaintained: build-time only (askama_derive in UniFFI binding generation). Review 2027-02-01" },
   { id = "RUSTSEC-2026-0441", reason = "pin-utils archived: via async-dnssd (RDP discovery), pin_mut! only, no vulnerability. Review 2027-02-01" },
   { id = "RUSTSEC-2023-0089", reason = "atomic-polyfill unmaintained: via heapless; native atomics on shipped targets. Review 2027-02-01" },
+  { id = "RUSTSEC-2026-0543", reason = "chrono unmaintained: no vulnerability; via keepass (import), russh-sftp and suppaftp, date fields only. Review 2027-02-01" },
 ]
 
 [licenses]

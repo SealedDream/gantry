@@ -5,6 +5,7 @@ set -eu
 cd "$(dirname "$0")/.."
 sh scripts/audit-deps.sh
 sh scripts/deny.sh
-sh scripts/audit-npm.sh
+# The npm audit covers the Tauri front end only; the public export ships neither.
+if [ -f scripts/audit-npm.sh ] && [ -d ui-tauri ]; then sh scripts/audit-npm.sh; else echo "npm audit skipped: no ui-tauri in this tree"; fi
 python3 scripts/notices.py --check
 sh scripts/sbom.sh
