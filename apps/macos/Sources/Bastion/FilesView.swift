@@ -3,7 +3,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 import BastionCore
 
-/// SFTP browser for one session: navigate, upload, download, rename, new folder. Files and folders
+/// SFTP browser for one session: navigate, upload, download, rename, delete, new folder. Files and folders
 /// can be dropped in from Finder and dragged out to it; folders copy recursively through the
 /// transfer queue. Every call runs off the main thread; failures are shown inline and never ignored.
 struct FilesView: View {
@@ -27,6 +27,7 @@ struct FilesView: View {
     @State private var status: String?
     @State private var isError = false
     @State private var renaming: RemoteFile?
+    @State private var deleting: RemoteFile?
     @State private var newName = ""
     @State private var creatingFolder = false
     @State private var editing: RemoteEditDocument?
@@ -63,6 +64,12 @@ struct FilesView: View {
         .onReceive(NotificationCenter.default.publisher(for: .filesDrop)) { n in
             if let urls = n.object as? [URL] { upload(urls) }
         }
+        #if BASTION_TEST_HOOKS
+        .onReceive(NotificationCenter.default.publisher(for: .filesDelete)) { n in
+            // Driver: a name opens the confirm the way More › Delete does; nil answers it with Delete.
+            if let name = n.object as? String { deleting = entries.first { $0.name == name } } else if let f = deleting { deleting = nil; delete(f) }
+        }
+        #endif
         .onReceive(NotificationCenter.default.publisher(for: .filesExport)) { n in
             if let (names, dir) = n.object as? ([String], URL) { download(entries.filter { names.contains($0.name) }, into: dir) }
         }
@@ -70,6 +77,10 @@ struct FilesView: View {
         .alert("Rename", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
             TextField("New name", text: $newName)
             Button("Rename") { if let f = renaming { rename(f, to: newName) } }
+            Button("Cancel", role: .cancel) {}
+        }
+        .alert(deleting.map(deletePrompt) ?? "Delete?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } })) {
+            Button("Delete", role: .destructive) { if let f = deleting { delete(f) } }
             Button("Cancel", role: .cancel) {}
         }
         .alert("New Folder", isPresented: $creatingFolder) {
@@ -106,19 +117,16 @@ struct FilesView: View {
             Button("Edit", systemImage: "square.and.pencil") { if let f = selectedFile { edit(f) } }
                 .disabled(selectedFile.map { $0.kind != "file" } ?? true)
                 .iconTip("Edit this text file on the server")
-            Menu {
-                Button("Rename…", systemImage: "pencil") {
-                    if let f = selectedFile { newName = f.name; renaming = f }
-                }
+            // Rename and Delete were a More menu; a borderless Menu draws a 20x14 pop-up whatever its
+            // frame or style, so they are icon buttons with the 24 pt target (layout-fit SMALL).
+            Button("Rename…", systemImage: "pencil") { if let f = selectedFile { newName = f.name; renaming = f } }
                 .disabled(selectedFile == nil)
-            } label: {
-                Label("More", systemImage: "ellipsis")
-            }
-            .menuIndicator(.hidden)
-            .menuStyle(.borderlessButton)
-            .fixedSize()
-            .iconTip("More: Rename")
-            .accessibilityIdentifier("sftp-more")
+                .iconTip("Rename")
+                .accessibilityIdentifier("sftp-rename")
+            Button("Delete…", systemImage: "trash") { if let f = selectedFile { deleting = f } }
+                .disabled(selectedFile == nil)
+                .iconTip("Delete")
+                .accessibilityIdentifier("sftp-delete")
         }
         .disabled(busy)
         .labelStyle(.iconHitTarget)
@@ -151,11 +159,13 @@ struct FilesView: View {
             }
             if names.count == 1, let f = entries.first(where: { $0.id == names.first }) {
                 Button("Rename…") { newName = f.name; renaming = f }
+                Button("Delete…") { deleting = f }
             }
         } primaryAction: { names in
             guard let name = names.first, let f = entries.first(where: { $0.id == name }) else { return }
             if f.kind == "dir" { navigate(to: remotePath(path, f.name)) } else if f.kind == "file" { edit(f) }
         }
+        .onDeleteCommand { if let f = selectedFile, !busy { deleting = f } }
         .onDrop(of: [.fileURL], isTargeted: $dropTargeted) { providers in
             dropIn(providers)
             return true
@@ -290,6 +300,22 @@ struct FilesView: View {
         }
     }
 
+    private func deletePrompt(_ f: RemoteFile) -> String {
+        f.kind == "dir" ? "Delete folder \(f.name) and everything in it?" : "Delete \(f.name)?"
+    }
+
+    /// Deletes one entry (a folder with its contents), as Windows' More › Delete does.
+    private func delete(_ f: RemoteFile) {
+        let dir = path
+        let isDir = f.kind == "dir"
+        Task {
+            await run(done: isDir ? "Deleted folder \(f.name)" : "Deleted \(f.name)") {
+                _ = try browser.remove(path: remotePath(dir, f.name), isDir: isDir)
+                return (dir, try browser.list(path: dir))
+            }
+        }
+    }
+
     private func makeFolder(_ name: String) {
         guard isValidName(name) else { return report("A name cannot be empty or contain “/”.") }
         let dir = path
@@ -342,6 +368,7 @@ extension Notification.Name {
     static let filesDrop = Notification.Name("BastionFilesDrop")
     /// Download `([names], folder URL)` from the open folder, as Download does (UI driver).
     static let filesExport = Notification.Name("BastionFilesExport")
+    static let filesDelete = Notification.Name("BastionFilesDelete")
 }
 
 extension RemoteFile: Identifiable {

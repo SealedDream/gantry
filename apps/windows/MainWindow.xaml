@@ -114,26 +114,26 @@
                                         <local:AppIcon Kind="Folder" Visibility="{x:Bind FolderVisibility}" />
                                     </Grid>
                                     <Grid Grid.Column="1" VerticalAlignment="Center">
-                                        <TextBlock Text="{x:Bind Name}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Visibility="{x:Bind PlainNameVisibility}" />
+                                        <TextBlock Text="{x:Bind Name}" Style="{StaticResource SidebarRowTextStyle}" Visibility="{x:Bind PlainNameVisibility}" />
                                         <!-- UI-01: the name in the core's text-safe tone of the identity colour (plain in high contrast). -->
-                                        <TextBlock Text="{x:Bind Name}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Visibility="{x:Bind TintedNameVisibility}"
+                                        <TextBlock Text="{x:Bind Name}" Style="{StaticResource SidebarRowTextStyle}" Visibility="{x:Bind TintedNameVisibility}"
                                                    Foreground="{x:Bind NameBrush}" />
                                         <TextBlock Text="{x:Bind Name}" VerticalAlignment="Center" Style="{StaticResource SectionHeaderTextStyle}" Visibility="{x:Bind GroupVisibility}"
                                                    AutomationProperties.HeadingLevel="Level2" />
                                     </Grid>
                                     <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="{StaticResource Space8}" Margin="0,0,6,0" VerticalAlignment="Center">
                                         <!-- VAULT-TOLERANT-01: "Unsupported" after a credential a newer version saved (part of the row's name for UIA). -->
-                                        <TextBlock Text="{x:Bind Badge}" VerticalAlignment="Center" Foreground="{ThemeResource TextSecondaryBrush}"
+                                        <TextBlock Text="{x:Bind Badge}" Style="{StaticResource SidebarRowMetaTextStyle}"
                                                    Visibility="{x:Bind BadgeVisibility}" AutomationProperties.AccessibilityView="Raw" />
                                         <!-- Per-host colour (core host_color, own or a folder's): a small dot, like the Mac and Tauri badge. -->
                                         <Ellipse Width="8" Height="8" VerticalAlignment="Center" Fill="{x:Bind HostColorBrush}" Visibility="{x:Bind HostColorVisibility}"
                                                  local:LazyToolTip.Text="{x:Bind HostColorLabel}" AutomationProperties.Name="{x:Bind HostColorLabel}" AutomationProperties.AutomationId="HostColorBadge" />
                                         <!-- UI-05: a collapsed connection with open sessions shows their count, "build-01 (3)". -->
-                                        <TextBlock Text="{x:Bind CountText, Mode=OneWay}" VerticalAlignment="Center" Foreground="{ThemeResource TextSecondaryBrush}"
+                                        <TextBlock Text="{x:Bind CountText, Mode=OneWay}" Style="{StaticResource SidebarRowMetaTextStyle}"
                                                    Visibility="{x:Bind CountVisibility, Mode=OneWay}" AutomationProperties.AccessibilityView="Raw" AutomationProperties.AutomationId="SessionCount" />
                                         <!-- A folder's connections at any depth, "2/5" while collapsed with connected items inside (Mac OutlineCell). -->
-                                        <TextBlock Text="{x:Bind FolderCountText, Mode=OneWay}" VerticalAlignment="Center" Style="{StaticResource CaptionTextBlockStyle}" local:LazyToolTip.Text="{x:Bind FolderCountTip, Mode=OneWay}"
-                                                   Foreground="{ThemeResource TextSecondaryBrush}" Visibility="{x:Bind FolderCountVisibility}"
+                                        <TextBlock Text="{x:Bind FolderCountText, Mode=OneWay}" Style="{StaticResource SidebarRowMetaTextStyle}" local:LazyToolTip.Text="{x:Bind FolderCountTip, Mode=OneWay}"
+                                                   Visibility="{x:Bind FolderCountVisibility}"
                                                    AutomationProperties.AccessibilityView="Raw" AutomationProperties.AutomationId="FolderConnectedCount" />
                                         <!-- PLUG-03a: a type this build does not know. The core's text, also in the row's help text and name. -->
                                         <FontIcon Glyph="{StaticResource GlyphInfo}" FontFamily="{StaticResource SymbolFontFamily}" FontSize="{StaticResource SmallIconSize}"
@@ -351,20 +351,20 @@
             <!-- PageCard: a full page, or (ShowSheet) a centred sheet over a scrim with a footer, as the Mac's manager sheets. -->
             <Border x:Name="PageCard" Grid.Column="1" Background="{ThemeResource LayerBackgroundBrush}" BorderBrush="{ThemeResource DividerBrush}"
                     BorderThickness="{StaticResource LayerBorderThickness}" CornerRadius="{StaticResource LayerCornerRadius}">
-                <Grid>
+                <local:CardGroup AutomationProperties.AutomationId="PageCard">
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="*" />
                         <RowDefinition Height="Auto" />
                     </Grid.RowDefinitions>
-                    <Grid Padding="{StaticResource InspectorHeaderPadding}" BorderBrush="{ThemeResource DividerBrush}" BorderThickness="{StaticResource BottomDividerThickness}"
+                    <Grid x:Name="PageHeader" Padding="{StaticResource InspectorHeaderPadding}" BorderBrush="{ThemeResource DividerBrush}" BorderThickness="{StaticResource BottomDividerThickness}"
                           ColumnSpacing="{StaticResource Space8}">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*" />
                             <ColumnDefinition Width="Auto" />
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
-                        <TextBlock x:Name="PageTitle" Style="{StaticResource SubtitleTextStyle}" VerticalAlignment="Center" AutomationProperties.HeadingLevel="Level1" />
+                        <TextBlock x:Name="PageTitle" AutomationProperties.AutomationId="PageTitle" Style="{StaticResource TitleTextStyle}" VerticalAlignment="Center" AutomationProperties.HeadingLevel="Level1" />
                         <ContentControl x:Name="PageActions" Grid.Column="1" IsTabStop="False" VerticalAlignment="Center" />
                         <Button x:Name="PageClose" AutomationProperties.AutomationId="PageClose" Grid.Column="2" Style="{StaticResource SubtleButtonStyle}" VerticalAlignment="Center" Click="PageClose_Click"
                                 ToolTipService.ToolTip="Close (Esc)" AutomationProperties.Name="Close page">
@@ -385,6 +385,7 @@
                         </Grid>
                     </ScrollViewer>
                     <Grid x:Name="PageFooter" Grid.Row="2" Visibility="Collapsed" Padding="{StaticResource InspectorHeaderPadding}" ColumnSpacing="{StaticResource Space8}"
+                          Background="{ThemeResource DialogCommandBackgroundBrush}" CornerRadius="{StaticResource DialogBottomCornerRadius}"
                           BorderBrush="{ThemeResource DividerBrush}" BorderThickness="{StaticResource TopDividerThickness}">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*" />
@@ -393,14 +394,14 @@
                         <StackPanel x:Name="PageFooterLeft" Orientation="Horizontal" Spacing="{StaticResource Space8}" VerticalAlignment="Center" />
                         <StackPanel x:Name="PageFooterRight" Grid.Column="1" Orientation="Horizontal" Spacing="{StaticResource Space8}" VerticalAlignment="Center" />
                     </Grid>
-                </Grid>
+                </local:CardGroup>
             </Border>
         </Grid>
 
         <!-- In-window modal instead of ContentDialog (see MainWindow.xaml.cs). Laid out like the Windows 11 dialog:
              content on the dialog surface, a command row below a divider, Cancel and the accent action side by side. -->
         <local:ModalSurface x:Name="ModalHost" Grid.RowSpan="2" Visibility="Collapsed" Background="{ThemeResource ScrimBrush}" TabFocusNavigation="Cycle">
-            <Border x:Name="ModalCard" Width="{StaticResource DialogWidth}" MinWidth="{StaticResource DialogMinWidth}" MaxWidth="{StaticResource DialogMaxWidth}"
+            <Border x:Name="ModalCard" AutomationProperties.AutomationId="ModalCard" Width="{StaticResource DialogWidth}" MinWidth="{StaticResource DialogMinWidth}" MaxWidth="{StaticResource DialogMaxWidth}"
                     HorizontalAlignment="Center" VerticalAlignment="Center" Margin="{StaticResource DialogOuterMargin}" CornerRadius="{StaticResource RadiusLarge}"
                     Background="{ThemeResource DialogCommandBackgroundBrush}" BorderBrush="{ThemeResource DialogStrokeBrush}" BorderThickness="{StaticResource HairlineThickness}"
                     AutomationProperties.AutomationControlType="Window">
@@ -421,7 +422,15 @@
                             <RowDefinition Height="Auto" />
                             <RowDefinition Height="*" />
                         </Grid.RowDefinitions>
-                        <TextBlock x:Name="ModalTitle" Style="{StaticResource SubtitleTextStyle}" TextWrapping="Wrap" AutomationProperties.HeadingLevel="Level1" />
+                        <!-- V13-WIN-TASKS: the title row has a header slot (Triggers' Import/Export "…") at the right. -->
+                        <Grid ColumnSpacing="{StaticResource Space8}">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock x:Name="ModalTitle" Style="{StaticResource TitleTextStyle}" TextWrapping="Wrap" AutomationProperties.HeadingLevel="Level1" VerticalAlignment="Center" />
+                            <ContentControl x:Name="ModalHeaderSlot" Grid.Column="1" IsTabStop="False" VerticalAlignment="Center" />
+                        </Grid>
                         <TextBlock x:Name="ModalCaption" Grid.Row="1" Style="{StaticResource CaptionSecondaryTextStyle}" Margin="{StaticResource DialogCaptionMargin}"
                                    TextTrimming="CharacterEllipsis" Visibility="Collapsed" />
                         <ContentControl x:Name="ModalBody" Grid.Row="2" Margin="{StaticResource DialogBodyMargin}" HorizontalContentAlignment="Stretch" IsTabStop="False" />

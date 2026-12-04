@@ -75,9 +75,13 @@ public sealed partial class MainWindow
     internal async Task ManageTemplatesAsync()
     {
         if (_modal is not null) return;
-        var form = new TemplatesForm(_library);
+        // V13 layout audit (b+c): with no templates the body is one empty state across the width (no disabled form, no
+        // Delete, no Save); with templates the list fills the dialog's height (fill) and Delete sits under it.
+        var form = new TemplatesForm(_library,
+            SheetEmptyState("GlyphDocument", "No templates", "Right-click a connection, then Save as template."));
         // U38: Save is a footer button beside Done (it keeps the dialog open); Delete is a quiet icon under the list.
-        await ShowModal("Templates", form.Body, primary: "Done", cancel: null, validate: form.SaveIfChanged, focus: form.List, wide: true, extra: form.SaveButton);
+        await ShowModal("Templates", form.Body, primary: "Done", cancel: null, validate: form.SaveIfChanged, focus: form.List, wide: true,
+            extra: form.SaveButton, fill: form.HasTemplates);
         if (form.Changed) SaveLibrary();
     }
 }
@@ -154,12 +158,18 @@ internal sealed class TemplatesForm
     /// <summary>The footer's Save (ShowModal extra): saves the selected template and keeps the dialog open.</summary>
     public Button SaveButton => _save;
 
-    public ListView List { get; } = new() { SelectionMode = ListViewSelectionMode.Single, Height = 220 };
+    public ListView List { get; } = new() { SelectionMode = ListViewSelectionMode.Single, MinHeight = Ui.Double("ListFillMinHeight") };
     public Grid Body { get; }
     public bool Changed { get; private set; }
+    public bool HasTemplates => _templates.Count > 0;
+    private readonly Grid _split;
+    private readonly FrameworkElement _empty;
 
-    public TemplatesForm(LibraryClient library)
+    public TemplatesForm(LibraryClient library, FrameworkElement empty)
     {
+        _empty = empty;
+        _empty.VerticalAlignment = VerticalAlignment.Center;
+        AutomationProperties.SetAutomationId(_empty, "TemplatesEmpty");
         _library = library;
         ToolTipService.SetToolTip(_host, "Computer name or URL. $Token$ allowed.");
         ToolTipService.SetToolTip(_port, "Number or $Token$. Empty: protocol default.");
@@ -167,18 +177,19 @@ internal sealed class TemplatesForm
         AutomationProperties.SetName(_delete, "Delete");
         var fields = new StackPanel { Spacing = Ui.Double("Space8"), Children = { _name, _host, _port, _user, _notes, _error.Element } };
         var left = new Grid { RowSpacing = Ui.Double("Space4") };
-        left.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        left.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
         left.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         left.Children.Add(List);
         Grid.SetRow(_delete, 1);
         _delete.HorizontalAlignment = HorizontalAlignment.Left;
         left.Children.Add(_delete);
-        Body = new Grid { ColumnSpacing = Ui.Double("Space16") };
-        Body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        Body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(2, GridUnitType.Star) });
+        _split = new Grid { ColumnSpacing = Ui.Double("Space16") };
+        _split.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        _split.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(2, GridUnitType.Star) });
         Grid.SetColumn(fields, 1);
-        Body.Children.Add(left);
-        Body.Children.Add(fields);
+        _split.Children.Add(left);
+        _split.Children.Add(fields);
+        Body = new Grid { Children = { _split, _empty } };
         List.SelectionChanged += (_, _) => Load();
         _save.Click += (_, _) => Save();
         _delete.Click += (_, _) => Delete();
@@ -193,6 +204,9 @@ internal sealed class TemplatesForm
         List.ItemsSource = _templates.Select(t => t.Name).ToList();
         var at = _templates.FindIndex(t => t.Id == select);
         List.SelectedIndex = _templates.Count == 0 ? -1 : Math.Max(0, at);
+        _split.Visibility = HasTemplates ? Visibility.Visible : Visibility.Collapsed;
+        _empty.Visibility = HasTemplates ? Visibility.Collapsed : Visibility.Visible;
+        _save.Visibility = _split.Visibility;
         Load();
     }
 

@@ -172,6 +172,66 @@ pub unsafe extern "C" fn bastion_personal_unlock(p: *const BastionPersonal, pass
     })
 }
 
+/// V13-HELLO-KEY: `{"enrolled","salt","challenge","documentKey"}` (base64) for Personal; `documentKey` is
+/// true when Windows Hello is on for it. `fresh` != 0 for a new Hello credential. Free with `bastion_string_free`.
+///
+/// # Safety
+/// `p` live; `err` NULL or writable.
+#[no_mangle]
+pub unsafe extern "C" fn bastion_personal_hello_challenge_json(p: *const BastionPersonal, fresh: i32, err: *mut *mut c_char) -> *mut c_char {
+    use base64::Engine;
+    guarded(err, null_mut(), || {
+        let c = personal(p)?.hello_challenge(fresh != 0).map_err(|e| e.to_string())?;
+        let b64 = base64::engine::general_purpose::STANDARD;
+        Ok(to_c(json!({ "bound": c.bound, "enrolled": c.enrolled, "salt": b64.encode(&c.salt), "challenge": b64.encode(&c.challenge), "documentKey": c.document_key }).to_string()))
+    })
+}
+
+/// # Safety
+/// `ptr` NULL or `len` readable bytes.
+unsafe fn bytes<'a>(ptr: *const u8, len: usize, what: &str) -> Result<&'a [u8], String> {
+    if ptr.is_null() || len == 0 {
+        return Err(format!("{what} is required"));
+    }
+    Ok(std::slice::from_raw_parts(ptr, len))
+}
+
+/// V13-HELLO-KEY: bind Windows Hello to Personal (needs the master password set and Personal unlocked).
+///
+/// # Safety
+/// `p` live; `salt`/`sig` point to their lengths; `err` NULL or writable.
+#[no_mangle]
+pub unsafe extern "C" fn bastion_personal_hello_enable(p: *const BastionPersonal, salt: *const u8, salt_len: usize, sig: *const u8, sig_len: usize, err: *mut *mut c_char) -> i32 {
+    guarded(err, -1, || {
+        personal(p)?.hello_enable(bytes(salt, salt_len, "salt")?, bytes(sig, sig_len, "signature")?).map_err(|e| e.to_string())?;
+        set_ok()
+    })
+}
+
+/// V13-HELLO-KEY: turn Windows Hello off for Personal (the password stays).
+///
+/// # Safety
+/// `p` live; `err` NULL or writable.
+#[no_mangle]
+pub unsafe extern "C" fn bastion_personal_hello_disable(p: *const BastionPersonal, err: *mut *mut c_char) -> i32 {
+    guarded(err, -1, || {
+        personal(p)?.hello_disable().map_err(|e| e.to_string())?;
+        set_ok()
+    })
+}
+
+/// V13-HELLO-KEY: unlock Personal with a Windows Hello signature. -1 when it does not open; the password still works.
+///
+/// # Safety
+/// `p` live; `sig` points to `sig_len` bytes; `err` NULL or writable.
+#[no_mangle]
+pub unsafe extern "C" fn bastion_personal_unlock_hello(p: *const BastionPersonal, sig: *const u8, sig_len: usize, err: *mut *mut c_char) -> i32 {
+    guarded(err, -1, || {
+        personal(p)?.unlock_hello(bytes(sig, sig_len, "signature")?).map_err(|e| e.to_string())?;
+        set_ok()
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use std::ffi::CString;

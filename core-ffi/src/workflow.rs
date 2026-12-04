@@ -505,12 +505,19 @@ mod tests {
     fn the_owners_proxy_command_pattern_goes_through_the_jump_host_in_the_apps_path() {
         let (d, lib) = owner_library();
         let jump = vec![("10.1.0.1".to_string(), "user1".to_string())];
-        for alias in ["app-c", "db.c", "web-t", "server-2", "team-c"] {
+        for alias in ["app-c", "team-c"] {
             assert_eq!(hops(&d, &lib, alias).unwrap(), jump, "{alias}: ProxyCommand ssh -qAW through jump-box1");
+        }
+        // B8 (coordinator 2026-12-03): db.c, web-t and server-2 resolve exactly as app-c (same HostName, Port and
+        // ProxyCommand), so they are one session named app-c and kept as its aliases. tt1-t differs (`!tt*-t`).
+        let names = lib.with_doc(|doc| Ok(doc.connections().into_iter().map(|c| (c.connection.name.clone(), c.connection.metadata.get("Aliases").cloned())).collect::<Vec<_>>())).unwrap();
+        assert!(names.contains(&("app-c".to_string(), Some("db.c web-t server-2".to_string()))), "{names:?}");
+        for folded in ["db.c", "web-t", "server-2"] {
+            assert!(!names.iter().any(|(n, _)| n == folded), "{folded} is an alias of app-c, not a session: {names:?}");
         }
         assert_eq!(hops(&d, &lib, "pj-host").unwrap(), jump, "ProxyJump");
         assert_eq!(hops(&d, &lib, "nest-c").unwrap(), vec![jump[0].clone(), ("target.lab".into(), "user1".into())], "nested");
-        assert!(hops(&d, &lib, "tt1-t").unwrap().is_empty(), "!tt*-t: direct");
+        assert!(hops(&d, &lib, "tt1-t").unwrap().is_empty(), "!tt*-t: its own session, direct");
         assert!(hops(&d, &lib, "jump-box1").unwrap().is_empty());
         let err = hops(&d, &lib, "nc-host").unwrap_err().to_string();
         assert!(err.contains("does not run"), "an unmappable ProxyCommand is refused, not dialled directly: {err}");

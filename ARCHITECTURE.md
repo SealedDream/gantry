@@ -1,7 +1,7 @@
 # Architecture — Gantry
 
 ## Decision summary
-**One shared Rust core, four apps:** Native Mac, Native Windows, Tauri Mac and Tauri Windows. The goal is the same features in all four (owner, 2026-11-10; `docs/tasks/PARITY.md`). Work goes to the two native apps first and reaches Tauri after they are proven.
+**One Rust core, two native apps:** Native Mac and Native Windows (release gate, owner 2026-11-23). The Tauri apps (Mac, Windows) are paused; parity rules: `docs/tasks/PARITY.md`.
 
 The two native apps:
 

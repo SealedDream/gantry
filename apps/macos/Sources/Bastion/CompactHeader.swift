@@ -185,14 +185,24 @@ struct CompactSidebarHeader: ViewModifier {
     @Environment(Commands.self) private var commands
     @Environment(SettingsModel.self) private var settings
     private var shown: Bool { commands.tree.libraryShown(autoHide: settings.value("tree.auto-hide") == "true") }
+    /// V13-SPEED-FIX-MAC: the switcher's form, wide only once the column has slid open. A wide item (96 pt and up)
+    /// mounted at the start of the open slide did not fit the column's still-narrow toolbar section, and AppKit held it
+    /// and the sidebar separator in » for 15 to 29 ticks of every open. Closing narrows it at once.
+    @State private var wide: Bool?
+    private var switcherWide: Bool { wide ?? shown }
+    /// The column's slide (`DS.Motion.panel`, 0.3 s) and one frame.
+    private static let wideAfter: Duration = .milliseconds(320)
+    /// Reduce Motion: the column fades in (`DS.Motion.reducedFade`, 0.1 s) instead of sliding.
+    private static let wideAfterFade: Duration = .milliseconds(120)
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var switcher: some View {
         // A new identity per 4 pt of sidebar width: NSToolbar keeps an item's first measured size.
         // And one each time it lands in »: off the bar it never reports a new size, so it
         // stayed there with the inspector toggle (owner round 4, item 16).
-        LibrarySwitcher(libraryShown: shown, squeeze: CGFloat(remeasures) * LibrarySwitcher.squeezeStep)
+        LibrarySwitcher(libraryShown: switcherWide, squeeze: CGFloat(remeasures) * LibrarySwitcher.squeezeStep)
             // Bounded: at the minimum width a picker still in » stays there rather than rebuild forever.
             .background(OverflowRemeasure { if remeasures < Self.maxRemeasures { remeasures += 1 } })
-            .id("\(shown)-\(Int(sessions.sidebarWidth / 4))-\(remeasures)")
+            .id("\(switcherWide)-\(Int(sessions.sidebarWidth / 4))-\(remeasures)")
     }
 
     func body(content: Content) -> some View {
@@ -201,6 +211,13 @@ struct CompactSidebarHeader: ViewModifier {
             .toolbar(removing: compact ? .sidebarToggle : nil)
             // A new sidebar width measures from the full width again.
             .onChange(of: Int(sessions.sidebarWidth / 4)) { _, _ in remeasures = 0 }
+            // Re-keyed on every change of `shown`, so SwiftUI cancels the previous wait.
+            .task(id: shown) {
+                guard shown else { wide = false; return }
+                try? await Task.sleep(for: reduceMotion ? Self.wideAfterFade : Self.wideAfter)
+                guard !Task.isCancelled else { return }
+                wide = true
+            }
             .toolbar {
                 // No library switcher on the start window: nothing of the library before a document is open.
                 if compact && DocumentGate.shared.isOpen {

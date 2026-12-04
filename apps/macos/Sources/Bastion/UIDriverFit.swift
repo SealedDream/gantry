@@ -155,6 +155,64 @@ extension Driver {
             split.layoutSubtreeIfNeeded()
             await settle(0.5)
             write("INSPECTOR-WIDTH \(arg) -> \(Int(split.arrangedSubviews[n - 1].frame.width)) pt")
+        case "tree-rows-min":
+            // `tree-rows-min <n>` (V13-TREE-150): FAIL unless the Library outline shows at least min(n, its connection
+            // rows) whole connection rows (no headings or folders), inside its visible area and above the sections.
+            guard let outline, let clip = outline.enclosingScrollView?.contentView, let w = outline.window else { write("FAIL TREE-ROWS no outline"); return true }
+            let connections = (0..<outline.numberOfRows).filter { r in
+                if let node = outline.item(atRow: r) as? OutlineNode, case .connection = node.kind { return true } else { return false }
+            }
+            // The visible part in window coordinates, cut at the top of the first section frame below it.
+            var seen = clip.convert(clip.bounds, to: nil)
+            for name in ["application-section", "credentials-section"] {
+                guard let v = DriverEvents.headerViews[name]?.view, v.window === w else { continue }
+                let f = v.convert(v.bounds, to: nil)
+                if f.maxY < seen.maxY, f.maxY > seen.minY { seen = NSRect(x: seen.minX, y: f.maxY, width: seen.width, height: seen.maxY - f.maxY) }
+            }
+            let whole = connections.filter { seen.contains(outline.convert(outline.rect(ofRow: $0), to: nil).insetBy(dx: 1, dy: 1)) }.count
+            let want = min(Int(arg) ?? 5, connections.count)
+            write("\(whole >= want ? "" : "FAIL ")TREE-ROWS \(whole) whole connection rows of \(connections.count) (want >= \(want)) visible \(Int(seen.height)) pt row \(Int(outline.rowHeight)) pt zoom \(UIZoom.shared.percent)%")
+        case "sidebar-section":
+            // `sidebar-section application|credentials open|closed` (V13-TREE-150): fold or open a section from its
+            // heading's stored state, as its chevron does.
+            let p = arg.split(separator: " ").map(String.init)
+            guard p.count == 2, ["application", "credentials"].contains(p[0]), ["open", "closed"].contains(p[1]) else { write("FAIL SIDEBAR-SECTION \(arg)"); return true }
+            UserDefaults.standard.set(p[1] == "open", forKey: "sidebar.\(p[0]).expanded")
+            await settle(0.8)
+            write("SIDEBAR-SECTION \(arg)")
+        case "sidebar-sections":
+            // `sidebar-sections` (V13-TREE-150): each shown section (Application, Credentials) is inside the window with
+            // its measured header and, while open, at least one measured row below it (it scrolls the rest); none vanished.
+            guard let w = outline?.window else { write("FAIL SIDEBAR-SECTIONS no window"); return true }
+            let win = w.contentView?.bounds ?? .zero
+            var parts: [String] = [], ok = true
+            for key in ["application", "credentials"] {
+                let name = "\(key)-section"
+                guard let v = DriverEvents.headerViews[name]?.view, v.window === w else { parts.append("\(name) not shown"); if key == "credentials" { ok = false }; continue }
+                let f = v.convert(v.bounds, to: nil)
+                let fits = win.insetBy(dx: -1, dy: -1).contains(f)
+                // Measured, not fixed: the header's own height, plus one row while the section is open. The row is the
+                // first row's frame (Tasks, the Unlock row) or, for an open vault, its list's row height.
+                let header = DriverEvents.headerViews["\(key)-header"]?.view.map { $0.convert($0.bounds, to: nil).height } ?? 0
+                let open = UserDefaults.standard.object(forKey: "sidebar.\(key).expanded") as? Bool ?? true
+                var row: CGFloat = 0
+                if open {
+                    if let r = DriverEvents.headerViews["\(key)-first-row"]?.view, r.window === w { row = r.frame.height }
+                    // The frame marker is a leaf view: find the vault's list by where it sits (inside this section's frame).
+                    else if let list = (w.contentView?.superview ?? w.contentView)?.allSubviews(of: NSOutlineView.self)
+                                .first(where: { $0 !== outline && f.intersects($0.enclosingScrollView.map { $0.convert($0.bounds, to: nil) } ?? .zero) }) {
+                        row = list.rowHeight + list.intercellSpacing.height
+                    }
+                }
+                let need = header + row
+                let tall = header > 0 && f.height >= need - 1
+                // V13-SECTION-HEADER (review of #1719): the header is one Library outline row tall, at least 24 pt.
+                let outlineRow = (outline?.rowHeight ?? 0) + (outline?.intercellSpacing.height ?? 0)
+                let headerFits = header >= 24 && abs(header - max(24, outlineRow)) <= 2
+                ok = ok && fits && tall && headerFits
+                parts.append("\(name) \(Int(f.height)) pt (header \(Int(header)) + row \(Int(row)), outline row \(Int(outlineRow)))\(fits ? "" : " OUTSIDE")\(tall ? "" : " SHORT")\(headerFits ? "" : " HEADER-HEIGHT")")
+            }
+            write("\(ok ? "" : "FAIL ")SIDEBAR-SECTIONS \(parts.joined(separator: ", ")) zoom \(UIZoom.shared.percent)%")
         case "term-pty": await termPty()
         default: return false
         }

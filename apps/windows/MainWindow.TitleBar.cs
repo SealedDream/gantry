@@ -61,8 +61,9 @@ public sealed partial class MainWindow
             if (File.Exists(path))
             {
                 w.AppWindow.SetIcon(path);
-                var big = LoadImageFile(IntPtr.Zero, path, ImageIcon, 0, 0, LrDefaultSize | LrLoadFromFile);
-                var small = LoadImageFile(IntPtr.Zero, path, ImageIcon, 16, 16, LrLoadFromFile);
+                var (bigPx, smallPx) = IconSizes(hwnd);
+                var big = LoadImageFile(IntPtr.Zero, path, ImageIcon, bigPx, bigPx, LrLoadFromFile);
+                var small = LoadImageFile(IntPtr.Zero, path, ImageIcon, smallPx, smallPx, LrLoadFromFile);
                 if (big != IntPtr.Zero) SendMessage(hwnd, WmSetIcon, IconBig, big);
                 if (small != IntPtr.Zero) SendMessage(hwnd, WmSetIcon, IconSmall, small);
                 AppLog.Info($"window icon: hwnd 0x{hwnd:X} file {Path.GetFileName(path)} big 0x{big:X} small 0x{small:X}; WM_GETICON now 0x{SendMessage(hwnd, WmGetIcon, IconBig, IntPtr.Zero):X}");
@@ -77,15 +78,32 @@ public sealed partial class MainWindow
         SetIconFromExe(hwnd);
     }
 
-    private const uint WmSetIcon = 0x0080, ImageIcon = 1, LrDefaultSize = 0x40, LrShared = 0x8000, LrLoadFromFile = 0x10, WmGetIcon = 0x007F;
+    /// <summary>
+    /// The big and small icon sizes for the window's own monitor DPI (V13-B10). LR_DEFAULTSIZE and a fixed 16 px small
+    /// icon gave the 96-DPI images at 125 % and 150 %, which Windows then stretched or drew below the slot's size, so the
+    /// taskbar and Alt+Tab icon looked smaller than other apps'. The .ico carries 16 to 256 px; each size here picks one.
+    /// </summary>
+    internal static (int Big, int Small) IconSizes(IntPtr hwnd)
+    {
+        var dpi = Math.Max(96u, GetDpiForWindow(hwnd));
+        var big = GetSystemMetricsForDpi(SmCxIcon, dpi);
+        var small = GetSystemMetricsForDpi(SmCxSmIcon, dpi);
+        return (big > 0 ? big : 32, small > 0 ? small : 16);
+    }
+
+    private const int SmCxIcon = 11, SmCxSmIcon = 49;
+    [DllImport("user32.dll")] private static extern int GetSystemMetricsForDpi(int index, uint dpi);
+
+    private const uint WmSetIcon = 0x0080, ImageIcon = 1, LrShared = 0x8000, LrLoadFromFile = 0x10, WmGetIcon = 0x007F;
     private const int IconSmall = 0, IconBig = 1, AppIconResourceId = 32512; // the id the SDK gives ApplicationIcon
 
     /// <summary>Sets the window's big and small icons from the exe's own icon resource (shared handles: never freed).</summary>
     internal static void SetIconFromExe(IntPtr hwnd)
     {
         var module = GetModuleHandle(null);
-        var big = LoadImage(module, AppIconResourceId, ImageIcon, 0, 0, LrDefaultSize | LrShared);
-        var small = LoadImage(module, AppIconResourceId, ImageIcon, 16, 16, LrShared);
+        var (bigPx, smallPx) = IconSizes(hwnd);
+        var big = LoadImage(module, AppIconResourceId, ImageIcon, bigPx, bigPx, LrShared);
+        var small = LoadImage(module, AppIconResourceId, ImageIcon, smallPx, smallPx, LrShared);
         if (big == IntPtr.Zero && small == IntPtr.Zero)
         {
             System.Diagnostics.Debug.WriteLine($"Gantry: no icon resource in Gantry.exe (error {Marshal.GetLastWin32Error()})");
@@ -101,10 +119,47 @@ public sealed partial class MainWindow
     [DllImport("user32.dll", EntryPoint = "LoadImageW", CharSet = CharSet.Unicode, SetLastError = true)] private static extern IntPtr LoadImageFile(IntPtr instance, string name, uint type, int cx, int cy, uint flags);
     [DllImport("user32.dll")] private static extern IntPtr SendMessage(IntPtr hwnd, uint msg, nint wParam, IntPtr lParam);
 
+    /// <summary>
+    /// Content into the title bar; called before the first frame (V13-STARTUP-FLASH). Failure keeps the standard one.
+    /// SetTitleBar waits for InitTitleBar: <c>Toolbar</c> builds the title bar on first use (WIN-COLD-LIGHT), and until
+    /// then the system's default drag region covers the top of the window.
+    /// </summary>
+    private void ExtendTitleBar()
+    {
+        try
+        {
+            ExtendsContentIntoTitleBar = true;
+            AppWindow.TitleBar.PreferredHeightOption = TitleBarHeightOption.Tall;
+            _titleBarExtended = true; // both steps; a partial failure is retried by InitTitleBar
+        }
+        catch (Exception e) when (e is COMException or InvalidOperationException or ArgumentException) { CrashLog.Write(e); }
+    }
+
+    private bool _titleBarExtended;
+
+    private static IntPtr _classBrush;
+
+    /// <summary>
+    /// Before Activate (V13-STARTUP-FLASH): the HWND's class background in the window's theme colour. Until XAML's first
+    /// frame Windows fills the client area with it; the default is white, a white flash on a dark window (Windows 10 .141).
+    /// One brush per process, never freed (the class keeps using it).
+    /// </summary>
+    internal void PaintClassBackground()
+    {
+        if (Ui.HighContrast) return;
+        if (Ui.ThemeColor(RootTheme == ElementTheme.Dark ? "Dark" : "Light", "LayerBackgroundBrush") is not { } c) return;
+        var colorRef = (uint)(c.R | (c.G << 8) | (c.B << 16));
+        if (_classBrush == IntPtr.Zero) _classBrush = CreateSolidBrush(colorRef);
+        if (_classBrush != IntPtr.Zero) SetClassLongPtr(Hwnd, GclpHbrBackground, _classBrush);
+    }
+
+    private const int GclpHbrBackground = -10;
+    [DllImport("gdi32.dll")] private static extern IntPtr CreateSolidBrush(uint color);
+    [DllImport("user32.dll", EntryPoint = "SetClassLongPtrW")] private static extern IntPtr SetClassLongPtr(IntPtr hwnd, int index, IntPtr value);
+
     private void InitTitleBar()
     {
-        ExtendsContentIntoTitleBar = true;
-        AppWindow.TitleBar.PreferredHeightOption = TitleBarHeightOption.Tall;
+        if (!_titleBarExtended) ExtendTitleBar();
         SetTitleBar(Toolbar);
         Toolbar.SizeChanged += OnToolbarLayout;
         Toolbar.LayoutUpdated += OnToolbarLayout;
@@ -196,7 +251,8 @@ public sealed partial class MainWindow
         {
             // Row 0 is the caption band: as tall as the caption buttons, so its controls centre on them (OFF-CENTRE: with
             // the tabs on row 1, an Auto row 0 was only as tall as its buttons and sat 3 px above Minimize's centre).
-            Toolbar.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto, MinHeight = Ui.Double("TitleBarHeight") });
+            // 48 / zoom: the caption buttons do not zoom (V13-OFFCENTRE, MainWindow.Zoom.cs).
+            Toolbar.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto, MinHeight = CaptionBandHeight });
             Toolbar.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         }
         Grid.SetRow(TabBar, inTitleBar ? 0 : 1);

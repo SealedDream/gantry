@@ -68,6 +68,16 @@
     <!-- PerfEvents (ETW markers for WPR/WPA) needs EventSource kept by the trimmer; owner builds keep the default (off). -->
     <EventSourceSupport>true</EventSourceSupport>
   </PropertyGroup>
+  <!-- V13-MSIX: the Microsoft Store build (-p:BastionStore=true). The Store updates the app, so the in-app updater and Check
+       for Updates are compiled out (StoreBuild.cs). STORE-BUILD.txt next to Gantry.exe marks it: package-windows.ps1 puts
+       such a folder only into the MSIX (-Msix), never into the setup or the zip. -->
+  <PropertyGroup Condition="'$(BastionStore)' == 'true'">
+    <DefineConstants>$(DefineConstants);BASTION_STORE</DefineConstants>
+  </PropertyGroup>
+  <Target Name="BastionStoreMarker" AfterTargets="Build;Publish" Condition="'$(BastionStore)' == 'true'">
+    <WriteLinesToFile File="$(OutDir)STORE-BUILD.txt" Lines="Microsoft Store build: no in-app updater. Package only with package-windows.ps1 -Msix." Overwrite="true" />
+    <WriteLinesToFile File="$(PublishDir)STORE-BUILD.txt" Lines="Microsoft Store build: no in-app updater. Package only with package-windows.ps1 -Msix." Overwrite="true" Condition="'$(PublishDir)' != ''" />
+  </Target>
   <Target Name="BastionTestHooksMarker" AfterTargets="Build" Condition="'$(BastionTestHooks)' == 'true'">
     <WriteLinesToFile File="$(OutDir)TEST-HOOKS-BUILD.txt" Lines="Test build with BASTION_TEST_HOOKS: never give this to the owner or ship it." Overwrite="true" />
   </Target>

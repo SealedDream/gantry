@@ -157,6 +157,7 @@ public sealed partial class DocumentClient : IDisposable
         Ok(DocumentNative.bastion_document_set_password(Live, secret.Pointer, (nuint)len, out var err), err, "could not set the password");
     }
 
+    /// <summary>Turn Windows Hello off. Turning it on is key-bound: <see cref="EnableHelloKey"/> (the core refuses on here).</summary>
     public void SetHello(bool on) => Ok(DocumentNative.bastion_document_set_biometric(Live, on ? 1 : 0, out var err), err, "could not change Windows Hello");
 
     /// <summary>Preview (<paramref name="apply"/> false) or import a document into the Personal library (no secrets come along).</summary>

@@ -603,6 +603,12 @@ pub struct SessionManager {
     supervised: Mutex<Vec<tokio::sync::mpsc::UnboundedSender<SessionEvent>>>,
     /// Bumped by `lock_credentials`; objects holding typed logins (MultiExec) compare it (F05).
     credentials_epoch: std::sync::atomic::AtomicU64,
+    /// SSH connections of open terminals by connection id, so a per-connection tool (Services,
+    /// Processes, Event log) runs on the session already signed in instead of asking again (B9).
+    /// Weak: a closed terminal drops its connection; dead entries are pruned on use.
+    /// Each entry carries the credentials epoch at sign-in: after Lock Credentials no new tool
+    /// borrows a connection signed in before the lock (it signs in, which the lock refuses).
+    open_ssh: Mutex<Vec<(String, u64, std::sync::Weak<Mutex<Arc<SshSession>>>)>>,
 }
 
 /// Dials prepared connections through the orchestrator; shared with supervisors for reconnects.
@@ -755,7 +761,7 @@ impl SessionManager {
         std::fs::create_dir_all(&data_dir).map_err(CoreError::from)?;
         let broker = Arc::new(Broker::for_policy(crate::policy::effective_or_default(), Arc::new(SystemClock)));
         let dialer = Arc::new(Dialer { data_dir: data_dir.clone(), broker, audit_lock: tokio::sync::Mutex::new(()) });
-        Ok(Arc::new(SessionManager { data_dir, dialer, vault: Mutex::new(None), vaultwarden: Mutex::new(None), supervised: Mutex::new(Vec::new()), credentials_epoch: Default::default() }))
+        Ok(Arc::new(SessionManager { data_dir, dialer, vault: Mutex::new(None), vaultwarden: Mutex::new(None), supervised: Mutex::new(Vec::new()), credentials_epoch: Default::default(), open_ssh: Mutex::new(Vec::new()) }))
     }
 
     /// The system is about to sleep: supervised terminals with automatic reconnect drop their
@@ -951,6 +957,22 @@ impl SessionManager {
 }
 
 impl SessionManager {
+    pub(crate) fn register_open_ssh(&self, connection_id: &str, slot: &SshSlot) {
+        let mut list = self.open_ssh.lock().unwrap_or_else(|e| e.into_inner());
+        list.retain(|(_, _, w)| w.strong_count() > 0);
+        list.push((connection_id.to_string(), self.credentials_epoch(), Arc::downgrade(slot)));
+    }
+
+    /// The live SSH connection of an open terminal on `connection_id`, newest first; `None`
+    /// when no terminal on it is open, its transport has closed, or it was signed in before
+    /// the last Lock Credentials.
+    pub(crate) fn open_ssh_session(&self, connection_id: &str) -> Option<Arc<SshSession>> {
+        let mut list = self.open_ssh.lock().unwrap_or_else(|e| e.into_inner());
+        list.retain(|(_, _, w)| w.strong_count() > 0);
+        let epoch = self.credentials_epoch();
+        list.iter().rev().filter(|(id, signed_in, _)| id == connection_id && *signed_in == epoch).filter_map(|(_, _, w)| w.upgrade()).map(|slot| slot.lock().unwrap_or_else(|e| e.into_inner()).clone()).find(|s| !s.is_closed())
+    }
+
     /// Where a connect to `connection_id` with `login` is recorded; `None` while the history
     /// is off (or the id is not one, which the connect itself reports).
     fn activity_sink(&self, library: &Library, connection_id: &str, login: &SshLogin) -> Option<ActivitySink> {
@@ -987,7 +1009,7 @@ impl SessionManager {
     /// sign-in. Any other failure (an unknown or changed host key, the network) stops at once. A
     /// user name the user typed is kept; one that was the refused credential's own follows the
     /// next login.
-    fn with_fallback<T>(&self, library: &Arc<Library>, connection_id: &str, username: String, login: SshLogin, mut attempt: impl FnMut(String, SshLogin) -> FfiResult<T>) -> FfiResult<T> {
+    pub(crate) fn with_fallback<T>(&self, library: &Arc<Library>, connection_id: &str, username: String, login: SshLogin, mut attempt: impl FnMut(String, SshLogin) -> FfiResult<T>) -> FfiResult<T> {
         let rest = self.fallback_logins(library, connection_id, &login);
         let own = self.login_username(&login, String::new()).unwrap_or_default();
         let follows = username.trim().is_empty() || username == own;
@@ -1013,6 +1035,7 @@ impl SessionManager {
         let forwards = Arc::new(parse_id(connection_id).map(ForwardSet::for_connection).unwrap_or_default());
         crate::forwards::start_with_connection(library, connection_id, &session, &forwards);
         let slot: SshSlot = Arc::new(Mutex::new(session));
+        self.register_open_ssh(connection_id, &slot);
         let policy = ReconnectPolicy::from_settings(&prepared.conn.settings);
         let siblings: Siblings = Arc::default();
         let supervision = self.supervise(policy, prepared, inner.clone(), slot.clone(), siblings.clone(), forwards.clone(), end, record);

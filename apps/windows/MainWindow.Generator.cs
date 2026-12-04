@@ -94,13 +94,15 @@ internal sealed class PasswordGeneratorPanel
         VerticalAlignment = VerticalAlignment.Center,
     };
     private readonly TextBlock _lengthValue = Ui.Text("", "BodyTextBlockStyle");
-    private readonly TextBox _result = new()
+    // V13 layout audit (d): the password is a selectable mono line on a quiet field surface with Copy inside it,
+    // not a read-only TextBox. It wraps rather than scrolls so long passwords stay fully visible.
+    private readonly TextBlock _result = new()
     {
-        IsReadOnly = true, IsSpellCheckEnabled = false, TextWrapping = TextWrapping.Wrap, MinHeight = 44,
-        FontFamily = new Microsoft.UI.Xaml.Media.FontFamily("Consolas"), FontSize = 14,
+        IsTextSelectionEnabled = true, TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center,
+        FontFamily = Ui.Mono(), FontSize = Ui.Double("MonoFontSize"),
     };
     private readonly TextBlock _strength = Ui.Text("", "CaptionSecondaryTextStyle");
-    private readonly Button _copy = new() { Content = "Copy" };
+    private readonly Button _copy = new Button { Content = "Copy" }.Quiet("GlyphCopy", "Copy");
     private readonly Action<string> _onCopy;
 
     public StackPanel Body { get; }
@@ -125,16 +127,38 @@ internal sealed class PasswordGeneratorPanel
         var lengthLabel = Ui.Text("Length", "BodyTextBlockStyle");
         lengthLabel.VerticalAlignment = VerticalAlignment.Center;
         var lengthRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = Ui.Double("Space12"), Children = { lengthLabel, _length, _lengthValue } };
-        var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = Ui.Double("Space8"), Children = { again, _copy } };
-        Body = new StackPanel { Spacing = Ui.Double("Space12"), Children = { _result, lengthRow, _strength, buttons } };
+        var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = Ui.Double("Space8"), Children = { again } };
+        Body = new StackPanel { Spacing = Ui.Double("Space12"), Children = { OutputField(), lengthRow, _strength, buttons } };
         Generate();
+    }
+
+    /// <summary>The output line: password (star) and the Copy icon, on the quiet field fill with the small radius.</summary>
+    private Border OutputField()
+    {
+        var grid = new Grid { ColumnSpacing = Ui.Double("Space8") };
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        _copy.VerticalAlignment = VerticalAlignment.Center;
+        Grid.SetColumn(_copy, 1);
+        grid.Children.Add(_result);
+        grid.Children.Add(_copy);
+        var field = new Border
+        {
+            Child = grid, CornerRadius = Ui.Radius("RadiusSmall"),
+            Padding = new Thickness(Ui.Double("Space12"), Ui.Double("Space4"), Ui.Double("Space4"), Ui.Double("Space4")),
+        };
+        void Paint() => field.Background = Ui.Brush(field, "QuietFillBrush");
+        field.Loaded += (_, _) => Paint();
+        field.ActualThemeChanged += (_, _) => Paint();
+        AutomationProperties.SetName(field, "Password output");
+        return field;
     }
 
     private void Generate()
     {
         var length = (int)Math.Round(_length.Value);
         _lengthValue.Text = length.ToString(System.Globalization.CultureInfo.CurrentCulture);
-        _copy.Content = "Copy";
+        ToolTipService.SetToolTip(_copy, "Copy");
         try
         {
             _result.Text = PasswordGenerator.Generate(length);
@@ -148,7 +172,7 @@ internal sealed class PasswordGeneratorPanel
     {
         if (_result.Text.Length == 0) return;
         _onCopy(_result.Text);
-        _copy.Content = "Copied";
+        ToolTipService.SetToolTip(_copy, "Copied");
     }
 
     /// <summary>"Very strong: about 140 bits", the Mac's wording and thresholds.</summary>

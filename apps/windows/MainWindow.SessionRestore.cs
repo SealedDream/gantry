@@ -99,7 +99,7 @@ public sealed partial class MainWindow
     /// <summary>One not-connected tab: the connection's name and icon, a notice, and the session bar saying Disconnected.</summary>
     private WorkspaceTab AddWaitingTab(TreeItem item, ConnectionDto c, OpenTabDto saved)
     {
-        var title = Ui.Text("Not connected", "SubtitleTextStyle");
+        var title = Ui.Text("Not connected", "TitleTextStyle");
         AutomationProperties.SetAutomationId(title, "RestoredTabNotice");
         var text = Ui.Text($"Gantry closed unexpectedly while this tab was open. Nothing has been sent to {c.Host}. Choose Reconnect to connect.", "BodyTextStyle");
         text.TextWrapping = TextWrapping.Wrap;

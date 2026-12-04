@@ -344,7 +344,9 @@ mod dpapi {
             Ok(())
         }
         fn delete(&self, item: &str) -> Result<()> {
-            std::fs::remove_file(self.path(item)).map_err(|_| CoreError::NotFound(item.into()))
+            // Only a missing file is NotFound: a file that stays (locked, no access) is an error the caller must see,
+            // or a key it meant to remove would survive (V13-HELLO-KEY review M2).
+            std::fs::remove_file(self.path(item)).map_err(|e| if e.kind() == std::io::ErrorKind::NotFound { CoreError::NotFound(item.into()) } else { e.into() })
         }
     }
 }

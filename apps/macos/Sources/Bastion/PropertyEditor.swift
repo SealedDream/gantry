@@ -26,7 +26,7 @@ enum EditorTarget: Identifiable {
     /// A plugin type (`<plugin id>/<type id>`) takes its installed type's icon (PVE-TLS).
     @MainActor var symbol: String {
         switch self {
-        case .connection(_, _, let p), .type(let p, _): p.contains("/") ? Icons.symbol(Icons.info(p).id) : protocolSymbol(p)
+        case .connection(_, _, let p), .type(let p, _): protocolSymbol(p)
         case .folder: "folder"
         }
     }

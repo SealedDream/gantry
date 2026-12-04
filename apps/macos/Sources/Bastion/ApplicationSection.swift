@@ -11,6 +11,11 @@ struct ApplicationSection: View {
     /// For the task rows' menu (Run on the selected connection, Run on…, Edit…), the one the outline's task rows had.
     let commands: Commands
     let sel: LibrarySelection
+    /// V13-TREE-150: the most the rows may take (nil: all of them); past it they scroll (LibrarySidebar, SidebarFit).
+    var bodyCap: CGFloat? = nil
+    /// Reports the header's and the rows' natural heights for the split.
+    var report: (SidebarSectionSize) -> Void = { _ in }
+    @State private var size = SidebarSectionSize()
     @AppStorage("sidebar.application.expanded") private var expanded = true
     @AppStorage("sidebar.application.tasks-expanded") private var tasksExpanded = false
     @AppStorage(ApplicationSection.shownKey) private var shown = true
@@ -20,13 +25,16 @@ struct ApplicationSection: View {
     var body: some View {
         if shown {
             VStack(spacing: 0) {
-                Divider()
-                header
+                VStack(spacing: 0) { Divider(); header }
+                    .background(SizeReporter { s in update { $0.header = s.height } })
+                    .background { if TestHooks.isScripted { DriverFrame(name: "application-header") } }
                 if expanded {
-                    rows.transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+                    rowsArea(cap: bodyCap).transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
                 }
             }
             .clipped()
+            .onChange(of: expanded, initial: true) { _, open in if !open { update { $0.body = 0 } } }
+            .background { if TestHooks.isScripted { DriverFrame(name: "application-section") } }
             .accessibilityElement(children: .contain)
             .accessibilityLabel("Application section")
         }
@@ -43,7 +51,9 @@ struct ApplicationSection: View {
             Spacer()
         }
         .padding(.horizontal, DS.Space.s)
-        .padding(.vertical, DS.Space.xxs)
+        // V13-SECTION-HEADER (parity with Windows): a section header is as tall as a Library outline row, never under
+        // the 24 pt hit target (the Credentials "+").
+        .frame(height: DS.Size.sectionHeader)
         .contentShape(Rectangle())
         .contextMenu {
             Button("Open Tasks") { router.open("tasks-page") }
@@ -51,6 +61,27 @@ struct ApplicationSection: View {
             Divider()
             Button("Hide Application Section") { shown = false }
         }
+    }
+
+    /// The rows at their natural height, or scrolling inside the cap when they do not fit (never below one row).
+    @ViewBuilder private func rowsArea(cap: CGFloat?) -> some View {
+        let measured = rows.background(SizeReporter { s in
+            let count = CGFloat(2 + (tasksExpanded ? model.tasks.count : 0))
+            update { $0.body = s.height; $0.row = s.height / count }
+        })
+        if let cap, size.body > 0, cap < size.body {
+            ScrollView(.vertical) { measured }.frame(height: max(cap, size.row))
+        } else {
+            measured
+        }
+    }
+
+    private func update(_ change: (inout SidebarSectionSize) -> Void) {
+        var next = size
+        change(&next)
+        guard next != size else { return }
+        size = next
+        report(next)
     }
 
     private var rows: some View {
@@ -97,6 +128,7 @@ struct ApplicationSection: View {
         }
         .padding(.horizontal, DS.Space.s)
         .frame(minHeight: 24)
+        .background { if TestHooks.isScripted && title == "Tasks" { DriverFrame(name: "application-first-row") } }
         .accessibilityIdentifier("application-\(title.lowercased())")
     }
 

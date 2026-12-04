@@ -183,6 +183,7 @@ impl Orchestrator {
             connection_name: conn.name.clone(),
             folder_path: sink.folder_path.clone(),
             protocol: conn.protocol.as_str().into(),
+            plugin_type: None,
             host: conn.host.clone(),
             port: Some(conn.settings.port.unwrap_or(22)),
             username: Some(cred.username.clone()),

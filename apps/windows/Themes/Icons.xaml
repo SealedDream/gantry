@@ -30,11 +30,19 @@
     <x:String x:Key="GlyphDownload">&#xE896;</x:String>
     <x:String x:Key="GlyphUpload">&#xE898;</x:String>
     <x:String x:Key="GlyphChevronDown">&#xE70D;</x:String>
+    <!-- V13 visual audit V7: the one sort indicator pair for every table header. -->
+    <x:String x:Key="GlyphSortAscending">&#xE70E;</x:String>
+    <x:String x:Key="GlyphSortDescending">&#xE70D;</x:String>
     <x:String x:Key="GlyphChevronLeft">&#xE76B;</x:String>
     <x:String x:Key="GlyphChevronRight">&#xE76C;</x:String>
     <x:String x:Key="GlyphList">&#xEA37;</x:String>
     <x:String x:Key="GlyphTabOverview">&#xE7C4;</x:String>
     <x:String x:Key="GlyphHome">&#xE80F;</x:String>
+    <!-- V13 visual audit V4: empty-state glyphs for Plugins, Gateways and Tunnels (the library person and "connect"
+         were reused before). Plugins matches the sidebar's Plugins entry, Gateways its Properties section. -->
+    <x:String x:Key="GlyphPlugins">&#xEA86;</x:String>
+    <x:String x:Key="GlyphGateway">&#xE703;</x:String>
+    <x:String x:Key="GlyphTunnel">&#xE8AB;</x:String>
     <!-- The library pop-up (Contact, as the Mac's person.crop.circle). -->
     <x:String x:Key="GlyphLibrary">&#xE77B;</x:String>
     <x:String x:Key="GlyphSidebar">&#xE8A0;</x:String>
@@ -62,6 +70,7 @@
     <x:String x:Key="GlyphWorkspace">&#xE8A9;</x:String>
     <x:String x:Key="GlyphPlay">&#xE768;</x:String>
     <x:String x:Key="GlyphStop">&#xE71A;</x:String>
+    <x:String x:Key="GlyphPause">&#xE769;</x:String>
     <x:String x:Key="GlyphHistory">&#xE81C;</x:String>
     <x:String x:Key="GlyphDisconnect">&#xE8CD;</x:String>
     <!-- Connection page (WIN-PARITY-B56, Mac arrow.left.arrow.right / wrench.and.screwdriver): Switch E8AB, Repair E90F. -->

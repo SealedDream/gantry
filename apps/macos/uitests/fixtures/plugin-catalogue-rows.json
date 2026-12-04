@@ -1,0 +1,3 @@
+[{"id":"dev.gantry.docker","name":"Docker","description":"Containers, images and logs on a Docker host.","version":"1.2.0","tier":"official","installedVersion":null,"needsConsent":true,"consentPermissions":["Connect to the entry's host","Keep its own data"]},
+ {"id":"dev.gantry.proxmox","name":"Proxmox VE (password login)","description":"Nodes, guests and snapshots of a Proxmox VE cluster, with console, power actions and backups for each guest.","version":"10.14.2","tier":"official","installedVersion":"10.14.2"},
+ {"id":"com.example.a-plugin-id-that-is-quite-long","name":null,"description":null,"version":"0.9.0","tier":"external","installedVersion":"0.8.0"}]

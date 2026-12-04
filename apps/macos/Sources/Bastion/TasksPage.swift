@@ -75,7 +75,7 @@ struct TasksPage: View {
             HStack { Spacer(); Button("Done") { dismiss() }.keyboardShortcut(.cancelAction).dsSecondaryButton() }.padding(DS.Space.s)
         }
         .panelFrame(width: 760, height: 560)
-        .onAppear(perform: loadHooks)
+        .task { await loadHooks() }
     }
 
     private func card(_ t: TaskView) -> some View {
@@ -168,11 +168,24 @@ struct TasksPage: View {
         commands.runOnTask = TaskRunOnRequest(task: t, autoStart: auto)
     }
 
-    private func loadHooks() {
+    /// One core call per folder and connection (5,000+ in a large library): run off the main
+    /// thread so opening the page never stalls a frame (V13-SPEED-FIX-MAC-2).
+    private func loadHooks() async {
         guard let library = model.library, let root = model.tree else { return }
         func folders(_ f: FolderView) -> [FolderView] { [f] + f.folders.flatMap(folders) }
         let owners = folders(root).map { ($0.id, $0.name) } + AppIpc.connections(in: root).map { ($0.id, $0.name) }
-        hooks = owners.flatMap { id, name in ((try? library.taskHooks(connectionId: id)) ?? []).map { (name, $0) } }
+        let work = Task.detached(priority: .userInitiated) { () -> [(owner: String, hook: TaskHookView)] in
+            var found: [(owner: String, hook: TaskHookView)] = []
+            for (id, name) in owners {
+                // The page closed: stop asking the core.
+                if Task.isCancelled { return [] }
+                found += ((try? library.taskHooks(connectionId: id)) ?? []).map { (owner: name, hook: $0) }
+            }
+            return found
+        }
+        let found = await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
+        guard !Task.isCancelled else { return }
+        hooks = found
     }
 
     private func addExamples() {

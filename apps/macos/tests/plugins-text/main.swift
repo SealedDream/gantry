@@ -18,5 +18,16 @@ check(PluginsText.policyBanner(error: nil, disabled: false, officialOnly: false,
 check(PluginsText.policyBanner(error: "bad", disabled: false, officialOnly: false, forbidUnverified: false, listedOnly: false)?.contains("plugins off") == true, "broken policy says plugins off")
 check(PluginsText.policyBanner(error: nil, disabled: true, officialOnly: true, forbidUnverified: true, listedOnly: true) == "Plugins are turned off by policy", "off wins over the narrower keys")
 check(PluginsText.policyBanner(error: nil, disabled: false, officialOnly: false, forbidUnverified: true, listedOnly: false) == "Policy: unverified plugins forbidden", "forbid unverified")
+// V13-PLUGINS-PAGE: names in place of ids, and the catalogue's Install words (same as Native Windows).
+check(PluginsText.title(name: "Proxmox VE", id: "dev.gantry.proxmox") == "Proxmox VE", "the name shows")
+check(PluginsText.title(name: nil, id: "a.b") == "a.b" && PluginsText.title(name: "  ", id: "a.b") == "a.b", "no name: the id shows")
+check(PluginsText.catalogueAction(version: "1.2.0", installed: nil) == "Install", "not installed: Install")
+check(PluginsText.catalogueAction(version: "1.2.0", installed: "1.0.0") == "Update", "older installed: Update")
+check(PluginsText.catalogueAction(version: "1.2.0", installed: "1.2.0") == "Installed", "same version: Installed")
+check(PluginsText.catalogueInstallText("installed", title: "Docker") == "Installed Docker", "catalogue installed")
+check(PluginsText.catalogueInstallText("unchanged", title: "Docker") == "Docker is already installed", "catalogue unchanged")
+check(PluginsText.consent(title: "Docker", version: "1.2.0", installed: nil, permissions: ["Keep its own data"]) == ("Install Docker?", "It can:"), "first install asks")
+check(PluginsText.consent(title: "Docker", version: "1.2.0", installed: nil, permissions: []).lead == "It asks for no permissions.", "no permissions")
+check(PluginsText.consent(title: "Docker", version: "1.2.0", installed: "1.0.0", permissions: ["Open files you pick"]) == ("Update Docker?", "Version 1.2.0 can also:"), "update lists added")
 print(failures == 0 ? "PASS plugins-text" : "FAIL plugins-text \(failures)")
 if failures != 0 { fatalError() }

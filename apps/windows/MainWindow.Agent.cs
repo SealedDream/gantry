@@ -65,7 +65,7 @@ public sealed partial class MainWindow
 
     private async Task ShowAgentAsync()
     {
-        var list = new ListView { SelectionMode = ListViewSelectionMode.Single, MaxHeight = Ui.Double("DialogWidth") / 2 };
+        var list = new ListView { SelectionMode = ListViewSelectionMode.Single, MinHeight = Ui.Double("ListFillMinHeight") };
         AutomationProperties.SetName(list, "Agent keys");
         var status = Ui.Text("", "CaptionTextStyle");
         AutomationProperties.SetAutomationId(status, "AgentStatus");
@@ -96,6 +96,9 @@ public sealed partial class MainWindow
                 : $"Serving {_agentKeys.Count} key(s) on {_agent.Socket}. Local shells get SSH_AUTH_SOCK.");
             AutomationProperties.SetName(status, status.Text); // a TextBlock's UIA name does not follow later Text changes here
             remove.IsEnabled = removeAll.IsEnabled = _agentKeys.Count > 0;
+            // An empty list needs no room (the status line says "No keys"): its minimum applies only with keys, so the
+            // dialog fits a 640x480 window as it did before the list filled the height.
+            list.MinHeight = _agentKeys.Count > 0 ? Ui.Double("ListFillMinHeight") : 0;
         }
         void Apply(Action change, Action undo, string failure)
         {
@@ -143,9 +146,27 @@ public sealed partial class MainWindow
         Reload();
         // Two short rows so the buttons stay inside a 640 px window.
         var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = Ui.Double("Space8"), Children = { add, remove, removeAll } };
-        var body = new StackPanel { Spacing = Ui.Double("Space8"), Children = { list, status, path, pass, confirm, row,
+        // V13 layout audit (a): the key list takes the star row and grows with the window (fill dialog); the form stays below.
+        var form = new StackPanel { Spacing = Ui.Double("Space8"), Children = { status, path, pass, confirm, row,
             new StackPanel { Orientation = Orientation.Horizontal, Spacing = Ui.Double("Space8"), Children = { generate, convert } } } };
-        await ShowModal("SSH Agent", body, primary: "Done", cancel: null, focus: path, wide: true);
+        await ShowModal("SSH Agent", FillBody(list, form), primary: "Done", cancel: null, focus: path, wide: true, fill: true);
+    }
+
+    /// <summary>A fill dialog's body: <paramref name="list"/> in a star row above <paramref name="below"/> (and under
+    /// <paramref name="above"/> if given).</summary>
+    internal static Grid FillBody(FrameworkElement list, FrameworkElement? below = null, FrameworkElement? above = null)
+    {
+        var grid = new Grid { RowSpacing = Ui.Double("Space8") };
+        void Add(FrameworkElement e, GridLength h)
+        {
+            Grid.SetRow(e, grid.RowDefinitions.Count);
+            grid.RowDefinitions.Add(new RowDefinition { Height = h });
+            grid.Children.Add(e);
+        }
+        if (above is not null) Add(above, GridLength.Auto);
+        Add(list, new GridLength(1, GridUnitType.Star));
+        if (below is not null) Add(below, GridLength.Auto);
+        return grid;
     }
 
     private static Button AgentButton(string text, string name)

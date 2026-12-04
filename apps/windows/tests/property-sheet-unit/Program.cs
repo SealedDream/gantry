@@ -21,6 +21,34 @@ Test("1366x768 at 150 %: the minimum, inside the room", () =>
     True(w >= PropertySheetSize.MinWidth && w <= 1366 / 1.5 - 32, $"width {w}");
     True(h >= PropertySheetSize.MinHeight && h <= 480 - 32, $"height {h}");
 });
+Test("640x480: a top margin of the caption band keeps the sheet clear of it", () =>
+{
+    var (_, h) = PropertySheetSize.For(640, 480, 48);
+    True(h <= 480 - 48 - PropertySheetSize.Margin, $"height {h}");
+    var (_, h16) = PropertySheetSize.For(640, 480, 8);
+    True(h16 <= 480 - 2 * PropertySheetSize.Margin, $"a smaller margin never goes below Margin: height {h16}");
+});
+Test("tokens agree: one sheet inset, and the dialog margin is PropertySheetSize.Margin", () =>
+{
+    var dir = AppContext.BaseDirectory;
+    while (dir is not null && !File.Exists(Path.Combine(dir, "Themes", "Tokens.xaml"))) dir = Path.GetDirectoryName(dir);
+    True(dir is not null, "Themes/Tokens.xaml not found above " + AppContext.BaseDirectory);
+    var xaml = File.ReadAllText(Path.Combine(dir!, "Themes", "Tokens.xaml"));
+    string Token(string key)
+    {
+        var m = System.Text.RegularExpressions.Regex.Match(xaml, "x:Key=\"" + key + "\">([^<]+)<");
+        True(m.Success, "no token " + key);
+        return m.Groups[1].Value.Trim();
+    }
+    double[] Sides(string t) { var p = t.Split(',').Select(double.Parse).ToArray(); return p.Length == 1 ? new[] { p[0], p[0], p[0], p[0] } : p; }
+    var inset = double.Parse(Token("SheetInset"));
+    True(Sides(Token("DialogPadding"))[0] == inset && Sides(Token("DialogPadding"))[2] == inset, "DialogPadding sides vs SheetInset");
+    foreach (var k in new[] { "SheetHeaderPadding", "SheetBodyPadding", "SheetFooterPadding" })
+        True(Sides(Token(k))[0] == inset, k + " left vs SheetInset");
+    foreach (var k in new[] { "SheetBodyPadding", "SheetFooterPadding" })
+        True(Sides(Token(k))[2] == inset, k + " right vs SheetInset");
+    True(Sides(Token("DialogOuterMargin"))[0] == PropertySheetSize.Margin, "DialogOuterMargin vs PropertySheetSize.Margin");
+});
 Test("4K and ultrawide: capped", () =>
 {
     var (w, h) = PropertySheetSize.For(3840, 2100);

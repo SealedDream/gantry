@@ -213,7 +213,7 @@ private struct ServicesTable: View {
         let result = await Task.detached { Result { try system.services() } }.value
         switch result {
         case .success(let r): rows = r; error = nil; updated = clock()
-        case .failure(let e): error = "\(e)"
+        case .failure(let e): error = SystemViewState.message(system, e)
         }
         SystemViewProbe.record(system, rows: shown.count, sample: shown.prefix(40).map { "\($0.name)=\($0.state)" }.joined(separator: " "), error: error)
     }
@@ -285,7 +285,7 @@ private struct ProcessesTable: View {
         let result = await Task.detached { Result { try system.processes() } }.value
         switch result {
         case .success(let r): rows = r; error = nil; updated = clock()
-        case .failure(let e): error = "\(e)"
+        case .failure(let e): error = SystemViewState.message(system, e)
         }
         SystemViewProbe.record(system, rows: shown.count, sample: shown.prefix(40).map { "\($0.pid):\($0.name)" }.joined(separator: " "), error: error)
     }
@@ -475,7 +475,7 @@ private struct EventsList: View {
             next += new.count
             if events.count > limit { events.removeFirst(events.count - limit) }
         case .failure(let e):
-            error = "\(e)"
+            error = SystemViewState.message(system, e)
         }
         SystemViewProbe.record(system, rows: shown.count, sample: shown.suffix(20).map { "[\($0.event.level) \($0.event.source)] \($0.event.message)" }.joined(separator: " | "), error: error)
     }
@@ -506,5 +506,14 @@ private struct EventDetail: View {
         .padding(.horizontal, DS.Space.m)
         .padding(.vertical, DS.Space.s)
         .accessibilityIdentifier("sysview-event-detail")
+    }
+}
+
+/// B9 review: a view whose connection is gone (its terminal closed or reconnected) says so plainly
+/// instead of showing an SSH error from a dead view.
+enum SystemViewState {
+    static let closed = "Session closed. Reopen this view to connect again."
+    static func message(_ system: SystemView, _ e: Error) -> String {
+        system.isClosed() ? closed : "\(e)"
     }
 }

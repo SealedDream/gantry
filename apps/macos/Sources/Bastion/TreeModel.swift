@@ -188,7 +188,10 @@ final class TreeStateModel {
 }
 
 /// One row of the navigation outline. A reference type because NSOutlineView tracks items by identity.
-final class OutlineNode {
+/// An NSObject: AppKit keeps items in hash tables, and a plain Swift object's `hash` asked the Swift
+/// runtime for a Hashable conformance on every lookup (~5 ms of a filter keystroke at 5,000 rows,
+/// V13-SPEED-FIX-MAC-2). NSObject hashes and compares by identity, as before.
+final class OutlineNode: NSObject {
     enum Kind {
         case group(String)
         case folder(FolderView)
@@ -210,17 +213,43 @@ final class OutlineNode {
 
     /// Mutable for session rows only: a title or state change updates the node in place, so the
     /// tree repaints one row instead of replacing it.
-    var kind: Kind
+    var kind: Kind { didSet { tag = Self.tag(of: kind) } }
+
+    /// The case of `kind` without its payload. The outline asks rows what they are thousands of
+    /// times per filter keystroke; reading `kind` copied its payload (ConnectionView and all) each
+    /// time (V13-SPEED-FIX-MAC-2).
+    enum Tag: UInt8 { case group, folder, connection, tasks, triggers, task, tool, session, generated, pluginItem }
+    private(set) var tag: Tag
+    /// A Favorites entry (`fav:<id>`), fixed with the row id.
+    let isFavoriteMirror: Bool
+
+    static func tag(of kind: Kind) -> Tag {
+        switch kind {
+        case .group: .group
+        case .folder: .folder
+        case .connection: .connection
+        case .tasks: .tasks
+        case .triggers: .triggers
+        case .task: .task
+        case .tool: .tool
+        case .session: .session
+        case .generated: .generated
+        case .pluginItem: .pluginItem
+        }
+    }
     /// Row identity: the library id, `fav:<id>` for a Favorites entry, `group:<name>` for a section.
     let rowId: String
     /// Containing folder id; nil for top-level items and sections.
     let parentId: String?
     var children: [OutlineNode] = []
 
-    init(kind: Kind, rowId: String, parentId: String?) {
+    init(kind: consuming Kind, rowId: consuming String, parentId: consuming String?) {
+        self.tag = Self.tag(of: kind)
+        self.isFavoriteMirror = rowId.hasPrefix("fav:")
         self.kind = kind
         self.rowId = rowId
         self.parentId = parentId
+        super.init()
     }
 
     /// The library object this row stands for (nil for sections).
@@ -241,21 +270,20 @@ final class OutlineNode {
         }
     }
 
-    var isFolder: Bool { if case .folder = kind { true } else { false } }
-    var isGroup: Bool { if case .group = kind { true } else { false } }
-    var isFavoriteMirror: Bool { rowId.hasPrefix("fav:") }
-    var isTasksFolder: Bool { if case .tasks = kind { true } else { false } }
-    var isTriggers: Bool { if case .triggers = kind { true } else { false } }
+    var isFolder: Bool { tag == .folder }
+    var isGroup: Bool { tag == .group }
+    var isTasksFolder: Bool { tag == .tasks }
+    var isTriggers: Bool { tag == .triggers }
     var task: TaskView? { if case .task(let t) = kind { t } else { nil } }
     var tool: (ConnectionTool, ConnectionView)? { if case .tool(let t, let c) = kind { (t, c) } else { nil } }
-    var session: SessionRow? { if case .session(let s, _) = kind { s } else { nil } }
-    var generated: DynamicRow? { if case .generated(let g) = kind { g } else { nil } }
-    var pluginItem: PluginSidebarRow? { if case .pluginItem(let r) = kind { r } else { nil } }
+    var session: SessionRow? { guard tag == .session, case .session(let s, _) = kind else { return nil }; return s }
+    var generated: DynamicRow? { guard tag == .generated, case .generated(let g) = kind else { return nil }; return g }
+    var pluginItem: PluginSidebarRow? { guard tag == .pluginItem, case .pluginItem(let r) = kind else { return nil }; return r }
     /// A generated sub-folder: always shown open.
-    var isGeneratedGroup: Bool { generated.map { !$0.children.isEmpty } ?? false }
-    var isLibraryConnection: Bool { if case .connection = kind { !isFavoriteMirror } else { false } }
+    var isGeneratedGroup: Bool { tag == .generated && (generated.map { !$0.children.isEmpty } ?? false) }
+    var isLibraryConnection: Bool { tag == .connection && !isFavoriteMirror }
     /// Session rows under this node (a library connection's children are only ever sessions).
-    var sessionCount: Int { isLibraryConnection ? children.filter { $0.session != nil }.count : 0 }
+    var sessionCount: Int { isLibraryConnection && !children.isEmpty ? children.filter { $0.tag == .session }.count : 0 }
 
     static let favoritesGroup = "group:favorites"
     static let libraryGroup = "group:library"
@@ -306,11 +334,17 @@ final class OutlineNode {
         }
         // Services / Processes / Event Log stay in the right-click menu and on the connection
         // page, not as child rows (owner point 24). Open sessions are the only children.
-        let rows: [OutlineNode] = folder.connections.compactMap { c in
-            let open = sessions.rows(for: c.id)
+        // Per connection, once: the match and the session lookup were each paid twice per keystroke
+        // at 5,000 connections (V13-SPEED-FIX-MAC-2); no open sessions, no lookup.
+        let anySessions = !sessions.byConnection.isEmpty
+        let keys = filter.isEmpty ? nil : FilterKeys.keys(of: folder)
+        let rows: [OutlineNode] = folder.connections.indices.compactMap { i in
+            let c = folder.connections[i]
+            let open = anySessions ? sessions.rows(for: c.id) : []
             // A matching connection shows all its sessions; a matching session shows with its parent.
-            let shown = matches(c, filter) ? open : open.filter { $0.matches(filter) }
-            guard matches(c, filter) || !shown.isEmpty else { return nil }
+            let hit = matches(c, filter, key: keys?[i])
+            let shown = hit ? open : open.filter { $0.matches(filter) }
+            guard hit || !shown.isEmpty else { return nil }
             let node = OutlineNode(kind: .connection(c), rowId: c.id, parentId: parent)
             node.children = sessionNodes(shown, parent: c)
             // A plugin entry with a tree (API 1.3): its rows after the sessions; hidden while a filter is on.
@@ -362,11 +396,12 @@ final class OutlineNode {
     }
 
     /// Free text matches name, address, user, group or a tag; each `tag:name` term must be a tag.
-    static func matches(_ c: ConnectionView, _ filter: String) -> Bool {
+    static func matches(_ c: ConnectionView, _ filter: String, key: [UInt8]? = nil) -> Bool {
         guard !filter.isEmpty else { return true }
         let q = FilterKeys.query(filter)
         guard q.admits(c.tags) else { return false }
         guard !q.text.isEmpty else { return true }
+        if let key { return FilterKeys.matches(key: key, q.text) }
         if let hit = FilterKeys.matches(c, q.text) { return hit }
         return ([c.name, c.host, c.username ?? "", c.group ?? ""] + c.tags).contains { $0.localizedCaseInsensitiveContains(q.text) }
     }
@@ -384,14 +419,22 @@ extension FolderView {
 
 /// Lower-cased "name host user group tags" per connection, built once per tree version, so a filter
 /// keystroke over 5,000 connections is a byte search each instead of four localized compares.
+/// Main-actor isolated: every write (the keys, `prepare`, the background build's result) happens on the main thread.
+/// The per-connection reads (`query`, `matches`, run 5,000 times per keystroke) are nonisolated: isolated, the tree
+/// walk's closures paid an executor check per call and the filter's build slice doubled (V13-SPEED-FIX-MAC A/B). Their
+/// callers are the outline and the folder page, both on the main thread.
+@MainActor
 enum FilterKeys {
     nonisolated(unsafe) private static var version = -1
     nonisolated(unsafe) private static var keys: [String: [UInt8]] = [:]
+    /// The same keys per folder, in the order of its `connections`: the tree walk looks up a folder
+    /// once instead of hashing each connection's id (V13-SPEED-FIX-MAC-2).
+    nonisolated(unsafe) private static var byFolder: [String: [[UInt8]]] = [:]
     nonisolated(unsafe) private static var needle: (filter: String, bytes: [UInt8]) = ("", [])
     nonisolated(unsafe) private static var parsed: (filter: String, query: TagQuery) = ("", TagQuery(tags: [], text: ""))
 
     /// `filter` split into `tag:` terms and free text, parsed once per keystroke.
-    static func query(_ filter: String) -> TagQuery {
+    nonisolated static func query(_ filter: String) -> TagQuery {
         if parsed.filter != filter { parsed = (filter, TagQuery.parse(filter)) }
         return parsed.query
     }
@@ -399,19 +442,71 @@ enum FilterKeys {
     static func prepare(_ tree: FolderView?, version v: Int) {
         guard v != version else { return }
         version = v
+        (keys, byFolder) = build(tree)
+    }
+
+    /// V13-SPEED-FIX-MAC: builds the keys off the main thread for a new tree, so the first keystroke after a load
+    /// or an edit does not build them (8 to 10 ms of the first filter on 5,000 connections). A keystroke that comes
+    /// first still builds them itself (`prepare`). One build at a time: trees that arrive meanwhile are not built;
+    /// when the build ends, the newest of them is built once.
+    static func prepareInBackground(_ tree: FolderView?, version v: Int) {
+        guard v != version, let tree else { return }
+        latest = (tree, v)
+        guard !building else { return }
+        building = true
+        Task.detached(priority: .utility) {
+            let k: Built = build(tree)
+            await MainActor.run { finished(k, version: v) }
+        }
+    }
+
+    private static func finished(_ k: Built, version v: Int) {
+        building = false
+        if v > version { version = v; (keys, byFolder) = k }
+        guard let next = latest else { return }
+        latest = nil
+        if next.version > version { prepareInBackground(next.tree, version: next.version) }
+    }
+    private static var building = false
+    /// The newest tree asked for while a build ran.
+    private static var latest: (tree: FolderView, version: Int)?
+
+    typealias Built = (byId: [String: [UInt8]], byFolder: [String: [[UInt8]]])
+
+    nonisolated private static func build(_ tree: FolderView?) -> Built {
         var k: [String: [UInt8]] = [:]
+        var f2: [String: [[UInt8]]] = [:]
         func walk(_ f: FolderView) {
+            var list: [[UInt8]] = []
+            list.reserveCapacity(f.connections.count)
             for c in f.connections {
-                k[c.id] = Array(([c.name, c.host, c.username ?? "", c.group ?? ""] + c.tags).joined(separator: "\u{0}").lowercased().utf8)
+                let key = Array(([c.name, c.host, c.username ?? "", c.group ?? ""] + c.tags).joined(separator: "\u{0}").lowercased().utf8)
+                k[c.id] = key
+                list.append(key)
             }
+            f2[f.id] = list
             f.folders.forEach(walk)
         }
         tree.map(walk)
-        keys = k
+        return (k, f2)
+    }
+
+    /// The keys of `folder`'s connections in order; nil when not prepared for this tree.
+    nonisolated static func keys(of folder: FolderView) -> [[UInt8]]? {
+        guard let list = byFolder[folder.id], list.count == folder.connections.count else { return nil }
+        return list
+    }
+
+    /// Whether `key` (from `keys(of:)`) contains the free text of `filter`.
+    nonisolated static func matches(key: [UInt8], _ text: String) -> Bool {
+        if needle.filter != text { needle = (text, Array(text.lowercased().utf8)) }
+        let n = needle.bytes
+        guard !n.isEmpty, n.count <= key.count else { return n.isEmpty }
+        return key.withUnsafeBytes { k in n.withUnsafeBytes { memmem(k.baseAddress, k.count, $0.baseAddress, $0.count) != nil } }
     }
 
     /// nil when `c` has no key (tree not prepared): the caller falls back to the slow compare.
-    static func matches(_ c: ConnectionView, _ filter: String) -> Bool? {
+    nonisolated static func matches(_ c: ConnectionView, _ filter: String) -> Bool? {
         guard let key = keys[c.id] else { return nil }
         if needle.filter != filter { needle = (filter, Array(filter.lowercased().utf8)) }
         let n = needle.bytes

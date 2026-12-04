@@ -304,8 +304,8 @@ public sealed partial class MainWindow
         try
         {
             doc.Unlock(password.Password);
-            if (helloNext.IsChecked == true && helloNext.Parent is not null) EnrolHello(doc);
-            _ = FinishGateAsync(doc, signIn: true);
+            var enrol = helloNext.IsChecked == true && helloNext.Parent is not null;
+            _ = FinishGateThenEnrolAsync(doc, enrol);
         }
         catch (BastionException ex) { Fail(error, ex.Message); }
         finally { password.Password = ""; }
@@ -333,13 +333,14 @@ public sealed partial class MainWindow
     }
 
     /// <summary>
-    /// After a password unlock with "Use Windows Hello next time": the core seals the document key with DPAPI (as Create
-    /// does with its Hello box); the password is never kept. A failure leaves the document open and says why.
+    /// Open the document, then (with "Use Windows Hello next time" or Create's Hello box) bind Windows Hello to its key
+    /// (V13-HELLO-KEY: a Hello signature, never DPAPI). The password is never kept; a failure leaves it open and says why.
     /// </summary>
-    private void EnrolHello(DocumentClient doc)
+    private async Task FinishGateThenEnrolAsync(DocumentClient doc, bool enrol)
     {
-        try { doc.SetHello(true); doc.Save(); }
-        catch (BastionException ex) { Announce("Windows Hello unlock could not be saved: " + ex.Message); }
+        await FinishGateAsync(doc, signIn: true);
+        if (!enrol) return;
+        if (await EnableHelloKeyAsync(doc) is { Length: > 0 } why) Announce("Windows Hello unlock could not be saved: " + why);
     }
 
     /// <summary>While the core's back-off runs, Unlock is disabled and the wait counts down.</summary>
@@ -551,13 +552,19 @@ public sealed partial class MainWindow
         {
             created = DocumentClient.Create(name.Text.Trim(), SessionDataDir);
             created.SetPassword(password.Password);
-            if (hello.IsChecked == true) created.SetHello(true);
             created.Save(path.Text);
         }
         catch (BastionException ex) { created?.Dispose(); Fail(error, ex.Message); return Task.CompletedTask; }
         finally { password.Password = ""; confirm.Password = ""; }
         _documents.Add(created);
-        return FinishGateAsync(created);
+        if (hello.IsChecked != true) return FinishGateAsync(created);
+        return FinishGateAndEnrolCreatedAsync(created);
+    }
+
+    private async Task FinishGateAndEnrolCreatedAsync(DocumentClient created)
+    {
+        await FinishGateAsync(created);
+        if (await EnableHelloKeyAsync(created) is { Length: > 0 } why) Announce("Windows Hello unlock could not be saved: " + why);
     }
 
     private static int StrengthScore(string pw)

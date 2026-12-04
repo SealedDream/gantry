@@ -43,6 +43,35 @@ enum PluginsText {
         }
     }
 
+    /// V13-PLUGINS-PAGE: what the page calls a plugin, its name or else its id.
+    static func title(name: String?, id: String) -> String {
+        guard let name, !name.trimmingCharacters(in: .whitespaces).isEmpty else { return id }
+        return name
+    }
+
+    /// The catalogue row's button: Install, Update or Installed (disabled). Same words as Native Windows.
+    static func catalogueAction(version: String, installed: String?) -> String {
+        guard let installed else { return "Install" }
+        return installed == version ? "Installed" : "Update"
+    }
+
+    /// The consent question for a catalogue install (review H1): title and lead line; the permissions follow.
+    static func consent(title: String, version: String, installed: String?, permissions: [String]) -> (title: String, lead: String) {
+        installed == nil
+            ? ("Install \(title)?", permissions.isEmpty ? "It asks for no permissions." : "It can:")
+            : ("Update \(title)?", "Version \(version) can also:")
+    }
+
+    static func catalogueInstallText(_ kind: String, title: String) -> String {
+        switch kind {
+        case "installed": return "Installed \(title)"
+        case "updated": return "Updated \(title)"
+        case "restored": return "Restored \(title)"
+        case "unchanged": return "\(title) is already installed"
+        default: return "\(kind): \(title)"
+        }
+    }
+
     /// The core's refusal when an entry's view has no login to use (core/src/plugin/host/view.rs).
     static let noLoginRefusal = "the entry has no saved login, or saved logins are locked"
 

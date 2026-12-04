@@ -73,8 +73,46 @@ public sealed partial class MainWindow
             items.Add(DocItem("Show in Explorer", (_, _) => ShowPersonalInExplorer(), tooltip: PersonalDocument.ChosenPath));
             items.Add(DocItem($"Rename {PersonalName}…", (_, _) => _ = RenamePersonalAsync()));
             items.Add(DocItem("Change Password…", (_, _) => _ = ChangePersonalPasswordAsync()));
+            items.Add(PersonalHelloItem(App.Personal));
+            items.Add(DocItem("Reset Windows Hello Key…", (_, _) => _ = ResetHelloKeyAsync(), enabled: DocumentClient.BiometricUnlockAllowed && !_demo, tooltip: "New key for the open libraries; use if a key may have leaked"));
             items.Add(DocItem("Back Up", (_, _) => BackUpPersonal()));
         }
+    }
+
+    internal const string PersonalHelloId = "personal";
+
+    /// <summary>
+    /// V13-HELLO-KEY: "Unlock with Windows Hello" for Personal, key-bound. Only with a master password (owner, 2026-12-03):
+    /// without one Hello would be the library's only key, so the item is disabled and says why.
+    /// </summary>
+    private MenuFlyoutItemBase PersonalHelloItem(PersonalDocument personal)
+    {
+        const string text = "Unlock with Windows Hello";
+        var hasPassword = personal.Info().HasMasterPassword;
+        var on = false;
+        if (hasPassword)
+        {
+            try { on = personal.HelloChallenge(false).DocumentKey && !StaleHello.Contains(PersonalHelloId); }
+            catch (BastionException ex) { AppLog.Error($"hello challenge: {ex.Message}"); }
+        }
+        var item = new ToggleMenuFlyoutItem { Text = text, IsChecked = on, IsEnabled = hasPassword && DocumentClient.BiometricUnlockAllowed && !_demo };
+        AutomationProperties.SetName(item, text);
+        ToolTipService.SetToolTip(item, !hasPassword ? "Set a master password to use Windows Hello" : DocumentClient.BiometricUnlockAllowed ? "Face, fingerprint or PIN opens the library; the password still works" : PasswordOnlyNote);
+        item.Click += async (_, _) =>
+        {
+            if (on)
+            {
+                try { personal.DisableHello(); Announce("Windows Hello off"); }
+                catch (BastionException ex) { Announce(ex.Message); }
+            }
+            else
+            {
+                var why = await EnableHelloKeyAsync(PersonalHelloId, personal.HelloChallenge, (salt, sig) => personal.EnableHelloKey(salt, sig), save: null);
+                Announce(why is null ? "Windows Hello on" : why.Length > 0 ? why : "Windows Hello stays off");
+            }
+            BuildDocumentsMenu();
+        };
+        return item;
     }
 
     /// <summary>Owner point 33: Personal can be renamed (the name inside the document; the file keeps its name).</summary>
@@ -324,7 +362,7 @@ public sealed partial class MainWindow
         AutomationProperties.SetName(password, "Document password");
         var removePassword = new CheckBox { Content = "Remove the password", Visibility = info.Protected ? Visibility.Visible : Visibility.Collapsed };
         var helloAllowed = DocumentClient.BiometricUnlockAllowed;
-        var hello = new ToggleSwitch { Header = "Unlock with Windows Hello", IsOn = info.Biometric && helloAllowed, IsEnabled = info.Protected && helloAllowed };
+        var hello = new ToggleSwitch { Header = "Unlock with Windows Hello", IsOn = info.Biometric && helloAllowed && !StaleHello.Contains(info.Id), IsEnabled = info.Protected && helloAllowed };
         AutomationProperties.SetName(hello, "Unlock with Windows Hello");
         if (!helloAllowed) AutomationProperties.SetHelpText(hello, PasswordOnlyNote);
         var facts = Ui.Text($"{(info.Protected ? "Protected" : "Not protected")} · {Count(info.Credentials, "credential")} · {info.Path ?? "not saved"}", "CaptionTextStyle");
@@ -338,7 +376,8 @@ public sealed partial class MainWindow
                 if (name.Text.Trim() != info.Name) doc.Rename(name.Text.Trim());
                 if (removePassword.IsChecked == true) doc.SetPassword(null);
                 else if (password.Password.Length > 0) doc.SetPassword(password.Password);
-                if (helloAllowed && hello.IsOn != info.Biometric && doc.Info.Protected) doc.SetHello(hello.IsOn);
+                // Turning on needs a Windows Hello signature, asked after the sheet closes (V13-HELLO-KEY).
+                if (helloAllowed && !hello.IsOn && info.Biometric && doc.Info.Protected) doc.SetHello(false);
                 if (doc.Info.Path is not null) doc.Save();
                 return true;
             }
@@ -346,6 +385,10 @@ public sealed partial class MainWindow
             finally { password.Password = ""; }
         });
         if (!ok) return;
+        if (helloAllowed && hello.IsOn && (!info.Biometric || !doc.HelloChallenge(false).DocumentKey || StaleHello.Contains(info.Id)) && doc.Info.Protected && !doc.Info.Locked)
+        {
+            if (await EnableHelloKeyAsync(doc) is { Length: > 0 } why) Announce(why);
+        }
         if (doc == _shownDocument) Title = $"{doc.Info.Name} — Gantry";
         BuildDocumentsMenu();
     }

@@ -6,8 +6,13 @@
 //! {"schema": 1, "id": "com.example.tool", "version": "1.0.0", "tier": "external",
 //!  "sha256": "<64 hex>", "size": 12345, "api": {"min": "1.0", "max": "1.0"},
 //!  "permissions": {"network": "entry", "files": ["save"]},
-//!  "source": {"repository": "https://...", "commit": "<40 hex>"}}
+//!  "source": {"repository": "https://...", "commit": "<40 hex>"},
+//!  "name": "Example Tool", "description": "One line shown in the catalogue."}
 //! ```
+//!
+//! `name` and `description` are optional (V13-PLUGINS-PAGE): records made before them still
+//! verify, and the app shows the id instead. They sit in the signed payload, so the same
+//! signature covers them; the app never shows catalogue text from outside the record.
 //!
 //! The tier comes only from signatures. Official needs an index key (purpose `release-record`)
 //! and the official key (purpose `official`); External needs an index key alone; with no valid
@@ -16,7 +21,7 @@
 use serde::Deserialize;
 
 use super::error::{Excerpt, PluginError};
-use super::manifest::{is_https_address, is_plugin_id, is_reserved_id, names_bastion, ApiVersion, Permissions, Version};
+use super::manifest::{check_record_text, is_https_address, is_plugin_id, is_reserved_id, names_bastion, ApiVersion, Permissions, Version, MAX_DESCRIPTION_CHARS, MAX_NAME_CHARS};
 use super::package::{Package, MAX_PACKAGE_FILE_BYTES};
 use super::sign::{Envelope, Purpose, TrustedKeys};
 
@@ -51,6 +56,10 @@ pub struct VerifiedRecord {
     pub permissions: Permissions,
     pub source_repository: String,
     pub source_commit: String,
+    /// The catalogue name, if the record carries one (at most 32 characters, no control characters).
+    pub name: Option<String>,
+    /// The catalogue description, if the record carries one (at most 120 characters).
+    pub description: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -65,6 +74,10 @@ struct RawRecord {
     api: RawApi,
     permissions: RawPermissions,
     source: RawSource,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    description: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -141,7 +154,9 @@ fn parse(payload: &[u8]) -> Result<(VerifiedRecord, Tier), PluginError> {
     if !lower_hex(&raw.source.commit, 40) {
         return Err(malformed("`source.commit` must be a full 40-digit commit hash"));
     }
-    let record = VerifiedRecord { id: raw.id, version, tier: stated_tier, sha256, size: raw.size, api_min, api_max, permissions, source_repository: raw.source.repository, source_commit: raw.source.commit };
+    let name = raw.name.map(|n| check_record_text(n, "name", MAX_NAME_CHARS)).transpose()?;
+    let description = raw.description.map(|d| check_record_text(d, "description", MAX_DESCRIPTION_CHARS)).transpose()?;
+    let record = VerifiedRecord { id: raw.id, version, tier: stated_tier, sha256, size: raw.size, api_min, api_max, permissions, source_repository: raw.source.repository, source_commit: raw.source.commit, name, description };
     Ok((record, stated_tier))
 }
 
@@ -156,6 +171,8 @@ pub(super) fn verify_envelope(envelope: &Envelope, keys: &TrustedKeys, revoked_i
     let official = envelope.is_signed_for(Purpose::Official, keys, revoked_index_keys);
     record.tier = match (stated_tier, official) {
         (_, false) if is_reserved_id(&record.id) => return Err(PluginError::ReservedIdNeedsOfficial),
+        // A catalogue name naming us claims to be ours, as in the manifest (A1-C11).
+        (_, false) if record.name.as_deref().is_some_and(names_bastion) || record.description.as_deref().is_some_and(names_bastion) => return Err(PluginError::BastionNameNeedsOfficial),
         (Tier::Official, true) => Tier::Official,
         // Ask again only to learn which rule the official signature broke.
         (Tier::Official, false) => return Err(envelope.require(Purpose::Official, keys, revoked_index_keys).err().unwrap_or(PluginError::SignatureMissing(Purpose::Official))),
@@ -215,6 +232,14 @@ pub fn check_package_against_record(package: &Package, record: Option<&VerifiedR
     }
     if manifest.permissions != record.permissions {
         return Err(PluginError::ManifestRecordMismatch("permissions"));
+    }
+    // The catalogue shows the record's name and Installed the manifest's: they must agree
+    // (V13-PLUGINS-PAGE review M3). A record without them (made before 1.3) is not compared.
+    if record.name.as_ref().is_some_and(|n| *n != manifest.name) {
+        return Err(PluginError::ManifestRecordMismatch("name"));
+    }
+    if record.description.as_ref().is_some_and(|d| *d != manifest.description) {
+        return Err(PluginError::ManifestRecordMismatch("description"));
     }
     // The manifest names the lowest API version it needs; the record names the range the
     // reviewed build was made for.

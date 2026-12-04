@@ -28,10 +28,12 @@ internal static class PropertySheetSize
 
     /// <summary>The sheet's width and height for a room of <paramref name="roomWidth"/>×<paramref name="roomHeight"/>.
     /// A room smaller than the minimum wins over the minimum: the sheet never spills out of the window.</summary>
-    public static (double Width, double Height) For(double roomWidth, double roomHeight)
+    /// <paramref name="topMargin"/> is the card's top margin: at least <see cref="Margin"/>, more where the caption band
+    /// needs it (MainWindow.ClearOfCaption); the bottom margin is <see cref="Margin"/>.
+    public static (double Width, double Height) For(double roomWidth, double roomHeight, double topMargin = Margin)
     {
         var w = Fit(roomWidth * WidthShare, MinWidth, MaxWidth, roomWidth - 2 * Margin);
-        var h = Fit(roomHeight * HeightShare, MinHeight, MaxHeight, roomHeight - 2 * Margin);
+        var h = Fit(roomHeight * HeightShare, MinHeight, MaxHeight, roomHeight - Math.Max(Margin, topMargin) - Margin);
         return (w, h);
     }
 

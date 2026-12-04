@@ -464,6 +464,11 @@ impl BastionDocument {
     /// Touch ID / Windows Hello check succeeded.
     pub fn unlock_biometric(&self) -> FfiResult<()> {
         let id = self.file().id();
+        // Review M3: a document once bound to Windows Hello never opens through the consent-only DPAPI path.
+        if cfg!(windows) && self.file().hello_key() {
+            let r = Err(CoreError::Invalid("Windows Hello is bound to this library's key; type the password, then turn Windows Hello on again".into()));
+            return self.after_unlock("biometric", r);
+        }
         let r = crate::policy::effective_for_documents().and_then(|p| bastion_core::docunlock::check_biometric_allowed(&p)).and_then(|()| os_key_fetch(id)).and_then(|hex| docfile::key_from_hex(hex.expose())).and_then(|k| self.file().unlock_with_key(k));
         self.after_unlock("biometric", r)
     }
@@ -563,6 +568,7 @@ impl BastionDocument {
         self.file().set_password(password.as_ref().map(|p| p.as_str()))?;
         if password.is_none() && had {
             let _ = os_key_delete(id);
+            self.forget_hello_key(id);
         }
         let action = match (had, password.is_some()) {
             (false, true) => "document.password-set",
@@ -577,6 +583,10 @@ impl BastionDocument {
     pub fn set_biometric(&self, on: bool) -> FfiResult<()> {
         let id = self.file().id();
         if on {
+            // Windows: Hello must be key-bound (V13-HELLO-KEY); a DPAPI copy behind a consent prompt is refused.
+            if cfg!(windows) {
+                return Err(failed("turn on Windows Hello through its key (hello_enable)"));
+            }
             let key = self.file().key()?;
             if !self.file().is_protected() {
                 return Err(failed("set a document password before turning on Touch ID"));
@@ -584,6 +594,7 @@ impl BastionDocument {
             os_key_store(id, &Secret::new(docfile::key_to_hex(&key).as_str()))?;
         } else {
             let _ = os_key_delete(id);
+            self.forget_hello_key(id);
         }
         self.file().set_biometric(on)?;
         self.record(Category::CredentialAccess, if on { "document.biometric-on" } else { "document.biometric-off" }, Outcome::Success);
@@ -863,6 +874,9 @@ fn os_key_store(_id: Uuid, _key: &Secret) -> bastion_core::Result<()> {
 fn os_key_delete(_id: Uuid) -> bastion_core::Result<()> {
     Ok(())
 }
+
+#[path = "documents_hello.rs"]
+pub(crate) mod hello;
 
 #[cfg(test)]
 #[path = "a1_fu5_tests.rs"]

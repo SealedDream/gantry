@@ -99,7 +99,7 @@ internal sealed class KeyboardPage
         _changed = changed;
         // Audit row 58, as on the Mac: a full-width filter and Restore Defaults in one card, the groups as cards, the keys at
         // the right edge. The how-to sentence is the filter's tooltip (terse UI text).
-        _filter = new TextBox { PlaceholderText = "Filter by command or keys", IsSpellCheckEnabled = false, HorizontalAlignment = HorizontalAlignment.Stretch };
+        _filter = Ui.QuietField(new TextBox { PlaceholderText = "Filter by command or keys", IsSpellCheckEnabled = false, HorizontalAlignment = HorizontalAlignment.Stretch });
         AutomationProperties.SetName(_filter, "Filter shortcuts");
         _filter.TextChanged += (_, _) => Fill();
         var restoreAll = new Button { Content = "Restore Defaults" };

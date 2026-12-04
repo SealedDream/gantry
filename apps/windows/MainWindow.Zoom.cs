@@ -72,8 +72,58 @@ public sealed partial class MainWindow
         _zoomFactor = z;
         GrowToMinimum();
         ScaleToZoom(RootGrid, Bounds, z);
+        ApplyCaptionBand();
         _settingsWindow?.SetZoom(z);
         SetToolWindowsZoom(z);
+    }
+
+    /// <summary>
+    /// V13-OFFCENTRE: the caption buttons (Minimize, Maximize, Close) are drawn by Windows at the system size (48 px,
+    /// TitleBarHeightOption.Tall) and never follow appearance.zoom, but the title bar lives in the zoomed RootGrid. A
+    /// 48-px band became 48 x zoom on screen, so its controls sat 2 px above Minimize's centre at 90% and 3 px below at
+    /// 125%. The band is 48 / zoom logical px, so it is 48 px on screen at every zoom and centres on the caption buttons.
+    /// Its controls are ControlHeight (32) tall, so above 150% the band grows with them (it is a minimum).
+    /// </summary>
+    private double CaptionBandHeight => CaptionBand(_zoomFactor);
+
+    /// <summary>The caption band for zoom <paramref name="z"/>: 48 px on screen. Shared by the Settings and tool windows.</summary>
+    internal static double CaptionBand(double z) => Ui.Double("TitleBarHeight") / (z > 0 ? z : 1);
+
+    /// <summary>
+    /// The margin of a card over the whole window (a dialog or a sheet): <paramref name="outerKey"/> at the sides and the
+    /// bottom, and at the top never less than the caption band, so the caption buttons never cover the card's top-right
+    /// corner in a short window (640x480). Only the top grows: a short window keeps the most room for the card's body
+    /// (a pinned host-key question at 640x480, 125%), and a card shorter than the room sits a few px below centre.
+    /// </summary>
+    private Thickness ClearOfCaption(string outerKey)
+    {
+        var outer = Ui.Thickness(outerKey);
+        return new Thickness(outer.Left, Math.Max(outer.Top, CaptionBandHeight), outer.Right, outer.Bottom);
+    }
+
+    /// <summary>
+    /// A sheet's margin and minimum height for the room it has now: SheetMinHeight, but never more than the window leaves
+    /// between the caption band and the bottom margin (125% at 640x480 leaves about 300), so the footer's Done stays on
+    /// screen. Called when the sheet opens, on zoom changes and when the window is resized.
+    /// </summary>
+    private void FitSheet()
+    {
+        if (PageCard is null || PageHost?.Background is null) return; // a page, not a sheet
+        var margin = ClearOfCaption("SheetOuterMargin");
+        PageCard.Margin = margin;
+        var room = PageHost.ActualHeight - margin.Top - margin.Bottom;
+        PageCard.MinHeight = room > 0 ? Math.Min(Ui.Double("SheetMinHeight"), room) : Ui.Double("SheetMinHeight");
+        PageCard.MaxHeight = room > 0 ? room : double.PositiveInfinity;
+    }
+
+    private void ApplyCaptionBand()
+    {
+        // The band changes with the zoom; an open dialog or sheet keeps clear of it.
+        if (ModalCard is not null) ModalCard.Margin = ClearOfCaption("DialogOuterMargin");
+        FitSheet();
+        if (_titleBar is not { } bar) return; // BuildTitleBar applies it when the bar is made
+        bar.MinHeight = CaptionBandHeight;
+        if (bar.RowDefinitions.Count > 0) bar.RowDefinitions[0].MinHeight = CaptionBandHeight;
     }
 
     /// <summary>The applied zoom as a factor (1 = 100%); the minimum window size scales with it (MainWindow.MinSize.cs).</summary>

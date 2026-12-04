@@ -147,6 +147,7 @@ public sealed partial class MainWindow
         if (!_firstFramesDone && !_demo) bar.Visibility = Visibility.Collapsed;
         WireTitleBar(bar);
         RootGrid.Children.Insert(0, bar); // row 0, first child: where the toolbar was in the XAML
+        ApplyCaptionBand(); // 48 px on screen at any zoom (V13-OFFCENTRE)
         StartupProbe.Mark("titlebar-built");
         TitleBarBuilt();
         return bar;

@@ -55,4 +55,27 @@ public sealed partial class MainWindow
         catch (BastionException) { }
         RefreshInspectorFor(connectionId);
     }
+
+    /// <summary>V13-PLUGIN-RECENTS: a plugin entry's view opened (or was refused), recorded like a connect so the entry
+    /// shows in Recent sessions, and (V13-PLUGIN-ACTIVITY) in the Activity log until its tab closes. No hooks.</summary>
+    /// <summary>What history keeps when a plugin view did not open; never the refusal itself.</summary>
+    internal const string PluginOpenFailureText = "Plugin not opened";
+
+    private void RecordPluginOpen(string connectionId, string? error, PluginTabView view)
+    {
+        if (_library.IsQuickConnect) return;
+        // Activity: the view is a session until its tab closes; a refused open is one record with the fixed reason
+        // "failed" (never the plugin's text). The inspector's History reloads once the record is written.
+        var written = error is null ? BeginPluginActivity(view, connectionId) : RecordFailedActivity(connectionId, "failed");
+        _ = written.ContinueWith(_ => DispatcherQueue.TryEnqueue(() => { if (!_windowClosed) RefreshInspectorFor(connectionId); }),
+            TaskScheduler.Default);
+        try
+        {
+            if (error is null) ConnectionHistory.Success(HistoryDir, connectionId, null);
+            // A fixed text: a plugin's or server's refusal is untrusted and could carry a secret (review LOW).
+            else ConnectionHistory.Failure(HistoryDir, connectionId, PluginOpenFailureText);
+        }
+        catch (BastionException) { } // history is informational
+        RefreshInspectorFor(connectionId);
+    }
 }

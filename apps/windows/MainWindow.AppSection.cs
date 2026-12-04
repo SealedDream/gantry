@@ -67,6 +67,7 @@ public sealed partial class MainWindow
     /// <summary>A click or Enter on an Application row opens its page; library rows keep their own behaviour.</summary>
     private void Tree_ItemInvoked(LibraryTree sender, LibraryTreeInvokedEventArgs args)
     {
+        ConnectTrace($"tree-invoked {(args.InvokedItem as TreeItem)?.Name}");
         if (args.InvokedItem is TreeItem { IsSession: true } session)
         {
             args.Handled = true;

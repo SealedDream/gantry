@@ -25,7 +25,7 @@ public sealed partial class MainWindow
     private static string AnsibleDir() =>
         TestHooks.AnsibleDir is { } dir
             ? dir
-            : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Gantry", "ansible");
+            : StoreBuild.SharedLocalDir("ansible"); // WSL must see it, also from the MSIX (V13-MSIX)
 
     internal async Task ExportAnsibleAsync()
     {
@@ -49,19 +49,20 @@ public sealed partial class MainWindow
             await ShowModal("Could not export", CodedErrorText("APP", ex.Message), primary: "OK", cancel: null);
             return;
         }
-        await ShowModal("Export finished", ExportSummary(result.Exported, result.Skipped), primary: "OK", cancel: null, caption: path);
+        await ShowModal("Export finished", ExportSummary(result.Exported, result.Skipped), primary: "OK", cancel: null, caption: path,
+            fill: result.Skipped.Count > 0);
     }
 
-    private static StackPanel ExportSummary(int exported, IReadOnlyCollection<string> skipped)
+    /// <summary>The export result; with skipped hosts, their list fills the dialog's height (V13 layout audit (a)).</summary>
+    private static FrameworkElement ExportSummary(int exported, IReadOnlyCollection<string> skipped)
     {
-        var body = new StackPanel { Spacing = 8 };
+        var body = new StackPanel { Spacing = Ui.Double("Space8") };
         body.Children.Add(Ui.Text($"Exported {exported} host{(exported == 1 ? "" : "s")}", "BodyStrongTextStyle"));
         if (skipped.Count == 0) return body;
         body.Children.Add(Ui.Text($"Skipped {skipped.Count}", "BodyTextStyle"));
-        var list = new ListView { MaxHeight = 220, SelectionMode = ListViewSelectionMode.None, ItemsSource = skipped.ToList() };
+        var list = new ListView { MinHeight = Ui.Double("ListFillMinHeight"), SelectionMode = ListViewSelectionMode.None, ItemsSource = skipped.ToList() };
         AutomationProperties.SetName(list, "Skipped hosts");
-        body.Children.Add(list);
-        return body;
+        return FillBody(list, above: body);
     }
 
     private async Task<string?> PickAnsibleFile(bool yaml)
@@ -281,9 +282,10 @@ public sealed partial class MainWindow
         sheet.Preview.FontFamily = new Microsoft.UI.Xaml.Media.FontFamily("Cascadia Mono, Consolas");
         // Parity row 38: WinUI draws the vertical scroll bar over the content's right edge; the gutter keeps it off the fields.
         body.Padding = new Thickness(0, 0, Ui.Double("ScrollBarGutter"), 0);
-        var scroll = new ScrollViewer { Content = body, MaxHeight = 520, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        // V13 layout audit (a): the form scrolls inside a dialog sized from the window (fill), not a fixed 520 px.
+        var scroll = new ScrollViewer { Content = body, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
         var ok = await ShowModal("Run Ansible", scroll, primary: "Run", cancel: "Cancel",
-            validate: () => plan is not null && (!sheet.OnHost || sheet.Host.SelectedIndex >= 0), focus: sheet.Pattern, wide: true, extra: saveAsTask);
+            validate: () => plan is not null && (!sheet.OnHost || sheet.Host.SelectedIndex >= 0), focus: sheet.Pattern, wide: true, extra: saveAsTask, fill: true);
         if (!ok || plan is null) return;
         if (sheet.OnHost)
         {

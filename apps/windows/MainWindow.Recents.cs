@@ -22,13 +22,23 @@ public sealed partial class MainWindow
 
     /// <summary>One row of the list; the protocol glyph comes from the library item so it matches the tree.</summary>
     [WinRT.GeneratedBindableCustomProperty] // AOT: {Binding} in XamlReader templates reads properties through this, not reflection
-    public sealed partial record RecentRow(string Connection, string Title, string Detail, string When, string Glyph, string Accessible)
+    public sealed partial record RecentRow(string Connection, string Title, string Detail, string When, string Glyph, string Accessible, string? Art = null)
     {
+        /// <summary>V13-PLUGIN-RECENTS: the tree's art tile (plugin marks such as Proxmox, and built-in types), else the glyph.</summary>
+        public Visibility ArtVisibility => Art is null ? Visibility.Collapsed : Visibility.Visible;
+        public Visibility GlyphVisibility => Art is null ? Visibility.Visible : Visibility.Collapsed;
+
         /// <summary>
         /// The list item's name for screen readers and UI Automation. The template's Grid sets a name but a Grid has no
         /// automation peer, so the ListViewItem fell back to the record's default text ("RecentRow { ... }").
         /// </summary>
         public override string ToString() => Accessible;
+
+        /// <summary>
+        /// The glyph's font (V13-B5): protocol glyphs are Nerd Font code points outside the symbol font, which drew
+        /// them as an empty square here while the tree, which names the font, drew them right.
+        /// </summary>
+        public Microsoft.UI.Xaml.Media.FontFamily IconFont => FluentIcons.FamilyFor(Glyph);
     }
 
     private void BuildRecents()
@@ -73,14 +83,15 @@ public sealed partial class MainWindow
     }
 
     private const string RecentTemplate = """
-        <DataTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation">
+        <DataTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:local="using:Bastion.Shell">
           <Grid ColumnSpacing="12" Padding="0,6,0,6" AutomationProperties.Name="{Binding Accessible}">
             <Grid.ColumnDefinitions>
               <ColumnDefinition Width="Auto" />
               <ColumnDefinition Width="*" />
               <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
-            <FontIcon Glyph="{Binding Glyph}" FontSize="16" VerticalAlignment="Center" />
+            <FontIcon Glyph="{Binding Glyph}" FontFamily="{Binding IconFont}" FontSize="16" VerticalAlignment="Center" Visibility="{Binding GlyphVisibility}" />
+            <local:ConnectionIcon IconId="{Binding Art}" Width="16" Height="16" VerticalAlignment="Center" Visibility="{Binding ArtVisibility}" AutomationProperties.AccessibilityView="Raw" />
             <StackPanel Grid.Column="1">
               <TextBlock Text="{Binding Title}" TextTrimming="CharacterEllipsis" />
               <TextBlock Text="{Binding Detail}" Style="{StaticResource CaptionSecondaryTextStyle}" TextTrimming="CharacterEllipsis" />
@@ -103,8 +114,9 @@ public sealed partial class MainWindow
         var generation = ++_recentsGeneration;
         var library = _library;
         var dir = HistoryDir;
+        var pluginDir = SessionDataDir;
         IReadOnlyList<RecentSessionDto> recents;
-        try { recents = _demo ? [] : await Task.Run(() => SessionRestore.Recents(library, dir, RecentLimit)); }
+        try { recents = _demo ? [] : await Task.Run(() => SessionRestore.Recents(library, dir, pluginDir, RecentLimit)); }
         catch (BastionException ex)
         {
             System.Diagnostics.Debug.WriteLine($"recent sessions unavailable: {ex.Message}");
@@ -120,11 +132,14 @@ public sealed partial class MainWindow
 
     private RecentRow ToRow(RecentSessionDto r, DateTimeOffset now)
     {
-        var glyph = FindItem(_roots, r.Connection)?.Glyph ?? FluentIcons.Object("terminal");
+        var item = FindItem(_roots, r.Connection);
+        var glyph = item?.Glyph ?? FluentIcons.Object("terminal");
         var target = RecentText.Target(r.User, r.Host, r.Port);
-        var detail = string.IsNullOrEmpty(r.LastError) ? $"{target} · {r.Protocol.ToUpperInvariant()}" : $"{target} · {r.LastError}";
+        // V13-PLUGIN-RECENTS: a plugin row names its type (Proxmox VE, Docker…), not the library type id.
+        var type = RecentText.TypeName(r, TreeItem.PluginTypeNames);
+        var detail = string.IsNullOrEmpty(r.LastError) ? $"{target} · {(r.PluginType is null ? type.ToUpperInvariant() : type)}" : $"{target} · {r.LastError}";
         var when = RecentText.Ago(DateTimeOffset.FromUnixTimeSeconds(r.LastConnectedAt), now);
-        return new RecentRow(r.Connection, r.Name, detail, when, glyph, $"{r.Name}, {target}, {r.Protocol}, last connected {when}");
+        return new RecentRow(r.Connection, r.Name, detail, when, glyph, $"{r.Name}, {target}, {type}, last connected {when}", item?.ArtId);
     }
 
     private static RecentRow? RowOf(object source) => (source as FrameworkElement)?.DataContext as RecentRow;
@@ -167,6 +182,17 @@ public sealed partial class MainWindow
 /// <summary>Formatting for the Recent sessions rows; pure so it can be checked on its own.</summary>
 public static class RecentText
 {
+    /// <summary>The row's type: the protocol for built-in types; for a plugin entry the core's type name, else the
+    /// installed type's name, else the type id after the plugin id.</summary>
+    public static string TypeName(RecentSessionDto r, IReadOnlyDictionary<string, string>? installed)
+    {
+        if (r.PluginType is not { } t) return r.Protocol;
+        if (!string.IsNullOrEmpty(r.PluginName)) return r.PluginName;
+        if (installed is not null && installed.TryGetValue(t, out var name)) return name;
+        var slash = t.LastIndexOf('/');
+        return slash >= 0 ? t[(slash + 1)..] : t;
+    }
+
     public static string Target(string? user, string host, int? port)
     {
         var who = string.IsNullOrEmpty(user) ? host : $"{user}@{host}";

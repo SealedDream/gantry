@@ -15,8 +15,12 @@ The plugin helper (PLUG-14) goes next to Gantry.exe as bastion-plugin-host.exe: 
 so the AppContainer needs no folder grant (PLUG-01, question 8). -PluginPacks <folder> ships the signed plugin packs
 in a Plugins\ subfolder (installer and zip), as the owner builds carry them; every pack needs its <name>.sig beside it. It is taken from -PluginHelper, else from
 Generated\plugin-host (written by build-plugin-host.ps1), else from the Release output, else left out with a warning; -RequirePluginHelper makes it required.
+-Msix (V13-MSIX) packages a Store build (publish with -p:BastionStore=true) as an MSIX instead of the setup and the zip, with
+the same staged files; package-msix.ps1 says what it makes and what -IdentityName, -Publisher, -PublisherDisplayName and
+-TestCert do. A Store build is refused without -Msix, and a normal build with it.
 #>
-param([string]$Version = '', [string]$OutDir = '', [string]$PluginHelper = '', [switch]$RequirePluginHelper, [switch]$NoInstaller, [string]$License = '', [string]$PluginPacks = '', [string]$PublishDir = '')
+param([string]$Version = '', [string]$OutDir = '', [string]$PluginHelper = '', [switch]$RequirePluginHelper, [switch]$NoInstaller, [string]$License = '', [string]$PluginPacks = '', [string]$PublishDir = '',
+  [switch]$Msix, [string]$IdentityName = '', [string]$Publisher = '', [string]$PublisherDisplayName = '', [switch]$TestCert)
 $ErrorActionPreference = 'Stop'
 $here = $PSScriptRoot
 $repo = Split-Path (Split-Path $here)
@@ -32,6 +36,11 @@ if ($PublishDir) {
 foreach ($f in 'Gantry.dll', 'coreclr.dll', 'clrjit.dll') {
   if (Test-Path (Join-Path $bin $f)) { throw "$bin has $($f): not a Native AOT publish" }
 }
+# The Store build has no in-app updater: it goes only into the MSIX, and the MSIX takes only it.
+$isStoreBuild = Test-Path (Join-Path $bin 'STORE-BUILD.txt')
+if ($Msix -and -not $isStoreBuild) { throw "$bin is not a Store build: publish with -p:BastionStore=true for -Msix" }
+if (-not $Msix -and $isStoreBuild) { throw "$bin is a Store build (no in-app updater): use -Msix, or publish again without -p:BastionStore=true" }
+if ($Msix) { $NoInstaller = $true }
 if (Test-Path (Join-Path $bin 'TEST-HOOKS-BUILD.txt')) { throw "$bin is a test build (BASTION_TEST_HOOKS): publish again without -p:BastionTestHooks=true before packaging" }
 foreach ($f in 'bastion_cabi.dll', 'bastion_rdp.dll', 'conpty.dll', 'OpenConsole.exe') {
   if (-not (Test-Path (Join-Path $bin $f))) { throw "$f is missing from $bin (run build-core.ps1, then the Release publish)" }
@@ -100,7 +109,19 @@ try {
   }
   New-Item -ItemType Directory (Join-Path $stage 'cli') | Out-Null
   Copy-Item $cli (Join-Path $stage 'cli\bastion.exe')
+  # V13-INSTALLER: setup and the app at start delete every path in installer\jit-leftovers.txt; none may ship.
+  $leftovers = Get-Content (Join-Path $here 'installer\jit-leftovers.txt') | Where-Object { $_ -and -not $_.StartsWith('#') }
+  $shipped = @($leftovers | Where-Object { Test-Path -LiteralPath (Join-Path $stage ($_ -replace '/', '\')) })
+  if ($shipped) { throw "staged files are on installer\jit-leftovers.txt and would be deleted at start: $($shipped -join ', ')" }
   New-Item -ItemType Directory -Force $OutDir | Out-Null
+  if ($Msix) {
+    $identity = @{}
+    if ($IdentityName) { $identity.IdentityName = $IdentityName }
+    if ($Publisher) { $identity.Publisher = $Publisher }
+    if ($PublisherDisplayName) { $identity.PublisherDisplayName = $PublisherDisplayName }
+    & (Join-Path $here 'package-msix.ps1') -Stage $stage -Version $Version -OutDir $OutDir -TestCert:$TestCert @identity
+    return
+  }
   $setup = $null
   if (-not $NoInstaller) {
     $setup = Join-Path (Resolve-Path $OutDir) "Gantry-$Version-windows-x64-setup.exe"

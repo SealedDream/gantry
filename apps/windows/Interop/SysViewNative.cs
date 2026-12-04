@@ -92,3 +92,17 @@ public sealed partial class SysViewClient : IDisposable
         SysViewNative.bastion_sysview_free(h);
     }
 }
+
+/// <summary>
+/// B9: which failures of a tool's silent agent sign-in fall through to the sign-in sheet: a refused login, or an SSH
+/// agent that is missing or failed. An allow-list, so anything else (above all a changed host key, which arrives as a
+/// failed connect) is shown exactly as for any other connect, every time.
+/// </summary>
+public static class SysViewLogin
+{
+    public static bool SilentTryMayAsk(ConnectOutcome outcome, string? error) =>
+        outcome == ConnectOutcome.AuthFailed
+        || outcome == ConnectOutcome.Failed && error is { } e
+            && e.Contains("agent", StringComparison.OrdinalIgnoreCase)
+            && !e.Contains("HOST KEY CHANGED", StringComparison.OrdinalIgnoreCase);
+}

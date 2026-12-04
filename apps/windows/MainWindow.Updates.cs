@@ -26,7 +26,7 @@ public sealed partial class MainWindow
     /// </summary>
     private async Task CheckForUpdatesAtLaunchAsync()
     {
-        if (_demo || Offline.IsOn || SettingValue("updates.check-at-launch") != "true") return;
+        if (StoreBuild.IsStore || _demo || Offline.IsOn || SettingValue("updates.check-at-launch") != "true") return;
         try
         {
             var info = await Task.Run(UpdateClient.Check);
@@ -45,7 +45,7 @@ public sealed partial class MainWindow
 
     internal async Task CheckForUpdatesAsync()
     {
-        if (_updateBusy) return;
+        if (_updateBusy || StoreBuild.IsStore) return; // the Store updates the Store build (V13-MSIX)
         _updateBusy = true;
         try
         {
@@ -202,6 +202,8 @@ public sealed partial class MainWindow
     /// </summary>
     private void FinishPendingUpdate()
     {
+        if (StoreBuild.IsStore) return; // no in-app updates, so no update folders to clear
+        RemoveJitLeftovers(AppContext.BaseDirectory);
         foreach (var dir in Directory.EnumerateDirectories(Path.GetTempPath(), "Gantry-update-*"))
         {
             // Only folders a swap already used (it made a backup) or stale ones: another Gantry may be downloading.
@@ -219,6 +221,35 @@ public sealed partial class MainWindow
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return; }
         DispatcherQueue.TryEnqueue(() => _ = ShowModal("The update was not installed", ErrorText(message), primary: "OK", cancel: null));
+    }
+
+    /// <summary>
+    /// V13-INSTALLER: a zip update from 1.0 runs 1.0's update-apply.cmd, which copies over the old files and removes none,
+    /// so a Native AOT Gantry clears the 1.0 JIT files (JitLeftovers.g.cs) from its own folder. It cannot be one of them;
+    /// a file it may not delete (an all-users folder) stays for the setup to remove. A JIT (dotnet build) run keeps them.
+    /// </summary>
+    internal static int RemoveJitLeftovers(string install)
+    {
+        if (System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported) return 0;
+        var removed = 0;
+        foreach (var name in JitLeftovers.Names)
+        {
+            var path = Path.Combine(install, name);
+            try
+            {
+                if (!File.Exists(path)) continue;
+                File.Delete(path);
+                removed++;
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                System.Diagnostics.Debug.WriteLine($"Gantry: old file kept: {path}: {e.Message}");
+            }
+        }
+        var themes = Path.Combine(install, "Themes");
+        try { if (Directory.Exists(themes) && !Directory.EnumerateFileSystemEntries(themes).Any()) Directory.Delete(themes); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { System.Diagnostics.Debug.WriteLine($"Gantry: {themes} kept: {e.Message}"); }
+        return removed;
     }
 
     /// <summary>Download and unpack the update; returns the cmd.exe arguments that run the swap once this process exits.</summary>

@@ -15,6 +15,10 @@ public sealed partial class CredentialsPane : UserControl
     private const double MaxShareOfParent = 0.4;
 
     private TreeItem? _menuTarget;
+    /// <summary>The section heading shown in <see cref="Header"/>; its children are the TreeView's rows.</summary>
+    private TreeItem? _section;
+    private string? _boundKey;
+    private Button? _addButton;
     private FrameworkElement? _sizedBy;
 
     /// <summary>The menu for a row (null: empty space, the vault root).</summary>
@@ -26,11 +30,6 @@ public sealed partial class CredentialsPane : UserControl
     /// <summary>A row was opened (true) or closed (false), so a rebuild keeps it that way.</summary>
     public Action<string, bool>? ExpandedChanged { get; set; }
 
-    /// <summary>The empty state's New Credential… button.</summary>
-    public Action? NewCredential { get; set; }
-
-    private void NewCredential_Click(object sender, RoutedEventArgs e) => NewCredential?.Invoke();
-
     public Action? DragEnded { get; set; }
     public Action<TreeItem?, DragEventArgs>? DragOverRow { get; set; }
     public Action<TreeItem?, DragEventArgs>? DropOnRow { get; set; }
@@ -39,6 +38,10 @@ public sealed partial class CredentialsPane : UserControl
     {
         InitializeComponent();
         Rows.AddHandler(PointerPressedEvent, new PointerEventHandler(SelectOnRightPress), true);
+        Header.Toggled += OnHeaderToggled;
+        // Keyboard (review of #1719): Down on the heading goes to the first row; Up on the first row comes back to it.
+        Header.FocusFirstRow = FocusFirstRow;
+        Rows.AddHandler(KeyDownEvent, new KeyEventHandler(Rows_KeyDown), true);
         Loaded += (_, _) => FollowParentHeight();
         Unloaded += (_, _) => { if (_sizedBy is not null) _sizedBy.SizeChanged -= OnParentSizeChanged; _sizedBy = null; };
     }
@@ -50,12 +53,69 @@ public sealed partial class CredentialsPane : UserControl
         // TreeView container and their layout inside the Escape that cleared it (WIN-STALL-USER).
         if (section is null) { Visibility = Visibility.Collapsed; return; }
         Visibility = Visibility.Visible;
-        // An open vault with nothing in it (HasAdd: open and not a search; a locked vault has its Unlock row).
-        EmptyState.Visibility = section.HasAdd && section.Children.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        _section = section;
+        Header.Title = section.Name;
+        Header.IsExpanded = section.Expanded;
+        Header.Action = section.HasAdd ? AddButton() : null;
+        ShowRows();
         // Compared with the bound rows as they are now: the user may have opened or closed a folder since they were bound.
-        if (Rows.ItemsSource is List<TreeItem> { Count: 1 } bound && RowsKey(bound[0]) == RowsKey(section)) return;
-        Rows.ItemsSource = new List<TreeItem> { section };
+        var key = RowsKey(section);
+        if (Rows.ItemsSource is List<TreeItem> && key == _boundKey) return;
+        _boundKey = key;
+        Rows.ItemsSource = section.Children.ToList();
         DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () => ApplyExpansion(section, MaxExpandPasses));
+    }
+
+    /// <summary>The rows under an open heading; an open, empty vault shows its message instead (HasAdd: open and not a search).</summary>
+    private void ShowRows()
+    {
+        var open = _section?.Expanded ?? false;
+        Rows.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
+        EmptyState.Visibility = open && _section is { HasAdd: true, Children.Count: 0 } ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private TreeViewItem? FirstRowContainer() =>
+        Rows.Visibility == Visibility.Visible && Rows.ItemsSource is List<TreeItem> { Count: > 0 } items
+            ? Rows.ContainerFromItem(items[0]) as TreeViewItem : null;
+
+    private bool FocusFirstRow() => FirstRowContainer()?.Focus(FocusState.Keyboard) ?? false;
+
+    private void Rows_KeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        if (e.Key != Windows.System.VirtualKey.Up || FirstRowContainer() is not { } first) return;
+        // Only from the first row itself (an element inside it, such as its text, counts as the row).
+        for (var d = e.OriginalSource as DependencyObject; d is not null && !ReferenceEquals(d, Rows); d = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetParent(d))
+        {
+            if (d is TreeViewItem item)
+            {
+                if (ReferenceEquals(item, first)) { Header.Focus(FocusState.Keyboard); e.Handled = true; }
+                return;
+            }
+        }
+    }
+
+    private void OnHeaderToggled(bool open)
+    {
+        if (_section is not { } section) return;
+        section.Expanded = open;
+        ShowRows();
+        ExpandedChanged?.Invoke(section.Id, open);
+    }
+
+    /// <summary>The Credentials heading's "+" (Mac parity): the heading's own menu (Add Password, Add SSH Key, New Folder).</summary>
+    private Button AddButton()
+    {
+        if (_addButton is not null) return _addButton;
+        var b = new Button
+        {
+            Content = new FontIcon { Glyph = "\uE710", FontFamily = (Microsoft.UI.Xaml.Media.FontFamily)Application.Current.Resources["SymbolFontFamily"], FontSize = 12 },
+            Padding = new Thickness(4), MinWidth = 24, MinHeight = 24, Background = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Transparent),
+            BorderThickness = new Thickness(0), VerticalAlignment = VerticalAlignment.Center,
+        };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(b, "Add credential or folder");
+        ToolTipService.SetToolTip(b, "Add a credential or folder");
+        b.Click += (_, _) => { _menuTarget = _section; RowMenu.ShowAt(b); };
+        return _addButton = b;
     }
 
     /// <summary>Everything a row shows or acts on (ids, names, icons and their colour, tooltips, parents, open state), in
@@ -84,8 +144,10 @@ public sealed partial class CredentialsPane : UserControl
     /// </summary>
     private void ApplyExpansion(TreeItem root, int passesLeft)
     {
-        if (passesLeft <= 0 || Rows.ItemsSource is not List<TreeItem> { Count: 1 } shown || !ReferenceEquals(shown[0], root)) return;
-        if (Open(root)) DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () => ApplyExpansion(root, passesLeft - 1));
+        if (passesLeft <= 0 || !ReferenceEquals(_section, root)) return;
+        var changed = false;
+        foreach (var child in root.Children) changed |= Open(child);
+        if (changed) DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () => ApplyExpansion(root, passesLeft - 1));
     }
 
     /// <summary>Open this row and its open descendants that have containers; true when one was changed.</summary>
@@ -96,6 +158,30 @@ public sealed partial class CredentialsPane : UserControl
         if (Rows.ContainerFromItem(item) is TreeViewItem { IsExpanded: false } container) { container.IsExpanded = true; changed = true; }
         foreach (var child in item.Children) changed |= Open(child);
         return changed;
+    }
+
+    /// <summary>
+    /// V13-SECTION-HEADER: the heading is exactly one drawn library tree row tall. Rows are sized by their text, so a
+    /// fixed token (28 × scale) was 3 px taller than a row where the font's metrics are smaller (Win10 at 150 %: 42 vs 39).
+    /// </summary>
+    internal void MatchRowHeight(double row)
+    {
+        if (row <= 0 || Math.Abs(Header.Height - row) < 0.5) return;
+        Header.MinHeight = 0;
+        Header.Height = row;
+    }
+
+    /// <summary>
+    /// V13-TREE-150: the least height the section keeps in a short pane: its top border, its header and one row (the
+    /// rest scrolls). Measured from the header's container; <paramref name="fallbackRow"/> until it is realised.
+    /// </summary>
+    internal double MinimumHeight(double fallbackRow)
+    {
+        // The fixed heading plus the first row's container (bound through ItemsSource, so RootNodes is empty).
+        var header = Header.ActualHeight > 0 ? Header.ActualHeight : fallbackRow;
+        var row = Rows.Visibility == Visibility.Visible && Rows.ItemsSource is List<TreeItem> { Count: > 0 } items
+                  && Rows.ContainerFromItem(items[0]) is FrameworkElement c && c.ActualHeight > 0 ? c.ActualHeight : fallbackRow;
+        return 1 + header + row;
     }
 
     private void FollowParentHeight()
@@ -154,7 +240,9 @@ public sealed partial class CredentialsPane : UserControl
     /// <summary>Opens or closes the named folder row, as a click on it does (UI tests); false when it has no row.</summary>
     internal bool ToggleRowForTest(string name)
     {
-        if (Rows.ItemsSource is not List<TreeItem> { Count: 1 } shown || Find(shown[0], name) is not { } item || !IsFolderRow(item)) return false;
+        if (_section is not { } section) return false;
+        if (section.Name == name) { Header.Toggle(); return true; }
+        if (Find(section, name) is not { } item || !IsFolderRow(item)) return false;
         if (Rows.ContainerFromItem(item) is not TreeViewItem container) return false;
         container.IsExpanded = !container.IsExpanded;
         return true;
@@ -162,8 +250,9 @@ public sealed partial class CredentialsPane : UserControl
 
     /// <summary>Whether the named row is open (UI tests).</summary>
     internal bool? IsRowOpenForTest(string name) =>
-        Rows.ItemsSource is List<TreeItem> { Count: 1 } shown && Find(shown[0], name) is { } item && Rows.ContainerFromItem(item) is TreeViewItem c
-            ? c.IsExpanded : null;
+        _section is not { } section ? null
+        : section.Name == name ? Header.IsExpanded
+        : Find(section, name) is { } item && Rows.ContainerFromItem(item) is TreeViewItem c ? c.IsExpanded : null;
 
     private static TreeItem? Find(TreeItem item, string name)
     {
@@ -177,7 +266,21 @@ public sealed partial class CredentialsPane : UserControl
 
     private void Rows_Drop(object sender, DragEventArgs e) { if (!e.Handled) DropOnRow?.Invoke(Heading, e); }
 
-    private TreeItem? Heading => Rows.ItemsSource is List<TreeItem> { Count: 1 } shown ? shown[0] : null;
+    private TreeItem? Heading => _section;
+
+    /// <summary>The fixed heading takes drops and has the heading's menu, as the heading row did.</summary>
+    private void Header_DragOver(object sender, DragEventArgs e) => DragOverRow?.Invoke(_section, e);
+
+    private void Header_Drop(object sender, DragEventArgs e) => DropOnRow?.Invoke(_section, e);
+
+    private void Header_ContextRequested(UIElement sender, ContextRequestedEventArgs args)
+    {
+        args.Handled = true;
+        _menuTarget = _section;
+        var options = new FlyoutShowOptions();
+        if (args.TryGetPosition(Header, out var at)) options.Position = at;
+        RowMenu.ShowAt(Header, options);
+    }
 
     private void Rows_ContextRequested(UIElement sender, ContextRequestedEventArgs args)
     {
@@ -199,13 +302,6 @@ public sealed partial class CredentialsPane : UserControl
         if (RowOf(e.OriginalSource as DependencyObject) is not { } item || ReferenceEquals(Rows.SelectedItem, item)) return;
         try { Rows.SelectedItem = item; }
         catch { /* selection is a convenience; the menu still works from _menuTarget */ }
-    }
-
-    /// <summary>The heading's "+": the heading's own menu (Add Password, Add SSH Key, New Folder) under the button.</summary>
-    private void Add_Click(object sender, RoutedEventArgs e)
-    {
-        _menuTarget = RowOf(sender as DependencyObject);
-        RowMenu.ShowAt((FrameworkElement)sender);
     }
 
     private void RowMenu_Opening(object sender, object e)

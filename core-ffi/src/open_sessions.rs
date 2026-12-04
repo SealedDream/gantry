@@ -50,4 +50,14 @@ impl Library {
         let history = bastion_core::connection_history::ConnectionHistory::in_dir(data_dir);
         to_json(&open_sessions::recents(&history, &self.lock(), limit as usize))
     }
+
+    /// `recent_sessions_json` with plugin entries named (V13-PLUGIN-RECENTS): plugin rows add
+    /// `"pluginType"` (library type name) and, when the plugin is installed under
+    /// `plugin_data_dir` (the directory `plugin_connection_types` takes), `"pluginName"`.
+    /// A plugin folder that cannot be read leaves the rows unnamed rather than failing.
+    pub fn recent_sessions_with_plugins_json(&self, data_dir: String, plugin_data_dir: String, limit: u32) -> FfiResult<String> {
+        let history = bastion_core::connection_history::ConnectionHistory::in_dir(data_dir);
+        let registry = crate::pluginentries::registry(&plugin_data_dir).ok();
+        to_json(&open_sessions::recents_with_plugins(&history, &self.lock(), registry.as_ref(), limit as usize))
+    }
 }

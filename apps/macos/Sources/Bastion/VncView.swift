@@ -148,6 +148,9 @@ struct VncConnectSheet: View {
         .disabled(busy)
         .onAppear { if gateway == nil { gateway = GatewayLogin(library: quickLibrary ?? model.library, connectionId: connection.id) } }
         .onDisappear { gateway?.discard() }
+        .onReceive(NotificationCenter.default.publisher(for: DriverEvents.pressButton)) { note in
+            if note.object as? String == DriverEvents.panelDefault, !busy, gateway?.ready != false { Task { await connect() } }
+        }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             // Cancel and Connect in the form, not a sheet toolbar: the form is the `.connect` window panel.
             ConnectFormFooter {

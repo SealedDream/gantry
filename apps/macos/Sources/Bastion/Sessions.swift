@@ -42,7 +42,7 @@ final class TerminalTab: Identifiable {
     /// Set once an RDP or VNC session has closed; nil while it runs (and for other tabs).
     var desktopCloseReason: String? { didSet { if desktopCloseReason != nil { endActivity("remote_closed") } } }
     /// The Activity log record of an RDP, VNC or web tab (`SessionActivity.swift`); nil once ended.
-    @ObservationIgnored private var activity: TabActivity?
+    @ObservationIgnored private(set) var activity: TabActivity?
     /// The loopback forward or SOCKS proxy through the connection's gateway; closed with the tab.
     var gatewayRoute: GatewayRoute?
     /// Web tab through a saved SOCKS tunnel: its loopback port, and the tunnel id that names the
@@ -180,11 +180,12 @@ final class TerminalTab: Identifiable {
         }
     }
 
-    /// Record this tab in the Activity log, once (RDP, VNC and web tabs of saved connections).
+    /// Record this tab in the Activity log, once (RDP, VNC and web tabs of saved connections, and
+    /// plugin views once they opened).
     func beginActivity(_ start: SessionActivityStart?) {
         guard activity == nil, let start else { return }
         switch content {
-        case .rdp, .vnc, .web: activity = SessionActivity.begin(start)
+        case .rdp, .vnc, .web, .plugin: activity = SessionActivity.begin(start)
         default: return
         }
     }
@@ -1535,6 +1536,16 @@ struct ConnectSheet: View {
                 return
             }
             vaultwardenItem = connection.vaultwardenItem
+            // B9: a Services, Processes or Event Log view of an SSH host with a terminal open runs on that
+            // terminal's signed-in session (the core lends it before dialling), so nothing is asked. The
+            // login sent is the agent's, never a secret; it is used only if the terminal closed meanwhile.
+            if autoConnectAllowed, mode == .system, connection.protocol == "ssh",
+               sessions.tabs.contains(where: { $0.connectionId == connection.id && $0.mode == .terminal && !$0.isWaiting }) {
+                fillUsername()
+                reusedLogin = .agent
+                autoConnect()
+                return
+            }
             if autoConnectAllowed, let last = usableLastLogin {
                 username = last.username
                 reusedLogin = last.login
@@ -2101,7 +2112,7 @@ struct RestoredTabView: View {
                     Button("Close Tab") { sessions.close(tab) }
                     // One default button: only the tab that is showing takes Return.
                     if isActive {
-                        Button("Connect") { commands.connectRestored(tab) }.keyboardShortcut(.defaultAction).dsPrimaryButton()
+                        Button("Connect") { commands.connectRestored(tab) }.defaultActionUnlessCovered().dsPrimaryButton()
                     } else {
                         Button("Connect") { commands.connectRestored(tab) }
                     }

@@ -37,6 +37,10 @@ internal sealed class PathCrumbs
             VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
             // Transparent, not null: a click on the empty part reaches the strip and opens the box.
             Background = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Transparent),
+            // V13-OFFCENTRE: the segments sat at the strip's top while the button beside the crumbs (Up) centred in the
+            // row. The strip is ControlHeight (the box's and the buttons' height) and centred, like that button.
+            Height = Ui.Double("ControlHeight"),
+            VerticalAlignment = VerticalAlignment.Center,
         };
         AutomationProperties.SetName(_strip, name + " path");
         AutomationProperties.SetAccessibilityView(_strip, Microsoft.UI.Xaml.Automation.Peers.AccessibilityView.Raw);

@@ -235,7 +235,10 @@ internal sealed class ThemeEditorForm
 
         TextBlock Line(params (string Text, int Ansi)[] runs)
         {
-            var block = new TextBlock { FontFamily = Mono, TextWrapping = TextWrapping.NoWrap };
+            // Wrapped (V13-B6 tester): as a page of the Settings window the preview is narrower than the old wide dialog,
+            // and the longer lines ran past its right edge. A terminal wraps too, so this reads as one.
+            var block = new TextBlock { FontFamily = Mono, TextWrapping = TextWrapping.Wrap };
+            AutomationProperties.SetAutomationId(block, "theme-preview-line"); // layout-fit measures these
             foreach (var (text, ansi) in runs)
             {
                 var color = ansi < 0 ? fg : TryColor(_hex[ansi + 2].Text);

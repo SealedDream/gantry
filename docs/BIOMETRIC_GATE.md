@@ -1,4 +1,4 @@
-# Touch ID / Windows Hello gate (Tauri app)
+# Touch ID / Windows Hello gate
 
 Status: design, 2026-11-03. Implemented for macOS (Touch ID, or the login password when Touch ID
 is unavailable) and Windows (Windows Hello).

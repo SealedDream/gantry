@@ -104,7 +104,7 @@ fn port_clashes_with_existing_and_with_ticked_rows() {
 
 #[test]
 fn wildcard_blocks_give_each_matching_host_the_forward() {
-    let hs = hosts("Host acme-web acme-api\n  User ops\nHost acme-*\n  DynamicForward 1080\n");
+    let hs = hosts("Host acme-web\n  User ops\nHost acme-api\n  User ops\nHost acme-*\n  DynamicForward 1080\n");
     let d = doc_with(&hs);
     let rows = preview(&d, &hs, &[]);
     assert_eq!(rows.len(), 2);

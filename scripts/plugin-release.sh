@@ -47,6 +47,17 @@ print(t)' "$@"; }
   id=$(field "$dir/plugin.toml" id)
   version=$(field "$dir/plugin.toml" version)
   api=$(field "$dir/plugin.toml" api)
+  # The catalogue can show a signed name and description (V13-PLUGINS-PAGE), but apps before ABI 158
+  # (pre-1.3) refuse a record with fields they do not know, and with it the whole index. So records
+  # carry them only with RECORD_CATALOGUE_TEXT=1, once every supported app is 1.3 or newer.
+  if [ "${RECORD_CATALOGUE_TEXT:-0}" = 1 ]; then
+    echo "WARNING: $id records carry name/description; apps before 1.3 will refuse an index holding them" >&2
+    RECORD_NAME=$(field "$dir/plugin.toml" name)
+    RECORD_DESCRIPTION=$(field "$dir/plugin.toml" description)
+    export RECORD_NAME RECORD_DESCRIPTION
+  else
+    unset RECORD_NAME RECORD_DESCRIPTION
+  fi
   crate=$(field "$dir/Cargo.toml" package name | tr - _)
   echo "== $id $version" >&2
   # A plugin whose exports sit behind a `plugin` feature (so its logic also builds as a plain

@@ -100,6 +100,10 @@ internal sealed partial class PluginTabView : UserControl, IDisposable
     public IDisposable? Route { get; set; }
 
     /// <summary>Opens with <paramref name="open"/> off the UI thread (a cold open compiles first), then reads updates.</summary>
+    /// <summary>V13-PLUGIN-RECENTS: raised on the UI thread when the open ends: null when the view opened, else the
+    /// core's refusal. The window records it in connection history so the entry shows in Recent sessions.</summary>
+    public event Action<string?>? OpenFinished;
+
     public async Task OpenWithAsync(Func<PluginViewSession> open)
     {
         var helper = Path.Combine(AppContext.BaseDirectory, "bastion-plugin-host.exe");
@@ -130,6 +134,7 @@ internal sealed partial class PluginTabView : UserControl, IDisposable
                 return;
             }
             _session = s;
+            OpenFinished?.Invoke(null);
             var seen = 0;
             s.StartReading(text =>
             {
@@ -150,12 +155,13 @@ internal sealed partial class PluginTabView : UserControl, IDisposable
             });
             AppLog.Info("Plugin view: reading updates");
         }
-        catch (BastionException ex) { AppLog.Warn("Plugin view not opened: " + ex.Message); _model.OpenFailed(ex.Message); }
+        catch (BastionException ex) { AppLog.Warn("Plugin view not opened: " + ex.Message); _model.OpenFailed(ex.Message); OpenFinished?.Invoke(ex.Message); }
         catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException or InvalidOperationException or ArgumentException)
         {
             // Never a silent empty tab: an interop or argument failure shows in the tab and in the app log.
             AppLog.Warn($"Plugin view not opened ({ex.GetType().Name}): {ex.Message}");
             _model.OpenFailed(ex.Message);
+            OpenFinished?.Invoke(ex.Message);
         }
     }
 
@@ -272,7 +278,7 @@ internal sealed partial class PluginTabView : UserControl, IDisposable
             body = new ScrollViewer
             {
                 Content = Children(null, _model.Nodes, vertical: true),
-                Padding = new Thickness(12),
+                Padding = Ui.Thickness("PagePadding"),
                 HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
             };
         }
@@ -320,7 +326,7 @@ internal sealed partial class PluginTabView : UserControl, IDisposable
         layout.RowDefinitions.Add(new RowDefinition { Height = document ? new GridLength(1, GridUnitType.Star) : GridLength.Auto });
         layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         var header = new StackPanel { Spacing = 2 };
-        header.Children.Add(Ui.Text(title, "SubtitleTextStyle"));
+        header.Children.Add(Ui.Text(title, "TitleTextStyle"));
         if (subtitle is { Length: > 0 })
         {
             var sub = Ui.Text(subtitle, "CaptionTextStyle");
@@ -967,15 +973,13 @@ internal sealed partial class PluginTabView : UserControl, IDisposable
         var widths = Measured(columns, sampleTexts, PluginTableFit.Widths(columns, sampleTexts, lead), lead);
         var numeric = PluginTableFit.NumericColumns(columns.Count, rows ?? []);
         // As the Mac grid (#1578): each column as wide as its content, the last one takes the rest, numbers
-        // right-aligned under right-aligned titles, a rule between columns and alternating row bands; sortable titles.
+        // right-aligned under right-aligned titles, a hairline under each row (no column rules or bands); sortable titles.
         var headerRule = SortableHeader(id, columnRecs, widths, numeric);
         // Rows are selectable (PLUG-PVE-02): the selection's row keys go to the plugin. Shift/Ctrl-click selects several
         // (Save as Connection on many guests, plugin API 1.6), as the Mac table does. The rows use the same inset and
         // column widths as the header, so titles sit over their cells (owner, 2026-11-28), and a compact height.
         var list = new ListView { SelectionMode = ListViewSelectionMode.Extended, MaxHeight = 480, ItemContainerStyle = CompactRowStyle() };
         AccentSelection(list);
-        var band = Ui.Brush(this, "SubtleFillColorSecondaryBrush");
-        var index = 0;
         foreach (var r in rows ?? [])
         {
             var g = GridRow(widths);
@@ -991,8 +995,9 @@ internal sealed partial class PluginTabView : UserControl, IDisposable
                 AddGridCell(g, cell, i, widths.Length);
             }
             if (PluginViewModel.IsDimmed(r)) g.Opacity = 0.5;
-            // Alternating bands; the list item stays the row, for selection and UI tests.
-            list.Items.Add(new Border { Background = index++ % 2 == 1 ? band : null, Child = g });
+            // V13 plugin pass: a hairline under each row instead of alternating bands, as the Mac table; the list item
+            // stays the row, for selection and UI tests.
+            list.Items.Add(new Border { BorderBrush = Ui.Brush(this, "DividerBrush"), BorderThickness = Ui.Thickness("BottomDividerThickness"), Child = g });
         }
         list.SelectionChanged += (_, _) => _model.SelectRows(id, list.SelectedItems.Select(i => list.Items.IndexOf(i)).Where(i => i >= 0).ToList());
         AutomationProperties.SetName(list, "Plugin table");
@@ -1022,12 +1027,10 @@ internal sealed partial class PluginTabView : UserControl, IDisposable
 
     /// <summary>Left and right inset of a table row, header included.</summary>
     private const double TableCellInset = 8;
-    /// <summary>A table row's height: one line of body text with a little air, as the Mac's table rows.</summary>
-    private const double TableRowHeight = 28;
     /// <summary>A grid row: every column at its fitted width, the last one also taking the spare width.</summary>
     private static Grid GridRow(double[] widths)
     {
-        var g = new Grid { ColumnSpacing = 0, MinHeight = TableRowHeight };
+        var g = new Grid { ColumnSpacing = 0, MinHeight = Ui.Double("TableRowHeight") };
         for (var i = 0; i < widths.Length; i++)
             g.ColumnDefinitions.Add(i == widths.Length - 1
                 ? new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star), MinWidth = widths[i] }
@@ -1042,8 +1045,7 @@ internal sealed partial class PluginTabView : UserControl, IDisposable
         {
             Child = e,
             Padding = new Thickness(GridCellPad, 0, GridCellPad, 0),
-            BorderBrush = Ui.Brush(this, "DividerBrush"),
-            BorderThickness = new Thickness(0, 0, col < count - 1 ? 1 : 0, 0),
+            // V13 plugin pass (owner: "looks like a table with the lines"): no rule between columns, as the Mac table.
         };
         e.VerticalAlignment = VerticalAlignment.Center;
         Grid.SetColumn(box, col);
@@ -1069,7 +1071,7 @@ internal sealed partial class PluginTabView : UserControl, IDisposable
     {
         var style = new Style(typeof(ListViewItem));
         style.Setters.Add(new Setter(Control.PaddingProperty, new Thickness(TableCellInset, 0, TableCellInset, 0)));
-        style.Setters.Add(new Setter(FrameworkElement.MinHeightProperty, TableRowHeight));
+        style.Setters.Add(new Setter(FrameworkElement.MinHeightProperty, Ui.Double("TableRowHeight")));
         style.Setters.Add(new Setter(Control.HorizontalContentAlignmentProperty, HorizontalAlignment.Stretch));
         return style;
     }

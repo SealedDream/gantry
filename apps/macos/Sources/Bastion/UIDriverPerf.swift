@@ -15,6 +15,7 @@ extension Driver {
         switch cmd {
         case "timed-tab": await timedTab(arg)
         case "timed-route": await timedRoute(arg)
+        case "timed-settings": await timedSettings()
         case "timed-new-folder": await timedNewFolder(arg)
         case "timed-add": await timedAdd()
         case "timed-panel": await timedPanel(arg)
@@ -58,6 +59,25 @@ extension Driver {
         layoutAndDisplay()
         write(String(format: "PERF tab-switch %.1f ms", (CFAbsoluteTimeGetCurrent() - t0) * 1000))
         await settle(0.1)
+    }
+
+    /// `timed-settings` (V13-B7B parity): open Settings as ⌘, does and time it until its window is on
+    /// screen and drawn with a page; the window is closed again afterwards, so each run is a first open.
+    private func timedSettings() async {
+        guard let sv = UIDriver.services else { return write("FAIL timed-settings") }
+        func settingsWindow() -> NSWindow? {
+            NSApp.windows.first { $0.isVisible && ($0.identifier?.rawValue.contains("Settings") == true || $0.title.contains("Settings")) && $0 !== window }
+        }
+        if let open = settingsWindow() { open.close(); await settle(0.4) }
+        let t0 = CFAbsoluteTimeGetCurrent()
+        sv.router.open("settings")
+        while settingsWindow() == nil && CFAbsoluteTimeGetCurrent() - t0 < 3 { try? await Task.sleep(for: .milliseconds(1)) }
+        guard let w = settingsWindow() else { return write("FAIL timed-settings: no Settings window") }
+        w.displayIfNeeded()
+        write(String(format: "PERF settings-open %.1f ms", (CFAbsoluteTimeGetCurrent() - t0) * 1000))
+        await settle(0.2)
+        w.close()
+        await settle(0.4)
     }
 
     /// `timed-route <target>`: open a dialog through the router (as its menu item does) and time it
@@ -178,11 +198,15 @@ extension Driver {
         let items = toolbarItemObjects()
         let t0 = CFAbsoluteTimeGetCurrent()
         last = t0
+        // The library slide's frames are the owner's 80 ms exception (OF-B3), measured here as
+        // panel-slide-gap; StallWatch leaves exactly this window out of the 50 ms whole-run stall.
+        if which == "library" { StallWatch.shared.inLibrarySlide = true }
         sv.router.open(which == "inspector" ? "toggle-inspector" : "toggle-library")
         layoutAndDisplay()
         let toggleMs = (CFAbsoluteTimeGetCurrent() - t0) * 1000
         try? await Task.sleep(for: .milliseconds(600))
         timer.invalidate()
+        StallWatch.shared.inLibrarySlide = false
         // Fewer items may fit once the panel is open: only a dip below both rest states is the flash.
         let floor = min(restVisible, window?.toolbar?.visibleItems?.count ?? 0)
         let overflowTicks = visibleSeen.filter { $0 < floor }.count
@@ -328,7 +352,17 @@ final class StallWatch {
     private(set) var maxGapMs = 0.0
     private(set) var over50 = 0
     /// The script step running now, and the one that held the longest gap (stall-report names it).
-    var step = ""
+    var step = "" {
+        didSet { if oldValue == "local-shell", step != "local-shell" { firstShellDone = true } }
+    }
+    /// Owner-approved exceptions (OF-B3, 2026-11-07; docs/TESTING.md): the first local shell (budgets.py
+    /// "first local shell stall") and the library slide's frames (`panel-slide-gap`) have their own 80 ms
+    /// limit. Only those windows are left out of `maxGapMs`, the 50 ms whole-run stall: the first
+    /// `local-shell` step, and in `timed-panel library` the slide itself, from the toggle to the end of
+    /// its frame timer (`inLibrarySlide`). The rest of that step, and later local shells, count.
+    private var firstShellDone = false
+    var inLibrarySlide = false
+    private var isExcepted: Bool { inLibrarySlide || (step == "local-shell" && !firstShellDone) }
     private(set) var maxStep = ""
     /// Longest gap per step, for steps with one over 50 ms (stall-report lists them).
     private(set) var stepMax: [String: Double] = [:]
@@ -339,6 +373,7 @@ final class StallWatch {
         stepMax = [:]
         over50 = 0
         maxStep = ""
+        firstShellDone = false
         last = CFAbsoluteTimeGetCurrent()
         timer = MainRunLoopTimer.schedule(after: 0.005, repeats: true) { StallWatch.shared.tick() }
     }
@@ -354,11 +389,11 @@ final class StallWatch {
         let now = CFAbsoluteTimeGetCurrent()
         let gap = (now - last) * 1000
         last = now
+        let label = step == "local-shell" && !firstShellDone ? "local-shell (first)" : step
+        if gap > 50 { stepMax[label] = max(stepMax[label] ?? 0, gap) }
+        guard !isExcepted else { return }
         if gap > maxGapMs { maxGapMs = gap; maxStep = step }
-        if gap > 50 {
-            over50 += 1
-            stepMax[step] = max(stepMax[step] ?? 0, gap)
-        }
+        if gap > 50 { over50 += 1 }
     }
 }
 

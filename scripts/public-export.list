@@ -12,6 +12,12 @@
 + THREAT_MODEL.md
 + ARCHITECTURE.md
 + CONTRIBUTING.md
++ CODE_OF_CONDUCT.md
++ ROADMAP.md
++ RELEASES.md
++ NOTICE
++ PRIVACY.md
++ CODE-SIGNING.md
 + deny.toml
 + .gitignore
 + .gitattributes
@@ -39,6 +45,7 @@
 - apps/windows/tests/*.py
 - apps/windows/tests/*.json
 - apps/windows/tests/*.wprp
+- apps/windows/tests/*.cmd
 - apps/windows/tests/fixtures/owner-lab/**
 - apps/windows/seed-owner-lab.ps1
 - core/tests/netfault_live.rs
@@ -54,6 +61,8 @@
 + docs/BIOMETRIC_GATE.md
 + docs/DEPENDENCIES.md
 + docs/DESIGN_SYSTEM.md
++ docs/features.md
++ docs/images/**
 + docs/release/**
 + docs/media/**
 + docs/plugins/**

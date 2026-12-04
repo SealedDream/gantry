@@ -13,7 +13,6 @@ namespace Bastion.Shell;
 public sealed partial class MainWindow
 {
     private static readonly TimeSpan TaskPollInterval = TimeSpan.FromMilliseconds(250);
-    private const string TaskOutputFont = "Cascadia Mono, Consolas";
 
     internal void OpenTaskManager()
     {
@@ -144,13 +143,11 @@ public sealed partial class MainWindow
     {
         var state = new TextBlock { TextWrapping = TextWrapping.Wrap };
         AutomationProperties.SetAutomationId(state, "TaskRunState");
-        var output = new TextBox { IsReadOnly = true, AcceptsReturn = true, TextWrapping = TextWrapping.NoWrap, FontFamily = new Microsoft.UI.Xaml.Media.FontFamily(TaskOutputFont), MinHeight = 160, MaxHeight = 320 };
-        ScrollViewer.SetHorizontalScrollBarVisibility(output, ScrollBarVisibility.Auto);
-        AutomationProperties.SetName(output, "Task output");
         var command = Ui.Text("", "CaptionSecondaryTextStyle");
         command.IsTextSelectionEnabled = true;
         command.TextWrapping = TextWrapping.Wrap;
-        var body = new StackPanel { Spacing = Ui.Double("Space8"), Children = { command, state, output } };
+        var (pane, output) = TaskOutputPane(t.Name);
+        var body = new StackPanel { Spacing = Ui.Double("Space8"), Children = { command, state, pane } };
         var timer = new DispatcherTimer { Interval = TaskPollInterval };
         var finished = false;
         // CLOSE-01: a run still going counts as a live session if the window is closed meanwhile.
@@ -189,6 +186,127 @@ public sealed partial class MainWindow
             if (!finished) { try { run.Cancel(); } catch (BastionException) { /* it ended meanwhile */ } }
             if (!finished) PerfTrace.Write("task-cancel", PerfTrace.Ms(cancelT0));
             run.Dispose();
+        }
+    }
+
+    private const double OutputPaneMin = 160, OutputPaneMax = 640, OutputPaneDefault = 280;
+    private static double s_outputPaneHeight = OutputPaneDefault;
+
+    /// <summary>
+    /// V13-WIN-TASKS: the run output as a pane: a mono surface (MonoFontFamily, MonoFontSize) that selects and copies like
+    /// any text box, Copy and Save in its header, and a bar below to drag its height (kept for the app's run).
+    /// </summary>
+    private (Grid Pane, TextBox Output) TaskOutputPane(string taskName)
+    {
+        var output = new TextBox
+        {
+            IsReadOnly = true, AcceptsReturn = true, TextWrapping = TextWrapping.NoWrap,
+            FontFamily = Ui.Mono(), FontSize = Ui.Double("MonoFontSize"), VerticalAlignment = VerticalAlignment.Stretch,
+        };
+        ScrollViewer.SetHorizontalScrollBarVisibility(output, ScrollBarVisibility.Auto);
+        ScrollViewer.SetVerticalScrollBarVisibility(output, ScrollBarVisibility.Auto);
+        AutomationProperties.SetName(output, "Task output");
+        AutomationProperties.SetAutomationId(output, "TaskOutput");
+        var surface = new RowDefinition { Height = new GridLength(s_outputPaneHeight), MinHeight = OutputPaneMin };
+        var pane = new Grid { RowDefinitions = { new RowDefinition { Height = GridLength.Auto }, surface, new RowDefinition { Height = GridLength.Auto } } };
+        var bar = new PaneSplitter { Row = surface, Height = Ui.Double("SplitterWidth"), MinValue = OutputPaneMin, DefaultValue = OutputPaneDefault };
+        AutomationProperties.SetName(bar, "Output height");
+        AutomationProperties.SetAutomationId(bar, "TaskOutputHeight");
+        bar.WidthCommitted += (_, _) => s_outputPaneHeight = Math.Clamp(surface.ActualHeight, OutputPaneMin, OutputPaneMax);
+        // The cap follows the room: open in a tall window, shrink it, and the bar still stays in view (review of #1707).
+        void Fit() => FitOutputPane(surface, bar);
+        void RoomChanged(object sender, SizeChangedEventArgs e) => Fit();
+        var room = ModalRoom;
+        // The card's own size changes too once the cap applies (and with its caption margin on zoom): refit on both.
+        pane.Loaded += (_, _) =>
+        {
+            room.SizeChanged -= RoomChanged; room.SizeChanged += RoomChanged;
+            ModalCard.SizeChanged -= RoomChanged; ModalCard.SizeChanged += RoomChanged;
+            Fit();
+        };
+        pane.Unloaded += (_, _) => { room.SizeChanged -= RoomChanged; ModalCard.SizeChanged -= RoomChanged; };
+        Fit();
+        Grid.SetRow(output, 1);
+        Grid.SetRow(bar, 2);
+        pane.Children.Add(TaskOutputHeader(taskName, output));
+        pane.Children.Add(output);
+        pane.Children.Add(bar);
+        return (pane, output);
+    }
+
+    /// <summary>
+    /// Caps the output row (and the bar's drag) at what the card leaves: the room between the card's margins (the top is
+    /// raised to the caption band, V13-SHEET-INSET) less the rest of the card (title, command, state, footer). A share of
+    /// the whole window ignored both, so at 640x480 the body overflowed and the bar scrolled out of view (V13-TASKS-SHRINK).
+    /// </summary>
+    private void FitOutputPane(RowDefinition surface, PaneSplitter bar)
+    {
+        var margin = ModalCard.Margin;
+        var cardRoom = ModalRoom.ActualHeight - margin.Top - margin.Bottom;
+        var max = OutputPaneMax;
+        if (cardRoom > 0 && ModalCard.ActualHeight > 0 && surface.ActualHeight > 0)
+        {
+            // The card grows with its content up to cardRoom; past that the body scrolls. Spare room (negative when it
+            // overflows) moves the pane's cap by the same amount.
+            // A card held at cardRoom reports no spare: what the body scrolls is the overflow.
+            var overflow = Math.Max(0, ModalScroll.ExtentHeight - ModalScroll.ViewportHeight);
+            var spare = cardRoom - ModalCard.ActualHeight - overflow;
+            max = Math.Clamp(surface.ActualHeight + spare, OutputPaneMin, OutputPaneMax);
+        }
+        surface.MaxHeight = max;
+        bar.MaxValue = max;
+        bar.DefaultValue = Math.Min(OutputPaneDefault, max);
+        if (surface.Height.Value > max) surface.Height = new GridLength(max);
+    }
+
+    /// <summary>"Output" with Copy (the selection, or everything) and Save… at the right.</summary>
+    private Grid TaskOutputHeader(string taskName, TextBox output)
+    {
+        var copy = new Button { Content = "Copy output" }.Quiet("GlyphCopy", "Copy the selection, or all output");
+        copy.Click += (_, _) => CopyTaskOutput(output.SelectionLength > 0 ? output.SelectedText : output.Text);
+        var save = new Button { Content = "Save output…" }.Quiet("GlyphDownload", "Save output to a file");
+        save.Click += (_, _) => _ = SaveTaskOutputAsync(taskName, output.Text);
+        var label = Ui.Text("Output", "SectionHeaderTextStyle");
+        label.VerticalAlignment = VerticalAlignment.Center;
+        var head = new Grid { ColumnSpacing = Ui.Double("Space4") };
+        head.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        Grid.SetColumn(copy, 1);
+        Grid.SetColumn(save, 2);
+        head.Children.Add(label);
+        head.Children.Add(copy);
+        head.Children.Add(save);
+        return head;
+    }
+
+    private void CopyTaskOutput(string text)
+    {
+        try
+        {
+            var data = new Windows.ApplicationModel.DataTransfer.DataPackage();
+            data.SetText(text);
+            Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(data);
+            Announce("Output copied");
+        }
+        // The clipboard can be held by another app (CLIPBRD_E_CANT_OPEN surfaces as a COMException).
+        catch (Exception ex) when (ex is System.Runtime.InteropServices.COMException or UnauthorizedAccessException) { Announce("Could not copy the output: " + ex.Message); }
+    }
+
+    private async Task SaveTaskOutputAsync(string taskName, string text)
+    {
+        try
+        {
+            var picker = new Windows.Storage.Pickers.FileSavePicker { SuggestedFileName = SafeFileName(taskName + " output") };
+            picker.FileTypeChoices.Add("Text", new List<string> { ".txt" });
+            WinRT.Interop.InitializeWithWindow.Initialize(picker, WinRT.Interop.WindowNative.GetWindowHandle(this));
+            if ((await picker.PickSaveFileAsync())?.Path is not { } file) return;
+            await File.WriteAllTextAsync(file, text);
+            Announce("Output saved");
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Runtime.InteropServices.COMException or ArgumentException)
+        {
+            Announce("Could not save the output: " + ex.Message);
         }
     }
 

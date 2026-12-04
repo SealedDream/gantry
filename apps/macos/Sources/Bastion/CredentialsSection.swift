@@ -103,8 +103,12 @@ enum CredentialTreeActions {
 /// The Credentials section under the connection tree (Royal TS style): user folders and named
 /// credentials from the one vault. Names and usernames only; secrets never reach this view.
 struct CredentialsSection: View {
-    /// How much a short window takes from the list so the Library outline keeps its minimum (LibrarySidebar).
-    var squeeze: CGFloat = 0
+    /// V13-TREE-150: the most the list may take (nil: its own height); the list scrolls inside it (LibrarySidebar,
+    /// SidebarFit). Never below one row: the section keeps its header and a row however short the window.
+    var bodyCap: CGFloat? = nil
+    /// Reports the header's and the list's natural heights for the split.
+    var report: (SidebarSectionSize) -> Void = { _ in }
+    @State private var size = SidebarSectionSize()
     @Environment(CredentialsModel.self) private var credentials
     @Environment(LibraryModel.self) private var library
     @Environment(SessionsModel.self) private var sessions
@@ -127,17 +131,24 @@ struct CredentialsSection: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            Divider().overlay(alignment: .center) { if expanded && credentials.vault != nil { resizeHandle } }
-            header
+            VStack(spacing: 0) {
+                Divider().overlay(alignment: .center) { if expanded && credentials.vault != nil { resizeHandle } }
+                header
+            }
+            .background(SizeReporter { s in update { $0.header = s.height } })
+            .background { if TestHooks.isScripted { DriverFrame(name: "credentials-header") } }
             if expanded && credentials.vault == nil {
-                // Locked (UI-03): one row, not an empty resizable block.
-                lockedRow
+                // Locked (UI-03): one row, not an empty resizable block. It is the section's minimum.
+                lockedRow.background(SizeReporter { s in update { $0.body = s.height; $0.row = s.height } })
+                    .background { if TestHooks.isScripted { DriverFrame(name: "credentials-first-row") } }
             } else if expanded {
-                content.frame(height: max(0, height - squeeze))
+                content.frame(height: bodyCap.map { min(height, max($0, size.row)) } ?? height)
                     .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
             }
         }
         .clipped()
+        .onChange(of: bodyNatural, initial: true) { _, h in update { $0.body = h; if credentials.vault != nil { $0.row = DS.Size.credentialsRow } } }
+        .background { if TestHooks.isScripted { DriverFrame(name: "credentials-section") } }
         .sheet(item: $inUse) { info in
             CredentialInUseSheet(info: info) { Act.forceDelete(credentials, library: library, $0) }
         }
@@ -172,7 +183,20 @@ struct CredentialsSection: View {
             }
         }
         .padding(.horizontal, DS.Space.s)
-        .padding(.vertical, DS.Space.xxs)
+        // V13-SECTION-HEADER (parity with Windows): a section header is as tall as a Library outline row, never under
+        // the 24 pt hit target (the Credentials "+").
+        .frame(height: DS.Size.sectionHeader)
+    }
+
+    /// The list's natural height: the bar's own height while open (the locked row reports itself), 0 while folded.
+    private var bodyNatural: CGFloat { !expanded ? 0 : credentials.vault == nil ? size.body : height }
+
+    private func update(_ change: (inout SidebarSectionSize) -> Void) {
+        var next = size
+        change(&next)
+        guard next != size else { return }
+        size = next
+        report(next)
     }
 
     private var height: CGFloat {

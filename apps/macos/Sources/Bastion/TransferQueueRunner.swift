@@ -1,4 +1,6 @@
+import AppKit
 import Foundation
+import SwiftUI
 import BastionCore
 
 /// Runs the file panel's transfer queue (core `TransferQueueModel`) for one SFTP browser: takes the
@@ -91,6 +93,80 @@ final class TransferQueueRunner: ObservableObject {
 
     func pause(_ id: UInt64) { act { try $0.pause(id: id) }; live[id]?.cancel() }
     func resume(_ id: UInt64) { act { try $0.resume(id: id) } }
+    /// The P key (V13-MAC-PKEY, parity with Windows #1689): pause a queued or running job, resume a
+    /// paused one; other states are left alone. Returns whether it acted.
+    /// The selected row of the queue list (the P key acts on it).
+    @Published var selected: UInt64?
+
+    /// The queue list's key handler: P with no Command/Shift/Option/Control toggles the selected
+    /// transfer. Returns whether the key was used. The UI driver calls this with the same inputs.
+    func pauseKey(_ characters: String, _ modifiers: EventModifiers) -> Bool {
+        guard characters == "p", modifiers.intersection([.command, .shift, .option, .control]).isEmpty,
+              let id = selected else { return false }
+        return togglePause(id)
+    }
+
+    /// The AppKit view behind the queue list (`QueueAnchor`); finds this list's table.
+    weak var anchor: NSView?
+    nonisolated(unsafe) private var keyMonitor: Any?
+    /// The last key-down the monitor saw (UI driver diagnostics only).
+    var lastKeySeen: String?
+
+    func installKeyMonitor() {
+        guard keyMonitor == nil else { return }
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self else { return event }
+            self.lastKeySeen = "\(event.charactersIgnoringModifiers ?? "?") focus=\(self.listHasFocus(event.window))"
+            guard self.listHasFocus(event.window), !event.isARepeat else { return event }
+            return self.pauseKey(event.charactersIgnoringModifiers ?? "", Self.modifiers(event.modifierFlags)) ? nil : event
+        }
+    }
+
+    deinit {
+        if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
+    }
+
+    func removeKeyMonitor() {
+        if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
+        keyMonitor = nil
+    }
+
+    /// This queue's table: the table whose scroll view starts where the anchor does, with its width.
+    /// (SwiftUI's scroll view can be taller than the list, other tables overlap it, and a hit test
+    /// lands on SwiftUI's hosting views, so neither containment nor hit testing finds it.)
+    func queueTable() -> NSTableView? {
+        guard let anchor, let window = anchor.window else { return nil }
+        let a = anchor.convert(anchor.bounds, to: nil)
+        func near(_ x: CGFloat, _ y: CGFloat) -> Bool { abs(x - y) <= 2 }
+        return window.contentView?.allSubviews(of: NSTableView.self).first { t in
+            let box = t.enclosingScrollView ?? t
+            let r = box.convert(box.bounds, to: nil)
+            return !box.isHiddenOrHasHiddenAncestor && near(r.minX, a.minX) && near(r.width, a.width) && near(r.minY, a.minY)
+        }
+    }
+
+    /// The first responder is this queue's table (a text field's editor is an NSText, never a table).
+    func listHasFocus(_ window: NSWindow?) -> Bool {
+        guard let responder = window?.firstResponder as? NSTableView else { return false }
+        return responder === queueTable()
+    }
+
+    static func modifiers(_ f: NSEvent.ModifierFlags) -> EventModifiers {
+        var m = EventModifiers()
+        if f.contains(.command) { m.insert(.command) }
+        if f.contains(.shift) { m.insert(.shift) }
+        if f.contains(.option) { m.insert(.option) }
+        if f.contains(.control) { m.insert(.control) }
+        return m
+    }
+
+    @discardableResult func togglePause(_ id: UInt64) -> Bool {
+        switch jobs.first(where: { $0.id == id })?.state {
+        case "queued", "running": pause(id); return true
+        case "paused": resume(id); return true
+        default: return false
+        }
+    }
     func retry(_ id: UInt64) { act { try $0.retry(id: id) } }
     func cancel(_ id: UInt64) { act { try $0.cancel(id: id) }; live[id]?.cancel() }
     func answer(_ id: UInt64, rule: String) { act { try $0.answerConflict(id: id, rule: rule) } }

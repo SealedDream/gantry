@@ -156,6 +156,8 @@ final class PluginViewModel: ObservableObject {
     /// Plugin API 1.5: the cancel switch of each running `exec-go`, by request.
     private var execCancels: [Int: PluginExecCancel] = [:]
     private var view: PluginView?
+    /// The view opened and is live (V13-PLUGIN-RECENTS: the open is then recorded in Recent sessions).
+    var isOpen: Bool { view != nil }
     /// Set by `close()`; an open still compiling when the window closes must stop its helper.
     private var closed = false
     private var reader: Task<Void, Never>?

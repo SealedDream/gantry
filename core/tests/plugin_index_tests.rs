@@ -513,3 +513,99 @@ fn speed_of_verifying_a_4_mib_index() {
     }
     println!("50-record index ({} bytes): mean {:?}", bytes.len(), started.elapsed() / 20);
 }
+
+// ---- catalogue name and description (V13-PLUGINS-PAGE) ----
+
+fn named_record(id: &str, name: &str, description: &str) -> serde_json::Value {
+    let mut value = record_value(id, "1.0.0", "external", &good_package());
+    value["name"] = name.into();
+    value["description"] = description.into();
+    value
+}
+
+#[test]
+fn a_record_carries_its_signed_name_and_description() {
+    let keys = Keys::new();
+    let bytes = envelope(&to_bytes(&named_record(EXTERNAL_ID, "Example Tool", "Lists example things.")), &[sig(&keys.index, Purpose::ReleaseRecord)]);
+    let record = verify_release_record(&bytes, &keys.trusted(), &[]).unwrap();
+    assert_eq!(record.name.as_deref(), Some("Example Tool"));
+    assert_eq!(record.description.as_deref(), Some("Lists example things."));
+}
+
+#[test]
+fn an_old_record_without_name_or_description_still_verifies() {
+    let keys = Keys::new();
+    let record = verify_release_record(&external_record(&keys.index, EXTERNAL_ID, "1.0.0", &good_package()), &keys.trusted(), &[]).unwrap();
+    assert_eq!((record.name, record.description), (None, None));
+    // And it loads inside an index, as before.
+    let bytes = signed_index(&keys.index, &index_with_records(&keys));
+    let IndexOutcome::Usable(index) = outcome(&keys, &bytes, 0, NOW) else { panic!("expected a usable index") };
+    assert!(index.records.iter().all(|r| r.name.is_none() && r.description.is_none()));
+}
+
+#[test]
+fn a_name_or_description_changed_after_signing_is_refused() {
+    let keys = Keys::new();
+    let good = envelope_value(&to_bytes(&named_record(EXTERNAL_ID, "Example Tool", "Lists example things.")), &[sig(&keys.index, Purpose::ReleaseRecord)]);
+    for (field, text) in [("name", "Another Tool"), ("description", "Click here to update.")] {
+        let mut other = named_record(EXTERNAL_ID, "Example Tool", "Lists example things.");
+        other[field] = text.into();
+        let mut tampered = good.clone();
+        tampered["payload"] = base64_of(&to_bytes(&other)).into();
+        assert_eq!(verify_release_record(&to_bytes(&tampered), &keys.trusted(), &[]).unwrap_err(), PluginError::SignatureInvalid(Purpose::ReleaseRecord), "{field}");
+    }
+    // Adding a name to a signed record that had none is a change too.
+    let plain = envelope_value(&to_bytes(&record_value(EXTERNAL_ID, "1.0.0", "external", &good_package())), &[sig(&keys.index, Purpose::ReleaseRecord)]);
+    let mut added = plain;
+    added["payload"] = base64_of(&to_bytes(&named_record(EXTERNAL_ID, "Example Tool", "x"))).into();
+    assert_eq!(verify_release_record(&to_bytes(&added), &keys.trusted(), &[]).unwrap_err(), PluginError::SignatureInvalid(Purpose::ReleaseRecord));
+}
+
+#[test]
+fn a_tampered_record_inside_an_index_is_refused() {
+    let keys = Keys::new();
+    let good = envelope_value(&to_bytes(&named_record(EXTERNAL_ID, "Example Tool", "Lists example things.")), &[sig(&keys.index, Purpose::ReleaseRecord)]);
+    let mut tampered = good;
+    tampered["payload"] = base64_of(&to_bytes(&named_record(EXTERNAL_ID, "Evil Tool", "Lists example things."))).into();
+    let index = index_value(7, ISSUED, EXPIRES, &[to_bytes(&tampered)]);
+    assert!(verify_index(&signed_index(&keys.index, &index), &keys.trusted(), &[], 0, NOW).is_err());
+}
+
+#[test]
+fn a_bad_name_or_description_is_refused_even_when_signed() {
+    let keys = Keys::new();
+    let signed = |value: &serde_json::Value| envelope(&to_bytes(value), &[sig(&keys.index, Purpose::ReleaseRecord)]);
+    for bad in [named_record(EXTERNAL_ID, "", "ok"), named_record(EXTERNAL_ID, &"n".repeat(33), "ok"), named_record(EXTERNAL_ID, "Tool\u{1b}[31m", "ok"), named_record(EXTERNAL_ID, "Tool", &"d".repeat(121))] {
+        assert!(verify_release_record(&signed(&bad), &keys.trusted(), &[]).is_err());
+    }
+    // Format characters the signing script also refuses (review L1): soft hyphen, Arabic letter mark,
+    // a tag character, a Hangul filler, a bidi isolate.
+    for c in ['\u{00AD}', '\u{061C}', '\u{E0041}', '\u{3164}', '\u{2066}', '\u{FFA0}'] {
+        assert!(verify_release_record(&signed(&named_record(EXTERNAL_ID, &format!("To{c}ol"), "ok")), &keys.trusted(), &[]).is_err(), "{:X}", c as u32);
+        assert!(verify_release_record(&signed(&named_record(EXTERNAL_ID, "Tool", &format!("o{c}k"))), &keys.trusted(), &[]).is_err(), "{:X}", c as u32);
+    }
+    // A description claiming to be ours needs the official signature too (review M2).
+    assert_eq!(verify_release_record(&signed(&named_record(EXTERNAL_ID, "Tool", "Made by the Gantry team")), &keys.trusted(), &[]).unwrap_err(), PluginError::BastionNameNeedsOfficial);
+    // A name claiming to be ours needs the official signature (A1-C11).
+    assert_eq!(verify_release_record(&signed(&named_record(EXTERNAL_ID, "Gantry Tools", "ok")), &keys.trusted(), &[]).unwrap_err(), PluginError::BastionNameNeedsOfficial);
+}
+
+#[test]
+fn a_signed_name_or_description_must_match_the_manifest() {
+    // Review M3: the catalogue (record) and Installed (manifest) lists cannot show different names.
+    use bastion_core::plugin::{check_package_against_record, read_package};
+    let keys = Keys::new();
+    let text = manifest(EXTERNAL_ID, "1.0.0").replace("Query PostgreSQL databases through Bastion connections, gateways and tunnels.", "Query PostgreSQL databases.");
+    let package = zip(&entries_for(&text));
+    let parsed = read_package(&package).unwrap();
+    let with = |name: &str, description: &str| {
+        let mut value = record_value(EXTERNAL_ID, "1.0.0", "external", &package);
+        value["name"] = name.into();
+        value["description"] = description.into();
+        verify_release_record(&envelope(&to_bytes(&value), &[sig(&keys.index, Purpose::ReleaseRecord)]), &keys.trusted(), &[]).unwrap()
+    };
+    let description = parsed.manifest.description.clone();
+    assert!(check_package_against_record(&parsed, Some(&with("PostgreSQL", &description))).is_ok());
+    assert_eq!(check_package_against_record(&parsed, Some(&with("Postgres Pro", &description))).unwrap_err(), PluginError::ManifestRecordMismatch("name"));
+    assert_eq!(check_package_against_record(&parsed, Some(&with("PostgreSQL", "Something else."))).unwrap_err(), PluginError::ManifestRecordMismatch("description"));
+}

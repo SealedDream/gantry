@@ -15,6 +15,10 @@ struct ActivityView: View {
     @State private var error: String?
     @State private var selection: Set<String> = []
     @State private var transcript: TranscriptTarget?
+    @State private var tableWidth: CGFloat = 900
+    /// Natural column widths of `shown`, measured when the rows change (review M1).
+    @State private var naturalWidths: [CGFloat] = []
+    @State private var columns = TableColumnCustomization<ActivityRecord>()
     @State private var sortOrder: [KeyPathComparator<ActivityRecord>] = [KeyPathComparator(\.startedAt, order: .reverse)]
 
     /// The core caps a page at 500.
@@ -73,7 +77,7 @@ struct ActivityView: View {
     private var protocolPicker: some View {
         Picker("Protocol", selection: $filter.protocolName) {
             Text("All protocols").tag("")
-            ForEach(ActivityFilter.protocols, id: \.self) { Text($0.uppercased()).tag($0) }
+            ForEach(ActivityFilter.protocols, id: \.self) { Text(ActivityFilter.label($0)).tag($0) }
         }
         .labelsHidden().fixedSize().help("Protocol").accessibilityLabel("Protocol")
     }
@@ -97,25 +101,40 @@ struct ActivityView: View {
             .help("Connection, host, user or result").accessibilityLabel("Search")
     }
 
+    private func rowHelp(_ base: String, _ r: ActivityRecord, _ compact: Bool) -> String { r.cellHelp(base, compact: compact) }
+
     private var table: some View {
-        Table(shown, selection: $selection, sortOrder: $sortOrder) {
+        let rowsShown = shown
+        let cols = ActivityColumns(natural: naturalWidths, available: tableWidth)
+        let w = cols.widths
+        return Table(rowsShown, selection: $selection, sortOrder: $sortOrder, columnCustomization: $columns) {
             TableColumn("Started", value: \.startedAt) { r in
-                Text(r.startDate, format: .dateTime.month(.abbreviated).day().hour().minute())
-                    .help(r.startDate.formatted(date: .complete, time: .standard))
+                Text(ActivityColumns.startedText(r)).lineLimit(1)
+                    .help(rowHelp(r.startDate.formatted(date: .complete, time: .standard), r, cols.compact))
             }
-            .width(min: 100, ideal: 100)
-            TableColumn("Connection", value: \.connectionName) { r in Text(r.connectionName).help(r.connectionName) }
-                .width(min: 80, ideal: 100)
-            TableColumn("Protocol", value: \.protocolName) { r in Text(r.protocolName.uppercased()) }
-                .width(min: 50, ideal: 50)
-            TableColumn("Host", value: \.host) { r in Text(r.target).help(r.target) }
-                .width(min: 70, ideal: 90)
-            TableColumn("User") { r in Text(r.username ?? "") }
-                .width(min: 50, ideal: 56)
-            TableColumn("Duration") { r in Text(r.durationText).monospacedDigit() }
-                .width(min: 56, ideal: 56)
-            TableColumn("Result") { r in resultCell(r) }
-                .width(min: 100, ideal: 110)
+            .width(min: w[0], ideal: w[0])
+            TableColumn("Connection", value: \.connectionName) { r in Text(r.connectionName).lineLimit(1).help(rowHelp(r.connectionName, r, cols.compact)) }
+                .width(min: w[1], ideal: w[1])
+            TableColumn("Protocol", value: \.protocolName) { r in Text(r.protocolLabel).lineLimit(1).truncationMode(.middle).help(rowHelp(r.protocolHelp, r, cols.compact)) }
+                .width(min: w[2], ideal: w[2])
+            TableColumn("Host", value: \.host) { r in Text(r.target).lineLimit(1).help(rowHelp(r.target, r, cols.compact)) }
+                .width(min: w[3], ideal: w[3])
+            // Hidden when compact through the column customization (conditional columns need macOS 14.4).
+            TableColumn("User") { r in Text(r.username ?? "").lineLimit(1) }
+                .width(min: w[4], ideal: w[4]).customizationID("user")
+            TableColumn("Duration") { r in Text(r.durationText).monospacedDigit().lineLimit(1) }
+                .width(min: w[5], ideal: w[5]).customizationID("duration")
+            TableColumn("Result") { r in resultCell(r).help(rowHelp(r.resultText, r, cols.compact)) }
+                .width(min: w[6], ideal: w[6])
+        }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { tableWidth = $0 }
+        // The table keeps the widths it was first laid out with (before the rows loaded, headers only), so it drifted
+        // past the panel; a new table whenever the rows' measured widths change starts from them. Not on compact, which
+        // the column customization handles in place (a new table then started at the old, wider frame).
+        .id(naturalWidths)
+        .onChange(of: rowsShown.map(\.id), initial: true) { _, _ in naturalWidths = ActivityColumns.natural(rows: rowsShown) }
+        .onChange(of: cols.compact, initial: true) { _, compact in
+            for id in ["user", "duration"] { columns[visibility: id] = compact ? .hidden : .visible }
         }
         .dsTable()
         .contextMenu(forSelectionType: String.self) { ids in
@@ -145,7 +164,6 @@ struct ActivityView: View {
                 Image(systemName: "doc.text").foregroundStyle(.secondary).help("Transcript").accessibilityLabel("Transcript")
             }
         }
-        .help(r.resultText)
     }
 
     private var footer: some View {

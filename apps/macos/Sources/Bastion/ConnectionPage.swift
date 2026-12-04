@@ -168,7 +168,7 @@ struct ConnectionPage: View {
         HStack(spacing: DS.Space.xs) {
             Button("Connect") { commands.run("connect-new-tab", on: c.id) }
                 .dsPrimaryButton()
-                .keyboardShortcut(.defaultAction)
+                .defaultActionUnlessCovered()
                 .fixedSize()
                 .uiProbe("connection-page-connect")
             ViewThatFits(in: .horizontal) {

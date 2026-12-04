@@ -60,7 +60,7 @@ public sealed partial class SftpPanel
         g.Margin = ListHeaderMargin;
         foreach (var (col, text, right) in new[] { (1, "Name", false), (2, "Size", true), (3, "Modified", false) })
         {
-            var t = Ui.Text(text, "CaptionSecondaryTextStyle");
+            var t = Ui.Text(text, "TableHeaderTextStyle");
             if (right) t.TextAlignment = TextAlignment.Right;
             Grid.SetColumn(t, col);
             g.Children.Add(t);

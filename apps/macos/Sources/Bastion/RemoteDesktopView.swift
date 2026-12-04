@@ -9,7 +9,6 @@ struct DesktopFrame {
     let bgra: Data
 }
 
-enum DesktopButton { case left, right, middle }
 
 /// What the canvas needs from a remote-desktop protocol (RDP, VNC).
 protocol RemoteDesktop: AnyObject {
@@ -101,6 +100,7 @@ final class RemoteDesktopCanvas: NSView {
 
     override func resignFirstResponder() -> Bool {
         desktop.releaseAllKeys()
+        for b in pointerGate.releaseAll() { desktop.button(b, down: false); sentButtons.releases += 1 }
         return super.resignFirstResponder()
     }
     override var isFlipped: Bool { true }
@@ -174,24 +174,42 @@ final class RemoteDesktopCanvas: NSView {
 
     // MARK: Pointer
 
+    private var pointerGate = DesktopPointerGate()
+    /// Presses and releases sent to the server, for the UI driver's margin check.
+    private(set) var sentButtons = (presses: 0, releases: 0)
+
+    /// Where the drawn picture is, in view points (UI driver).
+    var pictureRect: CGRect { desktopRect }
+
+    private func location(_ event: NSEvent) -> CGPoint { convert(event.locationInWindow, from: nil) }
+
     private func sendPosition(_ event: NSEvent) {
-        let rect = desktopRect
-        guard rect.width > 0 else { return }
-        let p = convert(event.locationInWindow, from: nil)
-        let x = (p.x - rect.minX) / rect.width * size.width
-        let y = (p.y - rect.minY) / rect.height * size.height
-        desktop.pointer(x: UInt16(max(0, min(size.width - 1, x))), y: UInt16(max(0, min(size.height - 1, y))))
+        let p = location(event), rect = desktopRect
+        let inside = DesktopPointerGate.toDesktop(p, rect: rect, size: size)
+        let clamped = DesktopPointerGate.toDesktop(p, rect: rect, size: size, clamp: true)
+        guard let at = pointerGate.move(inside: inside, clamped: clamped) else { return }
+        desktop.pointer(x: at.x, y: at.y)
     }
 
     private func button(_ event: NSEvent, _ button: DesktopButton, down: Bool) {
-        if down { window?.makeFirstResponder(self) }
-        sendPosition(event)
+        if down {
+            window?.makeFirstResponder(self)
+            let at = DesktopPointerGate.toDesktop(location(event), rect: desktopRect, size: size)
+            guard pointerGate.press(button, inside: at != nil), let at else { return }
+            desktop.pointer(x: at.x, y: at.y)
+            sentButtons.presses += 1
+        } else {
+            guard pointerGate.release(button) else { return }
+            sendPosition(event)
+            sentButtons.releases += 1
+        }
         desktop.button(button, down: down)
     }
 
     override func mouseMoved(with event: NSEvent) { sendPosition(event) }
     override func mouseDragged(with event: NSEvent) { sendPosition(event) }
     override func rightMouseDragged(with event: NSEvent) { sendPosition(event) }
+    override func otherMouseDragged(with event: NSEvent) { sendPosition(event) }
     override func mouseDown(with event: NSEvent) { button(event, .left, down: true) }
     override func mouseUp(with event: NSEvent) { button(event, .left, down: false) }
     override func rightMouseDown(with event: NSEvent) { button(event, .right, down: true) }

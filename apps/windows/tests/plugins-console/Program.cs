@@ -25,6 +25,18 @@ Step("catalogue unreachable or refused: nothing changed", PluginsText.Catalogue(
 Step("install words", PluginsText.Install("installed", "a.bastionplugin") == "Installed a.bastionplugin" && PluginsText.Install("updated", "a") == "Updated from a"
     && PluginsText.Install("restored", "a") == "Restored the previous version" && PluginsText.Install("unchanged", "a") == "Already installed");
 Step("file install refused by policy", PluginsText.FileInstallForbidden(Pol(off: true)) && PluginsText.FileInstallForbidden(Pol(official: true)) && PluginsText.FileInstallForbidden(Pol(forbid: true)) && !PluginsText.FileInstallForbidden(Pol()));
+// V13-PLUGINS-PAGE: names in place of ids, and the catalogue's Install words.
+Step("installed title: name, else id", new InstalledPluginDto("a.b", "1", "official", null, "Proxmox").Title == "Proxmox" && new InstalledPluginDto("a.b", "1", "official", null).Title == "a.b"
+    && new InstalledPluginDto("a.b", "1", "official", null, " ").Title == "a.b");
+CatalogueEntryDto Offer(string? installed) => new("a.b", null, null, "1.2.0", "official", installed);
+Step("catalogue title falls back to the id", Offer(null).Title == "a.b" && (Offer(null) with { Name = "Docker" }).Title == "Docker");
+Step("catalogue action", PluginsText.CatalogueAction(Offer(null)) == "Install" && PluginsText.CatalogueAction(Offer("1.0.0")) == "Update" && PluginsText.CatalogueAction(Offer("1.2.0")) == "Installed");
+Step("catalogue install words", PluginsText.InstallFromCatalogue("installed", "Docker") == "Installed Docker" && PluginsText.InstallFromCatalogue("updated", "Docker") == "Updated Docker"
+    && PluginsText.InstallFromCatalogue("unchanged", "Docker") == "Docker is already installed");
+Step("catalogue rows parse", PluginClient.ParseCatalogue("[{\"id\":\"a.b\",\"name\":\"Docker\",\"description\":\"Containers\",\"version\":\"1.0.0\",\"tier\":\"official\",\"installedVersion\":null}]") is [{ Title: "Docker", Description: "Containers", InstalledVersion: null }]);
+Step("consent words", PluginsText.Consent(Offer(null) with { ConsentPermissions = ["Keep its own data"] }) == ("Install a.b?", "It can:")
+    && PluginsText.Consent(Offer(null) with { ConsentPermissions = [] }).Lead == "It asks for no permissions."
+    && PluginsText.Consent(Offer("1.0.0")) == ("Update a.b?", "Version 1.2.0 can also:"));
 Step("update note", PluginsText.UpdateNote(new("a", "1", "2", "official", true)) == "Asks for new permissions" && PluginsText.UpdateNote(new("a", "1", "2", "official", false)) == "");
 
 // ---- 2. The real core ----
@@ -39,6 +51,10 @@ if (!args.Contains("--no-core"))
     {
         Step("core: an empty data folder lists no plugins", PluginClient.Installed(dir).Count == 0);
         Step("core: and no updates", PluginClient.Updates(dir).Count == 0);
+        Step("core: no catalogue offers before a refresh (ABI 158)", PluginClient.Catalogue(dir).Count == 0);
+        var notOffered = false;
+        try { PluginClient.InstallCatalogue(dir, "com.example.none", mirror, consentToken: null); } catch (BastionException e) { notOffered = e.Message.Contains("not in the catalogue"); }
+        Step("core: installing what the catalogue does not offer is refused", notOffered && PluginClient.Installed(dir).Count == 0);
         var pol = PluginClient.Policy();
         Step("core: the policy parses", pol is not null, $"error={pol?.Error} off={pol?.PluginsDisabled}");
         var outcome = PluginClient.Refresh(dir, mirror);
@@ -75,6 +91,7 @@ if (!args.Contains("--no-core"))
             Step("core: the signed Official plugin installs with no question", kind == "installed" && pve?.Tier == "official", $"{kind} {pve?.Tier}");
             var load = PluginClient.MayLoad("dev.bastion.proxmox", pve?.Tier ?? "", allowUnverified: false, safeMode: false);
             Step("core: and may load at the release stage", load is null, load ?? "null");
+            Step("core: the installed row carries the manifest name (ABI 158)", pve?.Name is { Length: > 0 } && pve.Title != pve.Id, pve?.Name ?? "null");
         }
     }
     finally

@@ -288,3 +288,110 @@ mod tests {
         assert_eq!(read_capped(&dir.path().join("big"), 11).unwrap().len(), 11);
     }
 }
+
+/// What the catalogue offers, from the cached index (V13-PLUGINS-PAGE): for each id, the highest
+/// version that is not revoked (in the index or the stored state) and that this app runs. Empty
+/// when there is no usable cached index. Sorted by name (the id when the record has none).
+pub fn catalogue_offers(folders: &PluginFolders, keys: &TrustedKeys, now: u64) -> Vec<VerifiedRecord> {
+    let Some(IndexOutcome::Usable(index)) = load_cached(folders, keys, now) else { return Vec::new() };
+    let trust = TrustState::load(&folders.trust_path()).unwrap_or_default();
+    let mut best: Vec<VerifiedRecord> = Vec::new();
+    for record in &index.records {
+        if index.revocation_for(&record.id, &record.version).is_some() || trust.revocation_for(&record.id, &record.version).is_some() || !app_runs(record.api_min, record.api_max) {
+            continue;
+        }
+        match best.iter_mut().find(|b| b.id == record.id) {
+            Some(b) if b.version < record.version => *b = record.clone(),
+            Some(_) => {}
+            None => best.push(record.clone()),
+        }
+    }
+    best.sort_by_key(|r| (r.name.clone().unwrap_or_else(|| r.id.clone()).to_lowercase(), r.id.clone()));
+    best
+}
+
+/// The signed bytes of the record at `position` in the cached index, re-checked: they must
+/// verify to exactly `expected`. Kept beside the package so later loads keep the tier offline.
+fn cached_record_bytes(folders: &PluginFolders, keys: &TrustedKeys, revoked: &[[u8; 32]], expected: &VerifiedRecord) -> Result<Vec<u8>, PluginError> {
+    let index_bytes = read_capped(&folders.plugins_dir().join(INDEX_FILE), MAX_INDEX_BYTES as u64)?;
+    let envelope = super::sign::Envelope::parse(&index_bytes)?;
+    let payload: serde_json::Value = serde_json::from_slice(envelope.payload()).map_err(|_| PluginError::EnvelopeMalformed("the cached index is not JSON"))?;
+    let records = payload.get("records").and_then(|r| r.as_array()).ok_or(PluginError::EnvelopeMalformed("the cached index has no records"))?;
+    for raw in records {
+        let bytes = serde_json::to_vec(raw).map_err(|_| PluginError::EnvelopeMalformed("a record is not JSON"))?;
+        if let Ok(record) = super::record::verify_release_record(&bytes, keys, revoked) {
+            if record == *expected {
+                return Ok(bytes);
+            }
+        }
+    }
+    Err(PluginError::NotInCatalogue(Excerpt::new(expected.id.as_bytes())))
+}
+
+/// What installing `record` asks the user to agree to (V13-PLUGINS-PAGE review H1): a first install
+/// asks for every permission it holds; an update asks only when it adds permissions (the same
+/// rule as [`plan_updates`]), and then lists the added ones. An installed copy that does not
+/// load counts as holding nothing, so every permission is asked for again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CatalogueConsent {
+    pub needed: bool,
+    /// The permissions to list: all of them for a first install, the added ones for an update.
+    pub permissions: Vec<&'static str>,
+    /// Binds a "yes" to what was shown (re-review M-A): SHA-256 over the id, version and the
+    /// listed words. [`install_from_catalogue`] recomputes it and refuses a different one, so a
+    /// catalogue refresh between the question and the install cannot widen what was agreed to.
+    pub token: String,
+}
+
+fn consent_token(record: &VerifiedRecord, words: &[&str]) -> String {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    for part in [record.id.as_str(), &record.version.to_string()].into_iter().chain(words.iter().copied()) {
+        h.update((part.len() as u64).to_le_bytes());
+        h.update(part.as_bytes());
+    }
+    hex::encode(h.finalize())
+}
+
+pub fn catalogue_consent(folders: &PluginFolders, keys: &TrustedKeys, record: &VerifiedRecord) -> CatalogueConsent {
+    let installed = super::install::list_installed(folders).ok().and_then(|all| all.into_iter().find(|p| p.id == record.id));
+    let (needed, permissions) = match installed {
+        None => (true, record.permissions.words()),
+        Some(_) => match super::install::load_installed_with(folders, &record.id, keys) {
+            Ok((package, _)) if !adds_permissions(&package.manifest.permissions, &record.permissions) => (false, Vec::new()),
+            Ok((package, _)) => (true, record.permissions.added_since(&package.manifest.permissions)),
+            Err(_) => (true, record.permissions.words()),
+        },
+    };
+    let token = consent_token(record, &permissions);
+    CatalogueConsent { needed, permissions, token }
+}
+
+/// Install (or update to) the version of `id` that [`catalogue_offers`] lists, fetching its
+/// package from `source`. The package is checked against its signed record by [`install`]
+/// (hash, size, id, version, permissions, API range), and the record is stored beside it.
+/// `consent`: the [`CatalogueConsent::token`] of the question the user answered yes to. An install
+/// that needs consent is refused with [`PluginError::ConsentNeeded`] before anything is fetched
+/// unless it is the token of the offer as it is now. `policy`: the managed policy in force;
+/// plugins off, a plugin not on its list, or a non-Official plugin under "Official only" is
+/// refused here too, not only by the apps (re-review L-1).
+pub fn install_from_catalogue(folders: &PluginFolders, keys: &TrustedKeys, policy: &crate::policy::Policy, source: &dyn CatalogueSource, id: &str, consent: Option<&str>, now: u64) -> Result<super::install::InstallResult, PluginError> {
+    let record = catalogue_offers(folders, keys, now).into_iter().find(|r| r.id == id).ok_or_else(|| PluginError::NotInCatalogue(Excerpt::new(id.as_bytes())))?;
+    if policy.plugins_disabled {
+        return Err(PluginError::PolicyForbids("plugins are turned off by policy"));
+    }
+    if policy.plugins_allowed_ids.as_ref().is_some_and(|ids| !ids.contains(id)) {
+        return Err(PluginError::PolicyForbids("this plugin is not on the policy's list"));
+    }
+    if policy.plugins_official_only && record.tier != Tier::Official {
+        return Err(PluginError::PolicyForbids("policy allows Official plugins only"));
+    }
+    let asked = catalogue_consent(folders, keys, &record);
+    if asked.needed && consent != Some(asked.token.as_str()) {
+        return Err(PluginError::ConsentNeeded(Excerpt::new(id.as_bytes())));
+    }
+    let revoked = TrustState::load(&folders.trust_path())?.revoked_index_keys();
+    let record_bytes = cached_record_bytes(folders, keys, &revoked, &record)?;
+    let package = fetch_package(source, &record)?;
+    super::install::install(folders, super::install::InstallRequest { package: &package, record: Some(&record), record_bytes: Some(&record_bytes), allow_unverified: false })
+}

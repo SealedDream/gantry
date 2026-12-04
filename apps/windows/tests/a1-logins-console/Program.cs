@@ -14,6 +14,13 @@ LoginCandidateDto Login(string id, string source, bool autoUse, string sourceNam
 var own = Login("a", "default", true);
 var inherited = Login("b", "inherited", true, "Team");
 var offered = Login("c", "same-host", false, "site-ssh");
+// B9 review: a tool's silent agent try never hides a changed host key; only a refusal or an agent failure asks.
+Step("silent tool try: refused login asks", SysViewLogin.SilentTryMayAsk(ConnectOutcome.AuthFailed, null));
+Step("silent tool try: agent failure asks", SysViewLogin.SilentTryMayAsk(ConnectOutcome.Failed, "SSH error: sign-in: SSH agent: early eof"));
+Step("silent tool try: changed host key is shown", !SysViewLogin.SilentTryMayAsk(ConnectOutcome.Failed, "HOST KEY CHANGED (known_hosts line 3) — possible man-in-the-middle attack; connection refused"));
+Step("silent tool try: changed host key is shown even if the text names an agent", !SysViewLogin.SilentTryMayAsk(ConnectOutcome.Failed, "HOST KEY CHANGED (agent) — connection refused"));
+Step("silent tool try: network failure is shown", !SysViewLogin.SilentTryMayAsk(ConnectOutcome.Failed, "connection refused"));
+Step("silent tool try: unknown host key is not swallowed", !SysViewLogin.SilentTryMayAsk(ConnectOutcome.HostKeyUnknown, null));
 Step("no login: nothing is used unasked", !LoginRule.MayUseUnasked([], null));
 Step("no login: nothing is preferred", LoginRule.Preferred([], null) == -1);
 Step("own login: used unasked", LoginRule.MayUseUnasked([own], null));

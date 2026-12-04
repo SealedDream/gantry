@@ -48,5 +48,14 @@ check(end["connectedAt"] as? Int == 10 && end["endedAt"] as? Int == 20 && end["e
 let failed = object(SessionActivityStart.endJSON(connectedAt: nil, endedAt: 20, reason: "failed"))
 check(failed["connectedAt"] == nil && failed["endReason"] as? String == "failed", "failed connect: never connected")
 
+// V13-PLUGIN-ACTIVITY: a plugin view is recorded by the app as `plugin` with its full type apart.
+let pveType = "com.example.proxmox-plugin/proxmox-virtual-machine"
+check(SessionActivityStart.isAppRecorded(pveType) && SessionActivityStart.isAppRecorded("docker/container"), "plugin entry types are recorded by the app")
+let pve = object(start(pveType, host: "pve1", port: 8006, own: "root@pam").json(startedAt: 5, appVersion: "1", deviceName: "mac"))
+check(pve["protocol"] as? String == "plugin" && pve["pluginType"] as? String == pveType, "plugin view: protocol plugin, full type in pluginType")
+check(pve["host"] as? String == "pve1" && pve["port"] as? Int == 8006 && pve["loginSource"] as? String == "own", "plugin view: host, port, login source")
+check(Set(pve.keys) == ["connectionId", "connectionName", "folderPath", "protocol", "pluginType", "host", "port", "username", "route", "loginSource", "startedAt", "app", "appVersion", "deviceName"], "plugin view: no secret field")
+check(rdp["pluginType"] == nil, "built-in start has no pluginType")
+
 print(failures == 0 ? "ALL PASS" : "\(failures) FAILED")
 exit(failures == 0 ? 0 : 1)

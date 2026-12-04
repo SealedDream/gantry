@@ -1,5 +1,5 @@
 #!/bin/sh
-# Native Mac: short windows keep the Library outline's minimum height; the Credentials list gives way (SidebarFit.swift).
+# Native Mac: the Library column split between the outline and its sections (SidebarFit.swift, V13-TREE-150).
 # No app build, no network.
 #   sh apps/macos/tests/sidebar-fit-test.sh
 set -eu

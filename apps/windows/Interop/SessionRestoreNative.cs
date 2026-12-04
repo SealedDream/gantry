@@ -17,8 +17,10 @@ public sealed record SavedWindowDto(string Id, double X, double Y, double Width,
 /// <summary>What the core says to do at launch (C ABI 80). <c>LastExit</c> is "none", "clean" or "crash".</summary>
 public sealed record LaunchPlanDto(string LastExit, bool Restore, List<OpenTabDto> Tabs, int? Selected, JsonArray Groups, int Missing, bool AutoReconnect, List<SavedWindowDto>? Windows = null);
 
-/// <summary>One start page "Recent sessions" row; <c>LastConnectedAt</c> is Unix seconds.</summary>
-public sealed record RecentSessionDto(string Connection, string Name, string Host, int? Port, string? User, string Protocol, long LastConnectedAt, string? LastError);
+/// <summary>One start page "Recent sessions" row; <c>LastConnectedAt</c> is Unix seconds.
+/// <c>PluginType</c> is a plugin entry's library type name and <c>PluginName</c> its type's name when installed (ABI 157).</summary>
+public sealed record RecentSessionDto(string Connection, string Name, string Host, int? Port, string? User, string Protocol, long LastConnectedAt, string? LastError,
+    string? PluginType = null, string? PluginName = null);
 
 /// <summary>P/Invoke for core-cabi/src/open_sessions.rs (ABI 80).</summary>
 internal static class SessionRestoreNative
@@ -36,6 +38,10 @@ internal static class SessionRestoreNative
 
     [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
     internal static extern IntPtr bastion_recent_sessions_json(IntPtr lib, [MarshalAs(UnmanagedType.LPUTF8Str)] string dataDir, uint limit, out IntPtr err);
+
+    /// <summary>ABI 157 (V13-PLUGIN-RECENTS): as above, with plugin entries named from the plugins under pluginDataDir.</summary>
+    [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern IntPtr bastion_recent_sessions_with_plugins_json(IntPtr lib, [MarshalAs(UnmanagedType.LPUTF8Str)] string dataDir, [MarshalAs(UnmanagedType.LPUTF8Str)] string pluginDataDir, uint limit, out IntPtr err);
 }
 
 /// <summary>Session restore after a crash: call <see cref="Begin"/> once at launch, <see cref="Save"/> after every tab
@@ -81,6 +87,13 @@ public static class SessionRestore
     public static IReadOnlyList<RecentSessionDto> Recents(LibraryClient library, string dataDir, uint limit = 50)
     {
         var json = LibraryClient.TakeString(SessionRestoreNative.bastion_recent_sessions_json(library.NativeHandle, dataDir, limit, out var err), err);
+        return JsonSerializer.Deserialize(json, Json.Info<List<RecentSessionDto>>()) ?? [];
+    }
+
+    /// <summary>Recents with plugin entries named (ABI 157); <paramref name="pluginDataDir"/> is the folder plugin types are read from.</summary>
+    public static IReadOnlyList<RecentSessionDto> Recents(LibraryClient library, string dataDir, string pluginDataDir, uint limit)
+    {
+        var json = LibraryClient.TakeString(SessionRestoreNative.bastion_recent_sessions_with_plugins_json(library.NativeHandle, dataDir, pluginDataDir, limit, out var err), err);
         return JsonSerializer.Deserialize(json, Json.Info<List<RecentSessionDto>>()) ?? [];
     }
 }

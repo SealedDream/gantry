@@ -130,7 +130,8 @@ public sealed partial class MainWindow
             if (ReferenceEquals(_sidebarSheet, view)) return;
             if (_sidebarSheet is { } old) RootGrid.Children.Remove(old);
             Grid.SetRowSpan(view, Math.Max(1, RootGrid.RowDefinitions.Count));
-            RootGrid.Children.Add(view);
+            // V13-B2: under the dialog surface, so a dialog it opens is in front of it, not behind.
+            RootGrid.Children.Insert(RootGrid.Children.IndexOf(ModalHost) is var at and >= 0 ? at : RootGrid.Children.Count, view);
             _sidebarSheet = view;
             return;
         }

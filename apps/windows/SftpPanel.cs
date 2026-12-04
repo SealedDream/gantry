@@ -23,7 +23,7 @@ public sealed partial class SftpPanel : UserControl, IDisposable
     private readonly SftpSession _sftp;
     private readonly Func<Task<string?>> _pickUpload;
     private readonly TextBox _path = new() { MinWidth = 0 };
-    private readonly ListView _list = new() { SelectionMode = ListViewSelectionMode.Single, IsItemClickEnabled = false };
+    private readonly ListView _list = new() { SelectionMode = ListViewSelectionMode.Single, IsItemClickEnabled = false, ItemContainerStyle = Ui.TableRowStyle() };
     private readonly TextBlock _status = new() { TextWrapping = TextWrapping.Wrap };
     private readonly TextBlock _empty = new() { Text = "Empty folder", Visibility = Visibility.Collapsed };
     private readonly Grid _nameRow = new() { Visibility = Visibility.Collapsed, ColumnSpacing = 8 };

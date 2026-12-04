@@ -70,7 +70,7 @@ internal sealed partial class ToolWindow : Window, IModalWindow
         var headerRow = new Grid { ColumnSpacing = Ui.Double("Space12") };
         headerRow.ColumnDefinitions.Add(new ColumnDefinition());
         headerRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        _title = new TextBlock { Text = title, Style = (Style)Application.Current.Resources["SubtitleTextStyle"], VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis };
+        _title = new TextBlock { Text = title, Style = (Style)Application.Current.Resources["TitleTextStyle"], VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis };
         AutomationProperties.SetHeadingLevel(_title, Microsoft.UI.Xaml.Automation.Peers.AutomationHeadingLevel.Level1);
         headerRow.Children.Add(_title);
         _actions = new ContentControl { IsTabStop = false, VerticalAlignment = VerticalAlignment.Center };
@@ -134,6 +134,8 @@ internal sealed partial class ToolWindow : Window, IModalWindow
     {
         _zoom = zoom;
         MainWindow.ScaleToZoom(Root, Bounds, zoom);
+        // V13-OFFCENTRE: the caption buttons do not zoom, so the title row stays 48 px on screen.
+        _titleBar.Height = MainWindow.CaptionBand(zoom);
     }
 
     public void Show(UIElement content, FrameworkElement? actions)

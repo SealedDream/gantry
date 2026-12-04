@@ -1,5 +1,5 @@
 //! The logins a connection can use, best first (owner point W23; scope and identity from
-//! A1-CORE-01, `audit/fable-review/A1_CREDENTIAL_DESIGN.md`). One ordered list per connection,
+//! A1-CORE-01, `docs/specs/A1_CREDENTIAL_DESIGN.md`). One ordered list per connection,
 //! shared by every app:
 //!
 //! 1. its default login (`Settings::credential_id`),

@@ -32,6 +32,10 @@ check(rows[3].resultText == "Unknown" && rows[3].isFailed, "unknown end reason")
 check(ActivityRecord.duration(59_000) == "59 s", "seconds")
 check(ActivityRecord.duration(720_000) == "12 min", "minutes")
 check(ActivityRecord.duration(11_100_000) == "3 h 05 min", "hours")
+// V13-ACTIVITY-ADAPTIVE M4/L5: compact cell tooltips carry the hidden user and duration.
+check(rows[0].cellHelp("x", compact: false) == "x", "full table: a cell's tooltip is its own text")
+check(rows[0].cellHelp("x", compact: true).hasSuffix(", 45 s") && rows[0].cellHelp("x", compact: true).hasPrefix("x"), "compact: the tooltip adds the duration")
+check(rows[0].username == nil || rows[0].cellHelp("x", compact: true).contains("as \(rows[0].username!)"), "compact: the tooltip adds the user")
 
 check(rows[0].matches("WEB") && rows[0].matches("admin") && rows[0].matches("10.0.0") && rows[0].matches(" "), "free text matches name, user, host, blank")
 check(rows[1].matches("sign-in") && !rows[0].matches("rdp"), "free text matches result and protocol only on its row")
@@ -61,6 +65,24 @@ check(lines[2].contains(#""'=cmd, ""x""""#), "CSV quotes commas/quotes and defus
 let exported = try! JSONSerialization.jsonObject(with: Data(ActivityExport.json(rows).utf8)) as! [[String: String]]
 check(exported.count == 4 && exported[0]["Result"] == "Closed" && exported[0].count == 7, "JSON export has the same rows and columns")
 check(ActivityExport.csv([]) == "Started,Connection,Protocol,Host,User,Duration,Result\r\n", "empty export is header only")
+
+// V13-PLUGIN-ACTIVITY: plugin view rows.
+let pluginRows = try! ActivityExport.decode("""
+[{"sessionId":"p1","connectionId":"c9","connectionName":"pve","folderPath":[],"protocol":"plugin","pluginType":"proxmox/proxmox-vm",
+  "host":"pve1","port":8006,"username":null,"route":[],"loginSource":"typed","startedAt":1,"app":"native-mac","appVersion":"1","deviceName":"d",
+  "open":false,"durationMs":125000,"endReason":"closed_by_user"},
+ {"sessionId":"p2","connectionId":"c9","connectionName":"pve","folderPath":[],"protocol":"plugin","host":"pve1","username":null,"route":[],
+  "loginSource":"typed","startedAt":1,"app":"native-mac","appVersion":"1","deviceName":"d","open":false,"endReason":"failed"}]
+""")
+check(pluginRows[0].protocolLabel == "Plugin: proxmox-vm" && pluginRows[0].protocolHelp == "Plugin view: proxmox/proxmox-vm", "plugin row label and full type")
+check(pluginRows[0].durationText == "2 min" && pluginRows[0].resultText == "Closed" && pluginRows[0].transcriptPath == nil, "plugin row: duration, closed, no transcript")
+check(pluginRows[1].protocolLabel == "Plugin" && pluginRows[1].isFailed, "plugin row without a type, failed open")
+check(rows[0].protocolLabel == "SSH" && rows[0].pluginType == nil, "built-in rows unchanged")
+check(pluginRows[0].matches("proxmox") && pluginRows[0].matches("plugin"), "free text finds plugin rows")
+check(ActivityFilter.protocols.contains("plugin") && ActivityFilter.label("plugin") == "Plugin" && ActivityFilter.label("rdp") == "RDP", "Plugin filter entry")
+var pf = ActivityFilter(); pf.protocolName = "plugin"
+check(pf.coreJSON().contains("\"protocol\":\"plugin\""), "plugin filter goes to the core")
+check(ActivityExport.fields(pluginRows[0])[2] == "plugin:proxmox/proxmox-vm", "export keeps the full plugin type")
 
 print(failures == 0 ? "ALL PASS" : "\(failures) FAILED")
 exit(failures == 0 ? 0 : 1)

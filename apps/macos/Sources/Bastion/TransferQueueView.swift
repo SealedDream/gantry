@@ -13,13 +13,23 @@ struct TransferQueueView: View {
             header
             if expanded {
                 Divider()
-                List(runner.jobs, id: \.id) { job in
+                List(runner.jobs, id: \.id, selection: $runner.selected) { job in
                     TransferRow(job: job, runner: runner)
                 }
                 .listStyle(.plain)
+                .background(QueueAnchor(runner: runner))
+                // P pauses or resumes the selected transfer while this list has focus: an AppKit key
+                // monitor, since the list's table takes key-downs before SwiftUI's onKeyPress sees them.
+                .onAppear { runner.installKeyMonitor() }
+                .onDisappear { runner.removeKeyMonitor() }
                 .frame(minHeight: 60, idealHeight: rowsHeight, maxHeight: 180)
             }
         }
+    }
+
+    /// A borderless text button's label with a 24 pt tall hit target (layout-fit SMALL).
+    static func textTarget(_ title: String) -> some View {
+        Text(title).frame(minHeight: DS.Size.minHitTarget).contentShape(Rectangle())
     }
 
     private var rowsHeight: CGFloat { CGFloat(min(runner.jobs.count, 5)) * 30 + 6 }
@@ -27,7 +37,7 @@ struct TransferQueueView: View {
     private var header: some View {
         HStack(spacing: 8) {
             Button { expanded.toggle() } label: {
-                Image(systemName: expanded ? "chevron.down" : "chevron.right").frame(width: 12)
+                Image(systemName: expanded ? "chevron.down" : "chevron.right").iconHitTarget()
             }
             .help(expanded ? "Hide transfers" : "Show transfers")
             Text("Transfers").font(DS.Font.callout.weight(.semibold))
@@ -37,9 +47,10 @@ struct TransferQueueView: View {
                 ForEach(TransferQueueRunner.rules, id: \.id) { Text($0.title).tag($0.id) }
             }
             .pickerStyle(.menu)
+            .controlSize(.regular) // .small draws a 14 pt pop-up, under the bezel minimum
             .fixedSize()
             .help("What a new transfer does when the target already exists")
-            Button("Clear Finished") { runner.clearFinished() }
+            Button { runner.clearFinished() } label: { Self.textTarget("Clear Finished") }
                 .disabled(!runner.jobs.contains { TransferRow.finished.contains($0.state) && $0.state != "failed" })
         }
         .buttonStyle(.borderless)
@@ -102,16 +113,16 @@ struct TransferRow: View {
         HStack(spacing: 4) {
             switch job.state {
             case "conflict":
-                Button("Replace") { runner.answer(job.id, rule: "replace") }
-                Button("Keep Both") { runner.answer(job.id, rule: "rename") }
-                Button("Skip") { runner.answer(job.id, rule: "skip") }
+                Button { runner.answer(job.id, rule: "replace") } label: { TransferQueueView.textTarget("Replace") }
+                Button { runner.answer(job.id, rule: "rename") } label: { TransferQueueView.textTarget("Keep Both") }
+                Button { runner.answer(job.id, rule: "skip") } label: { TransferQueueView.textTarget("Skip") }
             case "queued", "running":
-                icon("pause.fill", "Pause") { runner.pause(job.id) }
+                icon("pause.fill", "Pause (P)") { runner.pause(job.id) }
                 icon("xmark", "Cancel") { runner.cancel(job.id) }
             case "paused":
-                icon("play.fill", "Resume") { runner.resume(job.id) }
+                icon("play.fill", "Resume (P)") { runner.resume(job.id) }
                 icon("xmark", "Cancel") { runner.cancel(job.id) }
-            case "failed":
+            case "failed", "cancelled":
                 icon("arrow.clockwise", "Retry") { runner.retry(job.id) }
             default:
                 EmptyView()
@@ -153,4 +164,12 @@ struct TransferRow: View {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(s, forType: .string)
     }
+}
+
+/// An AppKit view behind the queue list, so the runner can tell which table is this list (SwiftUI
+/// puts no identifier on the table it makes): the table whose frame overlaps the anchor's.
+private struct QueueAnchor: NSViewRepresentable {
+    let runner: TransferQueueRunner
+    func makeNSView(context: Context) -> NSView { let v = NSView(); runner.anchor = v; return v }
+    func updateNSView(_ nsView: NSView, context: Context) { runner.anchor = nsView }
 }

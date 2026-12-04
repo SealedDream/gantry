@@ -66,6 +66,23 @@ enum PluginViewWindow {
             }
             // Locked logins: the view opens without one, and the plugin shows the server's refusal.
             await model.open(entry: c.id, library: library, vault: credentials?.vault, allowUnverified: type.tier == "Unverified", via: via)
+            // V13-PLUGIN-RECENTS: the open goes into connection history, so the entry shows in Recent sessions.
+            if model.isOpen {
+                sessions.recordOutcome(c.id, user: nil, failure: nil)
+                // V13-PLUGIN-ACTIVITY: the view is a session in the Activity log until its tab closes.
+                if let t = tab(for: key), t.activity == nil {
+                    t.beginActivity(sessions.activityStart?(c.id))
+                    if let a = t.activity { _ = await a.begun.value; sessions.historyRevision += 1 }
+                }
+            } else if model.ended != nil {
+                // A fixed text: a plugin's or server's refusal is untrusted and could carry a secret (review LOW).
+                sessions.recordOutcome(c.id, user: nil, failure: PluginOpenFailure.historyText)
+                // One record that never connected, with the fixed reason only (no plugin text).
+                if let start = sessions.activityStart?(c.id) {
+                    _ = await SessionActivity.recordFailed(start, reason: "failed").value
+                    sessions.historyRevision += 1
+                }
+            }
         }
     }
 
@@ -632,4 +649,9 @@ struct PluginTree: View {
         .padding(.leading, parent == nil ? 0 : 12)
         .onAppear { if items.isEmpty { model.askChildren(node: node, parent: parent) } }
     }
+}
+
+/// What connection history keeps when a plugin view did not open (V13-PLUGIN-RECENTS): never the refusal itself.
+enum PluginOpenFailure {
+    static let historyText = "Plugin not opened"
 }

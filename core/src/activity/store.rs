@@ -329,13 +329,15 @@ impl ActivityLog {
         let started_at = bounded(start.started_at);
         let mut state = self.state();
         if written {
+            let (protocol, plugin_type) = stored_protocol(&start.protocol, start.plugin_type.as_deref());
             let line = Line::SessionStart(StartLine {
                 session_id: id,
                 run_id: Some(self.run_id),
                 connection_id: start.connection_id,
                 connection_name: clean(&start.connection_name, MAX_TEXT_CHARS),
                 folder_path: start.folder_path.into_iter().take(MAX_FOLDER_DEPTH).map(|f| FolderRef { id: f.id, name: clean(&f.name, MAX_TEXT_CHARS) }).collect(),
-                protocol: clean(&start.protocol, MAX_PROTOCOL_CHARS).to_lowercase(),
+                protocol,
+                plugin_type,
                 host: clean_host(&start.host),
                 port: start.port,
                 username: start.username.map(|u| clean(&u, MAX_TEXT_CHARS)),

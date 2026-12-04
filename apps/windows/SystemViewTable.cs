@@ -56,8 +56,17 @@ internal sealed class SysViewTable
     public Grid Root { get; } = new() { RowSpacing = Ui.Double("Space8") };
     public TextBlock Status { get; } = Ui.Text("Loading…", "CaptionSecondaryTextStyle");
 
-    public SysViewTable(string view, string label)
+    // V13 layout audit (b): an empty table or a failed load shows a state in the table's place, not headers over a
+    // blank body with the failure as a small caption. The page builds it (MainWindow.SheetEmptyState).
+    private readonly Func<string, string, string, FrameworkElement> _stateFor;
+    private readonly string _label;
+    private FrameworkElement? _state;
+    private string? _failure;
+
+    public SysViewTable(string view, string label, Func<string, string, string, FrameworkElement> stateFor)
     {
+        _stateFor = stateFor;
+        _label = label;
         _view = Columns.ContainsKey(view) ? view : "eventlog";
         _cols = Columns[_view];
         // Newest events first; busiest processes first; services by name.
@@ -85,7 +94,7 @@ internal sealed class SysViewTable
         _list = new ListView { SelectionMode = ListViewSelectionMode.Single, ItemTemplate = Template() };
         // U85: compact rows in all three views (a ListViewItem's own MinHeight, 40, overrode the template's 32).
         var compact = new Style(typeof(ListViewItem));
-        compact.Setters.Add(new Setter(FrameworkElement.MinHeightProperty, 32d));
+        compact.Setters.Add(new Setter(FrameworkElement.MinHeightProperty, Ui.Double("TableRowHeight")));
         compact.Setters.Add(new Setter(Control.HorizontalContentAlignmentProperty, HorizontalAlignment.Stretch));
         _list.ItemContainerStyle = compact;
         AutomationProperties.SetName(_list, label);
@@ -156,7 +165,36 @@ internal sealed class SysViewTable
         var text = $"{_os} · {_shown.Count} of {_rows.Count}";
         Status.Text = text;
         AutomationProperties.SetName(Status, text);
+        _failure = null;
+        ShowState();
         ShowDetail();
+    }
+
+    /// <summary>The load failed: the reason in the table's place (the rows already shown are kept underneath).</summary>
+    public void ShowFailure(string message)
+    {
+        _failure = message;
+        // The reason is in the state; the status line only says it failed, so the text is not shown twice.
+        Status.Text = "Failed";
+        AutomationProperties.SetName(Status, "Failed");
+        ShowState();
+    }
+
+    /// <summary>Rows, or one state where they would be: failed, nothing on the host, or nothing matching the filter.</summary>
+    private void ShowState()
+    {
+        if (_state is not null) Root.Children.Remove(_state);
+        _state = _failure is { } why ? _stateFor("GlyphError", $"Could not load {_label}", why)
+            : _rows.Count == 0 && Status.Text != "Loading…" ? _stateFor("GlyphList", $"No {_label.ToLowerInvariant()}", "Nothing to show on this host.")
+            : _rows.Count > 0 && _shown.Count == 0 ? _stateFor("GlyphSearch", "No matches", "Clear the filter to see every row.")
+            : null;
+        var table = _state is null ? Visibility.Visible : Visibility.Collapsed;
+        _header.Visibility = _list.Visibility = table;
+        if (_state is null) return;
+        _state.VerticalAlignment = VerticalAlignment.Center;
+        AutomationProperties.SetAutomationId(_state, "SysViewState");
+        Grid.SetRow(_state, 3);
+        Root.Children.Add(_state);
     }
 
     private static string Search(object r) => r switch
@@ -196,17 +234,14 @@ internal sealed class SysViewTable
         {
             var c = _cols[i];
             var on = c.Key == _sort;
-            var text = Ui.Text(c.Header, "CaptionTextStyle");
-            text.Foreground = on ? Ui.Brush(Root, "TextPrimaryBrush") : Ui.Brush(Root, "TextSecondaryBrush");
-            var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, Children = { text } };
-            if (on) row.Children.Add(new FontIcon { Glyph = _descending ? "" : "", FontSize = 10, Foreground = text.Foreground });
+            var row = Ui.SortHeader(c.Header, on, _descending, out _);
             var b = new Button
             {
                 Content = row, Style = Ui.Style("SubtleButtonStyle"), Padding = new Thickness(0, 4, 0, 4),
                 HorizontalAlignment = HorizontalAlignment.Stretch,
                 HorizontalContentAlignment = c.Right ? HorizontalAlignment.Right : HorizontalAlignment.Left,
             };
-            AutomationProperties.SetName(b, $"Sort by {c.Header}{(on ? _descending ? ", descending" : ", ascending" : "")}");
+            AutomationProperties.SetName(b, Ui.SortName(c.Header, on, _descending));
             var key = c.Key;
             b.Click += (_, _) =>
             {

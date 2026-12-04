@@ -77,6 +77,7 @@ fn start(at: u64) -> SessionStart {
         connection_name: "web-01".into(),
         folder_path: vec![],
         protocol: "ssh".into(),
+        plugin_type: None,
         host: "web-01.example.test".into(),
         port: Some(22),
         username: Some("deploy".into()),
@@ -545,4 +546,80 @@ fn lines_are_read_backwards_across_blocks_and_long_lines_are_passed_over() {
     })
     .unwrap();
     assert_eq!(first_two.len(), 2, "the scan stops when asked to");
+}
+
+fn plugin_start(at: u64, protocol: &str, plugin_type: Option<&str>) -> SessionStart {
+    SessionStart { protocol: protocol.into(), plugin_type: plugin_type.map(Into::into), port: None, username: None, ..start(at) }
+}
+
+fn closed(at: u64) -> SessionEnd {
+    SessionEnd { connected_at: Some(at), ended_at: at + 90_000, end_reason: EndReason::ClosedByUser, reconnects: None, transcript_path: None, transcript_sha256: None }
+}
+
+/// V13-PLUGIN-ACTIVITY: a plugin view passed with its entry's stored type as the protocol is
+/// stored as `plugin` with the type apart, longer than the 32-character protocol field.
+#[test]
+fn a_plugin_view_is_stored_as_plugin_with_its_full_type_and_a_duration() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = ActivityLog::in_dir(dir.path());
+    let long_type = "com.example.virtualisation-plugin/proxmox-virtual-machine";
+    assert!(long_type.len() > MAX_PROTOCOL_CHARS);
+    let id = log.begin(plugin_start(NOV_12, long_type, None)).unwrap();
+    log.end(id, closed(NOV_12)).unwrap();
+    let builtin = log.begin(start(NOV_12 + 1)).unwrap();
+
+    let plugins = log.query(&Filter { protocol: Some("plugin".into()), ..Filter::default() }, Page { offset: 0, limit: 50 }).unwrap();
+    assert_eq!(plugins.len(), 1);
+    let s = &plugins[0];
+    assert_eq!((s.protocol.as_str(), s.plugin_type.as_deref()), ("plugin", Some(long_type)));
+    assert_eq!((s.duration_ms, s.end_reason), (Some(90_000), Some(EndReason::ClosedByUser)));
+    assert!(s.transcript_path.is_none());
+    let json = serde_json::to_string(s).unwrap();
+    assert!(json.contains(r#""pluginType":"com.example.virtualisation-plugin/proxmox-virtual-machine""#), "{json}");
+
+    let all = all_sessions(&log);
+    let b = all.iter().find(|s| s.session_id == builtin).unwrap();
+    assert_eq!((b.protocol.as_str(), b.plugin_type.as_deref()), ("ssh", None));
+    assert!(!serde_json::to_string(b).unwrap().contains("pluginType"), "built-in rows keep their old JSON shape");
+}
+
+#[test]
+fn a_plugin_type_is_bounded_and_free_text_is_never_stored() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = ActivityLog::in_dir(dir.path());
+    let at_limit = format!("p/{}", "a".repeat(MAX_PLUGIN_TYPE_CHARS - 2));
+    let too_long = format!("p/{}", "a".repeat(MAX_PLUGIN_TYPE_CHARS - 1));
+    let cases: [(&str, Option<&str>, Option<&str>); 6] = [
+        ("plugin", Some(" Docker/Container "), Some("docker/container")),
+        ("plugin", Some(&at_limit), Some(&at_limit)),
+        ("plugin", Some(&too_long), None),
+        ("plugin", Some("p/x password=hunter2"), None),
+        ("plugin", Some("p/x\nforged"), None),
+        ("ssh", Some("vmware/vm"), Some("vmware/vm")),
+    ];
+    for (i, (protocol, ty, want)) in cases.iter().enumerate() {
+        let id = log.begin(plugin_start(NOV_12 + i as u64, protocol, *ty)).unwrap();
+        let s = all_sessions(&log).into_iter().find(|s| s.session_id == id).unwrap();
+        assert_eq!(s.protocol, "plugin", "case {i}");
+        assert_eq!(s.plugin_type.as_deref(), *want, "case {i}");
+    }
+    let lines = std::fs::read_dir(dir.path().join(DIR_NAME)).unwrap().flatten()
+        .filter(|e| e.path().extension().is_some_and(|x| x == "jsonl"))
+        .map(|e| std::fs::read_to_string(e.path()).unwrap()).collect::<String>();
+    assert!(lines.contains("docker/container"), "the log was read");
+    assert!(!lines.contains("hunter2") && !lines.contains("forged"));
+}
+
+/// Logs written before 1.3 have no `plugin_type` and still read.
+#[test]
+fn an_older_start_line_without_a_plugin_type_still_reads() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = ActivityLog::in_dir(dir.path());
+    let id = log.begin(start(NOV_12)).unwrap();
+    let file = std::fs::read_dir(dir.path().join(DIR_NAME)).unwrap().flatten().map(|e| e.path())
+        .find(|p| p.extension().is_some_and(|x| x == "jsonl")).unwrap();
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(!text.contains("plugin_type"), "a built-in start writes the old line shape");
+    let s = all_sessions(&log).into_iter().find(|s| s.session_id == id).unwrap();
+    assert_eq!((s.protocol.as_str(), s.plugin_type), ("ssh", None));
 }

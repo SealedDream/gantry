@@ -132,6 +132,8 @@ impl PersonalLibrary {
     pub fn remove_master_password(&self) -> FfiResult<()> {
         let mut f = self.file();
         f.remove_master_password()?;
+        // Windows Hello is key-bound and needs the password as its fallback (owner, 2026-12-03).
+        bastion_core::hellokey::forget_document_key(&self.data_dir, f.id())?;
         personal::store_document_key(&self.data_dir, &f, &self.device_key)?;
         f.save()?;
         audit(&self.data_dir, Category::Authentication, "personal.master_password.remove", &f.id().to_string(), bastion_core::audit::Outcome::Success, &[]);
@@ -174,6 +176,48 @@ impl PersonalLibrary {
     }
 }
 
+/// V13-HELLO-KEY (Native Windows, C ABI only; not exported to Swift).
+impl PersonalLibrary {
+    /// V13-HELLO-KEY: what Gantry's Windows Hello credential signs for Personal.
+    pub fn hello_challenge(&self, fresh: bool) -> FfiResult<crate::documents::hello::HelloChallenge> {
+        let id = self.file().id();
+        crate::documents::hello::challenge(&self.data_dir, id, true, fresh)
+    }
+
+    /// Bind Windows Hello to Personal. Only with a master password: Hello is never its only key.
+    pub fn hello_enable(&self, salt: &[u8], sig: &[u8]) -> FfiResult<()> {
+        crate::documents::hello::allowed()?;
+        if !self.file().has_password() {
+            return Err(FfiError::failed("set a master password before turning on Windows Hello".to_string()));
+        }
+        let id = self.file().id();
+        let r = bastion_core::hellokey::enrol(&self.data_dir, salt, sig).and_then(|w| bastion_core::hellokey::store_document_key(&self.data_dir, &self.file(), &w));
+        audit(&self.data_dir, Category::CredentialAccess, "personal.hello-key-on", &id.to_string(), outcome(&r), &[]);
+        r.map_err(Into::into)
+    }
+
+    pub fn hello_disable(&self) -> FfiResult<()> {
+        let id = self.file().id();
+        bastion_core::hellokey::forget_document_key(&self.data_dir, id)?;
+        audit(&self.data_dir, Category::CredentialAccess, "personal.hello-key-off", &id.to_string(), bastion_core::audit::Outcome::Success, &[]);
+        Ok(())
+    }
+
+    /// Unlock with a Windows Hello signature; the password still works when this fails.
+    pub fn unlock_hello(&self, sig: &[u8]) -> FfiResult<()> {
+        let r = crate::documents::hello::allowed().and_then(|()| {
+            let mut f = self.file();
+            if !f.is_locked() {
+                return bastion_core::hellokey::verify(&self.data_dir, sig);
+            }
+            bastion_core::hellokey::unlock(&self.data_dir, &mut f, sig)
+        });
+        audit(&self.data_dir, Category::Authentication, "personal.unlock", "Personal", outcome(&r), &[("method", "windows-hello-key".into())]);
+        self.drop_handles();
+        r.map_err(Into::into)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -182,6 +226,46 @@ mod tests {
         PersonalLibrary::open(dir.display().to_string(), dir.join("Personal.bastion").display().to_string(), KEY.into()).unwrap()
     }
     const KEY: &str = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
+
+    fn sig(fill: u8) -> Vec<u8> {
+        vec![fill; bastion_core::hellokey::MIN_SIGNATURE_LEN]
+    }
+
+    #[test]
+    fn hello_needs_a_master_password_and_unlocks_with_the_signature_only() {
+        let t = tempfile::tempdir().unwrap();
+        let p = open(t.path());
+        let c = p.hello_challenge(false).unwrap();
+        assert!(p.hello_enable(&c.salt, &sig(4)).is_err(), "no master password: Hello stays off");
+        assert!(!p.hello_challenge(false).unwrap().document_key);
+        p.set_master_password("correct horse battery".into()).unwrap();
+        p.hello_enable(&c.salt, &sig(4)).unwrap();
+        assert!(p.hello_challenge(false).unwrap().document_key);
+        drop(p);
+        let again = open(t.path());
+        assert!(again.info().locked);
+        assert!(again.unlock_hello(&sig(5)).is_err());
+        assert!(again.info().locked);
+        again.unlock_hello(&sig(4)).unwrap();
+        assert!(!again.info().locked);
+        again.remove_master_password().unwrap();
+        assert!(!again.hello_challenge(false).unwrap().document_key, "removing the password removes the Hello key");
+    }
+
+    #[test]
+    fn hello_disable_removes_the_key_and_the_password_still_opens() {
+        let t = tempfile::tempdir().unwrap();
+        let p = open(t.path());
+        p.set_master_password("correct horse battery".into()).unwrap();
+        let c = p.hello_challenge(false).unwrap();
+        p.hello_enable(&c.salt, &sig(4)).unwrap();
+        p.hello_disable().unwrap();
+        drop(p);
+        let again = open(t.path());
+        assert!(again.unlock_hello(&sig(4)).is_err());
+        again.unlock("correct horse battery".into()).unwrap();
+        assert!(!again.info().locked);
+    }
 
     #[test]
     fn vault_saves_into_the_document_and_survives_reopen() {

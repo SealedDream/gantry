@@ -15,7 +15,10 @@ Downloads and full notes: [GitHub Releases](https://github.com/SealedDream/gantr
 **Known issues**
 
 - Windows: the first start after a reboot takes about 1.2 s (target 1 s).
-- Mac: some window panels (tunnels, gateways, password generator, host CAs), the first selection and the library filter can stall briefly, up to about 0.1 s. The fix is the 1.4 toolbar work.
+- Windows 10: a key pressed right after a click can act on the row that was selected before the click. Fixed in 1.4.
+- Mac: some window panels (tunnels, gateways, password generator, host CAs), the library filter, the first local shell and the library slide can stall briefly, up to about 0.1 s. The fix is the 1.4 toolbar work.
+
+Builds are unsigned. First launch: see the README, "First launch".
 
 ## 1.2
 

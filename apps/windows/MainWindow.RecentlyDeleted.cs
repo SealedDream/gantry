@@ -139,6 +139,13 @@ public sealed partial class MainWindow
         restore.Click += (_, _) => _ = RestoreDeletedAsync(SelectedDeleted(list));
         if (list is not null)
             list.SelectionChanged += (_, _) => restore.IsEnabled = delete.IsEnabled = list.SelectedItems.Count > 0;
+        // V13 layout audit (b+c): with nothing deleted there is nothing to restore or empty, so no disabled actions;
+        // the empty state is centred in the sheet.
+        if (items.Count == 0)
+        {
+            ShowSheet("Recently Deleted", content, meta: keep, wide: true, empty: true);
+            return;
+        }
         ShowSheet("Recently Deleted", content, meta: keep, leading: [empty, delete], wide: true);
         PageFooterRight.Children.Add(restore); // after Done, as the Mac's default button
     }

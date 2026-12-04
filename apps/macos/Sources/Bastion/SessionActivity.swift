@@ -2,7 +2,7 @@ import Foundation
 import os
 import BastionCore
 
-// Records RDP, VNC and web tabs in the Activity log (LOG-RDP-01). Every write runs off the main
+// Records RDP, VNC and web tabs and plugin views in the Activity log (LOG-RDP-01). Every write runs off the main
 // thread, and a failed write never blocks or ends a session (it is logged). Sessions still open
 // when the app ends are closed by the core's close_orphans at the next launch.
 
@@ -48,13 +48,14 @@ struct TabActivity: Sendable {
         }
     }
 
-    /// An RDP or VNC connect that failed before a tab opened: one record that never connected.
-    static func recordFailed(_ start: SessionActivityStart, reason: String) {
+    /// An RDP, VNC or plugin open that failed before a session started: one record that never connected.
+    @discardableResult
+    static func recordFailed(_ start: SessionActivityStart, reason: String) -> Task<Void, Never> {
         let now = SessionActivityStart.nowMs()
         let json = startJSON(start, at: now)
         let end = SessionActivityStart.endJSON(connectedAt: nil, endedAt: now, reason: reason)
         let dir = LibraryModel.dataDir.path
-        Task.detached(priority: .utility) {
+        return Task.detached(priority: .utility) {
             do { try activityEnd(dataDir: dir, sessionId: try activityBegin(dataDir: dir, startJson: json), endJson: end) } catch {
                 log.error("activity record failed: \(String(describing: error), privacy: .public)")
             }
@@ -63,7 +64,7 @@ struct TabActivity: Sendable {
 }
 
 extension LibraryModel {
-    /// The activity start for a saved RDP, VNC or web connection; nil for others and for
+    /// The activity start for a saved RDP, VNC, web or plugin connection; nil for others and for
     /// connections not in this library (quick connect).
     func activityStart(connectionId: String) -> SessionActivityStart? {
         guard let c = connection(id: connectionId), SessionActivityStart.isAppRecorded(c.protocol),

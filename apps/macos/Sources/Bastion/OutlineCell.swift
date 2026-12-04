@@ -42,7 +42,7 @@ final class OutlineCell: NSTableCellView {
         func place(_ v: NSView, x: CGFloat, width: CGFloat) {
             // A label's height is its font's line height: asking the text field for its fitting
             // size measured the text on every layout (nm-22: most of a filter keystroke's cell cost).
-            let vh = min(h, (v as? NSTextField).map { Self.lineHeight($0.font) } ?? v.fittingSize.height)
+            let vh = min(h, (v as? NSTextField).map { Self.lineHeight($0.font) } ?? Self.size(of: v).height)
             v.frame = NSRect(x: x, y: ((h - vh) / 2).rounded(), width: max(0, width), height: vh)
         }
         var right = bounds.width - 6
@@ -53,7 +53,7 @@ final class OutlineCell: NSTableCellView {
                 right -= gap
                 continue
             }
-            let w = v.fittingSize.width
+            let w = Self.size(of: v).width
             right -= w
             place(v, x: right, width: w)
             right -= gap
@@ -61,9 +61,22 @@ final class OutlineCell: NSTableCellView {
         var left: CGFloat = 2
         if !icon.isHidden { place(icon, x: left, width: 18); left += 18 + gap }
         place(name, x: left, width: right - left)
+        // The row draws the disclosure chevron on this cell's name baseline (V13-SPEED-FIX-MAC-2).
+        (superview as? AccentRowView)?.refreshChevron()
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }
+
+    /// A subview's natural size. The label cell's size or `intrinsicContentSize`, not `fittingSize`: these views have
+    /// no constraints, so they give the same size, but `fittingSize` built a temporary Auto Layout engine for every call, several per row,
+    /// in every row a filter keystroke adds (V13-SPEED-FIX-MAC profile).
+    private static func size(of v: NSView) -> NSSize {
+        // A label: its cell's size, which is what `fittingSize` returns for an unconstrained label.
+        if let field = v as? NSTextField, let cell = field.cell { return cell.cellSize }
+        let s = v.intrinsicContentSize
+        return NSSize(width: max(0, s.width == NSView.noIntrinsicMetric ? 0 : s.width),
+                      height: max(0, s.height == NSView.noIntrinsicMetric ? 0 : s.height))
+    }
 
     /// A label field's height for `font` (line height plus the cell's 2 pt), cached per font.
     private static func lineHeight(_ font: NSFont?) -> CGFloat {

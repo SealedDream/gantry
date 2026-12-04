@@ -213,6 +213,10 @@ struct RdpConnectSheet: View {
 
     /// UI driver (`login-pick <label>|typed`, `login-keep on|off`): the same state the controls set.
     private func driverLoginStep(_ step: String) {
+        if step == DriverEvents.panelDefault {
+            if !busy, selectedOffer != nil || !username.isEmpty, gateway?.ready != false { Task { await connect() } }
+            return
+        }
         if step.hasPrefix("login-pick:") {
             let want = String(step.dropFirst("login-pick:".count))
             selectedLogin = offers.first { $0.label == want || $0.name == want }?.credentialId

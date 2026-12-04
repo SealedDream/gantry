@@ -88,6 +88,11 @@ Name: "addtopath"; Description: "Add the bastion command line tool to PATH"; Gro
 [InstallDelete]
 ; Replace the previous version's runtime files; the user's data lives in %APPDATA%\Gantry, never here.
 Type: filesandordirs; Name: "{app}\runtimes"
+; Plugins holds only the signed packs this version ships (package-windows.ps1 -PluginPacks); older pack versions go.
+Type: filesandordirs; Name: "{app}\Plugins"
+; A 1.0 JIT install left 241 files (~155 MB: Gantry.dll, coreclr.dll, clrjit.dll...) that the AOT build does not use.
+#include "jit-leftovers.iss"
+Type: dirifempty; Name: "{app}\Themes"
 
 [Files]
 Source: "{#Source}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs

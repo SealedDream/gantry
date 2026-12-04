@@ -10,12 +10,16 @@ enum DriverEvents {
     @MainActor static var windowChromeTones: [UUID: ChromeTones?] = [:]
     /// Posted by `top-button` with the button title when no titled AppKit button matches.
     static let pressButton = Notification.Name("bastion.ui.press-button")
+    /// `pressButton` object: an in-window panel's default button (top-default with no sheet).
+    static let panelDefault = "panel-default"
     /// Posted by `title-bar-button` with Reconnect, Pin or Unpin.
     static let pressTitleBarButton = Notification.Name("bastion.ui.press-title-bar-button")
     /// Posted by `recent open|remove <name>` with [action, name] for the start page's Recent Sessions.
     static let recentAction = Notification.Name("bastion.ui.recent-action")
     /// Names in the start page's Recent Sessions, newest first (`recents` logs them).
     @MainActor static var recentNames: [String] = []
+    /// Recent sessions row name → the icon id its row draws (V13-PLUGIN-RECENTS `recent-icon`).
+    @MainActor static var recentIcons: [String: String] = [:]
     /// The Compact header's controls by name ("library-switcher", "new", "active-tab",
     /// "tab-viewport"), for `header-menu` and `header-layout`; read their frames when asked.
     @MainActor static var headerViews: [String: WeakView] = [:]

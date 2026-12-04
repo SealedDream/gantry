@@ -114,7 +114,7 @@ pub use webtunnel::{clear_web_tunnel_data, firefox_user_js, local_port_free, nex
 pub use ipc::{IpcHandler, IpcServer};
 pub use ansible::{ansible_remote_plan, ansible_run_plan, ansible_task, AnsibleRemotePlan, AnsibleTaskSpec, AnsibleRunInput, AnsibleRunPlan, AnsibleUpload};
 pub use libio::{generate_password, password_strength_bits, ExportPreviewView, ImportResultView, VariableView, VariablesView};
-pub use plugins::{plugin_install_file, plugin_remove, plugins_installed, plugins_refresh, plugins_updates, InstalledPluginView, PluginUpdateView};
+pub use plugins::{plugin_install_catalogue, plugin_install_file, plugin_remove, plugins_catalogue, plugins_installed, plugins_refresh, plugins_updates, CatalogueEntryView, InstalledPluginView, PluginUpdateView};
 pub use pluginentries::{plugin_certificate_check, plugin_certificate_probe, plugin_connection_types, plugin_entry_sidebar_open, plugin_entry_test, plugin_entry_view_open, plugin_entry_view_open_via, PluginEntryTestView, PluginEntryTlsView, PluginFieldValueView, PluginRoute, PluginTypeView};
 pub use pluginview::{plugin_host_set_helper_path, plugin_view_open, PluginField, PluginView, PluginViewEntry};
 pub use highlight::{completion_context, completions_rank, highlight_line, highlight_text, CompletionContextView, CompletionItem, HighlightSpans, HighlightToken};

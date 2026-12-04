@@ -21,6 +21,36 @@ internal static class Ui
     public static Thickness Thickness(string key) => (Thickness)Res(key);
     public static CornerRadius Radius(string key) => (CornerRadius)Res(key);
     public static GridLength Length(string key) => (GridLength)Res(key);
+    /// <summary>V13 visual audit V7: a sortable column header's content: TableHeaderTextStyle and, when sorted, the one glyph pair.</summary>
+    public static StackPanel SortHeader(string title, bool sorted, bool descending, out TextBlock text)
+    {
+        text = Text(title, sorted ? "TableHeaderSortedTextStyle" : "TableHeaderTextStyle");
+        var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = Double("Space4"), Children = { text } };
+        if (sorted)
+            row.Children.Add(new FontIcon
+            {
+                Glyph = (string)Res(descending ? "GlyphSortDescending" : "GlyphSortAscending"),
+                FontFamily = (FontFamily)Res("SymbolFontFamily"), FontSize = Double("SortGlyphSize"),
+                VerticalAlignment = VerticalAlignment.Center,
+            });
+        return row;
+    }
+
+    /// <summary>The heading button's accessible name, with the sort state on the sorted column.</summary>
+    public static string SortName(string title, bool sorted, bool descending) =>
+        sorted ? $"Sort by {title}, sorted {(descending ? "descending" : "ascending")}" : "Sort by " + title;
+
+    /// <summary>V13 visual audit V6: a table-like list's row container: stock row at TableRowHeight, content stretched.</summary>
+    public static Style TableRowStyle()
+    {
+        var style = new Style(typeof(Microsoft.UI.Xaml.Controls.ListViewItem)) { BasedOn = (Style)Res("DefaultListViewItemStyle") };
+        style.Setters.Add(new Setter(FrameworkElement.MinHeightProperty, Double("TableRowHeight")));
+        style.Setters.Add(new Setter(Microsoft.UI.Xaml.Controls.Control.HorizontalContentAlignmentProperty, HorizontalAlignment.Stretch));
+        return style;
+    }
+
+    /// <summary>The MonoFontFamily token (command lines, run output, addresses).</summary>
+    public static Microsoft.UI.Xaml.Media.FontFamily Mono() => (Microsoft.UI.Xaml.Media.FontFamily)Res("MonoFontFamily");
     public static Style Style(string key) => (Style)Res(key);
 
     /// <summary>
@@ -48,7 +78,7 @@ internal static class Ui
     /// </summary>
     public static Brush Brush(FrameworkElement scope, string key)
     {
-        var theme = HighContrast ? "HighContrast" : scope.ActualTheme == ElementTheme.Light ? "Light" : "Dark";
+        var theme = HighContrast ? "HighContrast" : EffectiveTheme(scope) == ElementTheme.Light ? "Light" : "Dark";
         foreach (var dictionary in Application.Current.Resources.MergedDictionaries)
         {
             if (dictionary.ThemeDictionaries.TryGetValue(theme, out var themed)
@@ -56,6 +86,19 @@ internal static class Ui
                 return brush;
         }
         return (Brush)Res(key);
+    }
+
+    /// <summary>
+    /// Light or dark as <paramref name="scope"/> will be drawn. Before an element is loaded its ActualTheme is not
+    /// resolved (V13-STARTUP-FLASH: the first tree took the wrong theme's icon tints, then flipped on Loaded), so this
+    /// takes the nearest explicit RequestedTheme up the parent chain, else the app theme (the system setting).
+    /// </summary>
+    public static ElementTheme EffectiveTheme(FrameworkElement scope)
+    {
+        if (scope.IsLoaded) return scope.ActualTheme == ElementTheme.Dark ? ElementTheme.Dark : ElementTheme.Light;
+        for (var e = scope; e is not null; e = e.Parent as FrameworkElement)
+            if (e.RequestedTheme != ElementTheme.Default) return e.RequestedTheme;
+        return Application.Current.RequestedTheme == ApplicationTheme.Dark ? ElementTheme.Dark : ElementTheme.Light;
     }
 
     /// <summary>A Color or SolidColorBrush token from one theme dictionary ("Light", "Dark"), or null if absent.</summary>
@@ -82,16 +125,23 @@ internal static class Ui
     public static ToggleButton SubtleToggle(ToggleButton toggle)
     {
         toggle.Resources.MergedDictionaries.Add(new ResourceDictionary { Source = new Uri("ms-appx:///Themes/SubtleToggle.xaml") });
+        // The same box as SubtleButtonStyle (WIN-EVEN-01). The stock ToggleButton padding made it 30 px tall beside
+        // 32-px icon buttons: centred in their row it sat 1 px off, which shows as 1 px OFF-CENTRE at 90% (V13-OFFCENTRE).
+        toggle.MinHeight = Double("ControlHeight");
+        toggle.MinWidth = Double("ControlHeight");
+        toggle.Padding = Thickness("IconButtonPadding");
+        toggle.VerticalAlignment = VerticalAlignment.Center;
         return toggle;
     }
 
     /// <summary>A symbol-font icon (Segoe Fluent Icons, falling back to Segoe MDL2 Assets on Windows 10).</summary>
-    public static FontIcon Icon(string glyphKey, string sizeKey = "IconSize") => new()
+    /// A glyph above U+FFFF (Material, e.g. GlyphSparkle U+F0674) takes the bundled Nerd Font directly: the Segoe list does
+    /// not fall back to it there and drew a missing-glyph box (V13, Add Examples).
+    public static FontIcon Icon(string glyphKey, string sizeKey = "IconSize")
     {
-        Glyph = (string)Res(glyphKey),
-        FontFamily = (FontFamily)Res("SymbolFontFamily"),
-        FontSize = Double(sizeKey),
-    };
+        var glyph = (string)Res(glyphKey);
+        return new FontIcon { Glyph = glyph, FontFamily = FluentIcons.FamilyFor(glyph), FontSize = FluentIcons.SizeFor(glyph, Double(sizeKey)) };
+    }
 
     /// <summary>Turn a text button into a quiet icon button with a tooltip (button restyle). The text becomes its automation name
     /// unless one is already set, so tests and screen readers still find it.</summary>

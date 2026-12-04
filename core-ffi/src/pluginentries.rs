@@ -69,7 +69,7 @@ pub struct PluginEntryTlsView {
     pub damaged: bool,
 }
 
-fn registry(data_dir: &str) -> FfiResult<Registry> {
+pub(crate) fn registry(data_dir: &str) -> FfiResult<Registry> {
     let folders = PluginFolders::new(PathBuf::from(data_dir));
     let mut reg = Registry::new();
     let installed = list_installed(&folders).map_err(|e| FfiError::failed(e.to_string()))?;

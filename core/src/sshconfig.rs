@@ -65,6 +65,8 @@ pub struct MatchBlock {
 #[derive(Debug, Clone)]
 struct HostDecl {
     alias: String,
+    /// Other concrete names on the same `Host` line (`Host web1 web1.lan` → `web1.lan`).
+    aliases: Vec<String>,
     file: String,
     line: usize,
 }
@@ -73,6 +75,9 @@ struct HostDecl {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResolvedHost {
     pub alias: String,
+    /// Other names declared on the same `Host` line; kept for reference, not separate hosts.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub aliases: Vec<String>,
     /// Stable identity: SHA-256 of the source-relative file path and the alias. Independent of
     /// where the tree lives on disk, so a GitLab clone and a local copy dedupe to one host.
     pub identity: String,
@@ -268,10 +273,11 @@ impl SshConfig {
                 if args.is_empty() {
                     self.warn(file, n, "Host without patterns");
                 }
-                for a in &args {
-                    if !a.starts_with('!') && !a.contains(['*', '?']) {
-                        self.hosts.push(HostDecl { alias: a.clone(), file: file.into(), line: n });
-                    }
+                // One host per `Host` line, named after its first concrete name; the other
+                // concrete names are kept as aliases. Wildcard-only lines declare nothing.
+                let mut names = args.iter().filter(|a| !a.starts_with('!') && !a.contains(['*', '?'])).cloned();
+                if let Some(alias) = names.next() {
+                    self.hosts.push(HostDecl { alias, aliases: names.collect(), file: file.into(), line: n });
                 }
                 *cond = self.push_cond(Condition::Host(args));
             }
@@ -290,16 +296,38 @@ impl SshConfig {
         None
     }
 
-    /// Every concrete alias (wildcard and negated patterns are never listed), in config order,
-    /// first declaration wins.
+    /// One host per `Host` line, in config order, first declaration wins; wildcard and negated
+    /// patterns are never listed. B8: a later name on the line is folded into the first as an
+    /// alias when all its resolved settings match the first name's (`same_machine`); a name that
+    /// a `HostName %h` template, a wildcard or a negated block resolves differently stays a host
+    /// of its own.
     pub fn hosts(&self) -> Vec<ResolvedHost> {
         let mut seen = BTreeSet::new();
         let index = self.index();
-        self.hosts
-            .iter()
-            .filter(|h| seen.insert(h.alias.to_ascii_lowercase()))
-            .map(|h| self.resolve_decl(h, &index))
-            .collect()
+        let mut out = Vec::new();
+        for h in &self.hosts {
+            if !seen.insert(h.alias.to_ascii_lowercase()) {
+                continue;
+            }
+            let mut primary = self.resolve_decl(h, &index);
+            let mut own = Vec::new();
+            let mut aliases = std::mem::take(&mut primary.aliases);
+            aliases.retain(|a| {
+                if !seen.insert(a.to_ascii_lowercase()) {
+                    return false;
+                }
+                let r = self.resolve_decl(&HostDecl { alias: a.clone(), aliases: Vec::new(), file: h.file.clone(), line: h.line }, &index);
+                let fold = same_machine(&primary, &r);
+                if !fold {
+                    own.push(r);
+                }
+                fold
+            });
+            primary.aliases = aliases;
+            out.push(primary);
+            out.extend(own);
+        }
+        out
     }
 
     /// Group directives by the condition they sit under, so resolving one host visits only the
@@ -325,7 +353,7 @@ impl SshConfig {
     /// Resolve an arbitrary alias, as `ssh <alias>` would (minus `Match`).
     pub fn resolve(&self, alias: &str) -> ResolvedHost {
         let decl = self.hosts.iter().find(|h| h.alias.eq_ignore_ascii_case(alias)).cloned();
-        self.resolve_decl(&decl.unwrap_or(HostDecl { alias: alias.into(), file: String::new(), line: 0 }), &self.index())
+        self.resolve_decl(&decl.unwrap_or(HostDecl { alias: alias.into(), aliases: Vec::new(), file: String::new(), line: 0 }), &self.index())
     }
 
     fn resolve_decl(&self, decl: &HostDecl, index: &DirectiveIndex) -> ResolvedHost {
@@ -359,6 +387,7 @@ impl SshConfig {
         let hostname = s("hostname").map(|h| expand_tokens(&h, alias)).unwrap_or_else(|| alias.into());
         let mut r = ResolvedHost {
             alias: alias.into(),
+            aliases: decl.aliases.clone(),
             identity: stable_identity(&decl.file, alias),
             source_file: decl.file.clone(),
             group: group_name(&decl.file),
@@ -585,6 +614,18 @@ fn tokenize(s: &str) -> Vec<String> {
 
 /// OpenSSH pattern-list semantics: matches if any positive pattern matches and no negated
 /// pattern does. Comparison is case-insensitive.
+/// True when `other` (a later name on `primary`'s `Host` line) is the same machine as the first
+/// name: every resolved setting is equal, `HostName` included. With no `HostName` each name is
+/// its own address, so the names count as the same target (`Host web1 web1.lan 10.0.0.5`).
+fn same_machine(primary: &ResolvedHost, other: &ResolvedHost) -> bool {
+    let own_address = primary.hostname == primary.alias && other.hostname == other.alias;
+    if !own_address && primary.hostname != other.hostname {
+        return false;
+    }
+    let norm = |h: &ResolvedHost| ResolvedHost { alias: String::new(), aliases: Vec::new(), identity: String::new(), hostname: String::new(), ..h.clone() };
+    norm(primary) == norm(other)
+}
+
 pub fn host_matches(patterns: &[String], host: &str) -> bool {
     let host = host.to_ascii_lowercase();
     let mut positive = false;
@@ -684,6 +725,9 @@ impl ResolvedHost {
         }
         if let Some(v) = self.exit_on_forward_failure {
             md.insert("ExitOnForwardFailure".into(), if v { "yes" } else { "no" }.into());
+        }
+        if !self.aliases.is_empty() {
+            md.insert("Aliases".into(), self.aliases.join(" "));
         }
         if !self.send_env.is_empty() {
             md.insert("SendEnv".into(), self.send_env.join(" "));
