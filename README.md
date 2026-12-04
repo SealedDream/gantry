@@ -34,14 +34,8 @@
   </strong>
 </p>
 
-<!-- VIDEO: replace here -->
-<!-- GitHub plays video inline only from a user-attachments URL. When the new film is uploaded in the
-     GitHub web editor, replace this whole block (up to "VIDEO: end") with that single URL line. -->
-<p align="center">
-  <a href="docs/media/video/gantry-launch.mp4"><img src="docs/media/poster.png" alt="Gantry launch film: click to play" width="900"></a>
-  <br><sub><a href="docs/media/video/gantry-launch.mp4">Watch the launch film (68 s)</a></sub>
-</p>
-<!-- VIDEO: end -->
+https://github.com/user-attachments/assets/2c9758eb-0092-4a2f-b7b4-11be3951ee29
+
 
 <p align="center">
   <img src="docs/images/gantry-window.png" alt="The Gantry window: a library of servers in folders on the left, the Web folder's hosts with address, type, status and user on the right" width="900">
