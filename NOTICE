@@ -1,0 +1,10 @@
+Gantry Terminal
+Copyright 2026 SealedDream
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+It includes third-party software under their own licences. The full notices are in:
+
+  licenses/native-mac/THIRD_PARTY_NOTICES.txt   (macOS app)
+  licenses/native-win/THIRD_PARTY_NOTICES.txt   (Windows app)
+  assets/fonts/OFL.txt                          (JetBrains Mono Nerd Font, SIL Open Font License 1.1)
