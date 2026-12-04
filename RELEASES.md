@@ -19,7 +19,7 @@ Downloads and full notes: [GitHub Releases](https://github.com/SealedDream/gantr
 
 ## 1.2
 
-Not published as a separate release; its changes ship in 1.3.0.
+There is no 1.2: the version went from 1.1.0 to 1.3.0.
 
 ## 1.1.0
 

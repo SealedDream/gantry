@@ -19,6 +19,12 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/SealedDream/gantry/releases/latest/download/Gantry-macos-arm64.dmg"><img src="https://img.shields.io/badge/Download_for_Mac-.dmg-14171A?style=for-the-badge&logo=apple&logoColor=white" alt="Download for Mac"></a>
+  &nbsp;
+  <a href="https://github.com/SealedDream/gantry/releases/latest"><img src="https://img.shields.io/badge/Download_for_Windows-setup.exe-14171A?style=for-the-badge&logo=windows&logoColor=white" alt="Download for Windows"></a>
+</p>
+
+<p align="center">
   <strong>
     <a href="#first-connection">Quickstart</a> ·
     <a href="docs/README.md">Docs</a> ·
@@ -27,6 +33,15 @@
     <a href="SECURITY.md">Security</a>
   </strong>
 </p>
+
+<!-- VIDEO: replace here -->
+<!-- GitHub plays video inline only from a user-attachments URL. When the new film is uploaded in the
+     GitHub web editor, replace this whole block (up to "VIDEO: end") with that single URL line. -->
+<p align="center">
+  <a href="docs/media/video/gantry-launch.mp4"><img src="docs/media/poster.png" alt="Gantry launch film: click to play" width="900"></a>
+  <br><sub><a href="docs/media/video/gantry-launch.mp4">Watch the launch film (68 s)</a></sub>
+</p>
+<!-- VIDEO: end -->
 
 <p align="center">
   <img src="docs/images/gantry-window.png" alt="The Gantry window: a library of servers in folders on the left, the Web folder's hosts with address, type, status and user on the right" width="900">
