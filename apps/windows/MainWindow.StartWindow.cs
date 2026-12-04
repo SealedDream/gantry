@@ -341,7 +341,7 @@ public sealed partial class MainWindow
     private static FontIcon Glyph(string glyph) => new()
     {
         Glyph = glyph,
-        FontFamily = (FontFamily)Application.Current.Resources["SymbolFontFamily"],
+        FontFamily = FluentIcons.FamilyFor(glyph),
         FontSize = Ui.Double("IconSize"),
     };
 

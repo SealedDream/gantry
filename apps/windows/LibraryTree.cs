@@ -103,6 +103,15 @@ public sealed partial class LibraryTree : Grid
         }
     }
 
+    /// <summary>Rows open on screen (the flat list's length).</summary>
+    internal int OpenRowCount => _source?.Count ?? 0;
+
+    /// <summary>
+    /// The height a row really takes: the tallest realised row, which grows with Windows text scaling (150 % makes a
+    /// 30 px row about 45 px); the density metric until a row is realised.
+    /// </summary>
+    internal double DrawnRowHeight => Math.Max(_rowHeight, _realized.Count == 0 ? 0 : _realized.Max(r => r.ActualHeight));
+
     /// <summary>
     /// The top-level items (a list of TreeItem). Setting it shows the new rows at once (one rebind of the visible rows).
     /// Typed object so XAML's type info does not take TreeItem in (it would construct and set it).
@@ -230,13 +239,18 @@ public sealed partial class LibraryTree : Grid
         for (var i = 0; i < removed; i++) _source.RemoveAt(head);
         for (var i = 0; i < added; i++) _source.Insert(head + i, rows[head + i]);
         if (PerfTrace.Enabled) PerfTrace.Line($"DETAIL tree-rows span edits={removed + added} rows={rows.Count}");
+        RowsChanged?.Invoke();
     }
+
+    /// <summary>The open-row list grew or shrank (the sidebar re-splits its height, MainWindow.SidebarFit.cs).</summary>
+    internal event Action? RowsChanged;
 
     private void ReplaceRows(List<TreeItem> rows, string why)
     {
         _source = new(rows);
         _repeater.ItemsSource = _source;
         if (PerfTrace.Enabled) PerfTrace.Line($"DETAIL tree-rows {why} rows={rows.Count}");
+        RowsChanged?.Invoke();
     }
 
     private static void Walk(IEnumerable<TreeItem> items, int depth, List<TreeItem> rows, List<int> depths)

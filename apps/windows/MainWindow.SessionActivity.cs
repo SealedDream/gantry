@@ -2,7 +2,8 @@ using Bastion.Shell.Interop;
 
 namespace Bastion.Shell;
 
-// Activity log for the sessions the app drives itself: RDP, VNC and web tabs (#954 left them out). SSH, SFTP, SCP and
+// Activity log for the sessions the app drives itself: RDP, VNC and web tabs (#954 left them out), and plugin views
+// (V13-PLUGIN-ACTIVITY: stored as protocol "plugin" with the entry's type id in pluginType). SSH, SFTP, SCP and
 // FTPS are recorded by the core (bastion_session_connect*) and must not be begun here too. Metadata only: no secrets,
 // no keystrokes, no content. Every write runs off the UI thread and a failed write never blocks or ends a session.
 // Sessions still open when the app ends are closed by the core's close_orphans at the next launch.
@@ -15,7 +16,10 @@ public sealed partial class MainWindow
 
     private static long NowMs() => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
 
-    internal static bool IsAppRecordedProtocol(string protocol) => protocol is "rdp" or "vnc" or "web";
+    internal static bool IsAppRecordedProtocol(string protocol) => protocol is "rdp" or "vnc" or "web" || IsPluginType(protocol);
+
+    /// <summary>A plugin entry's stored type is "&lt;plugin id&gt;/&lt;type id&gt;"; no built-in protocol has a slash.</summary>
+    internal static bool IsPluginType(string protocol) => protocol.Contains('/');
 
     /// <summary>Root-first folder ids and names above a connection, so the Activity folder filter finds it.</summary>
     private List<ActivityClient.FolderRef> ActivityFolderPath(string? parentId)
@@ -35,9 +39,11 @@ public sealed partial class MainWindow
         int? port = c.Port;
         if (c.Protocol == "web" && Uri.TryCreate(c.Host, UriKind.Absolute, out var url)) { host = url.Host; port = url.IsDefaultPort ? null : url.Port; }
         var hasUsername = !string.IsNullOrWhiteSpace(c.Username);
-        return new ActivityClient.SessionStart(c.Id, c.Name, ActivityFolderPath(item.ParentId), c.Protocol, host, port,
+        // A plugin view: the core's protocol field is 32 characters, so the full type id goes apart.
+        var plugin = IsPluginType(c.Protocol);
+        return new ActivityClient.SessionStart(c.Id, c.Name, ActivityFolderPath(item.ParentId), plugin ? "plugin" : c.Protocol, host, port,
             hasUsername ? c.Username : null, [], ActivityClient.LoginSourceFor(c.Protocol, hasUsername), NowMs(), ActivityApp,
-            typeof(MainWindow).Assembly.GetName().Version?.ToString() ?? "0", Environment.MachineName);
+            typeof(MainWindow).Assembly.GetName().Version?.ToString() ?? "0", Environment.MachineName, plugin ? c.Protocol : null);
     }
 
     /// <summary>A tab with a connected RDP/VNC desktop or a web page opened: record its start, connected now.</summary>
@@ -56,8 +62,17 @@ public sealed partial class MainWindow
 
     private readonly Dictionary<object, long> _activityConnectedAt = new();
 
+    /// <summary>A plugin view opened: record it like a tab; the task ends once the start is written (or failed).</summary>
+    private Task BeginPluginActivity(PluginTabView view, string connectionId)
+    {
+        BeginTabActivity(view, connectionId);
+        return _sessionActivity.TryGetValue(view, out var begun) ? begun : Task.CompletedTask;
+    }
+
     /// <summary>Record the end once; later calls for the same content do nothing.</summary>
-    private void EndTabActivity(object? content, string reason)
+    /// <param name="connectionId">When given, the details pane's History reloads once the end is written (it would
+    /// otherwise keep showing the session as Open: the write runs off the UI thread).</param>
+    private void EndTabActivity(object? content, string reason, string? connectionId = null)
     {
         if (content is null || !_sessionActivity.Remove(content, out var begun)) return;
         long? connectedAt = _activityConnectedAt.Remove(content, out var at) ? at : null;
@@ -68,16 +83,17 @@ public sealed partial class MainWindow
             if (await begun is not { } id) return;
             try { ActivityClient.End(dir, id, end); }
             catch (BastionException e) { System.Diagnostics.Debug.WriteLine($"Gantry: activity end failed: {e.Message}"); }
+            if (connectionId is not null) DispatcherQueue.TryEnqueue(() => { if (!_windowClosed) RefreshInspectorFor(connectionId); });
         });
     }
 
-    /// <summary>An RDP or VNC connect that failed before a tab opened: one record that never connected.</summary>
-    private void RecordFailedActivity(string connectionId, string reason)
+    /// <summary>An RDP, VNC or plugin open that failed before a session started: one record that never connected.</summary>
+    private Task RecordFailedActivity(string connectionId, string reason)
     {
-        if (ActivityStartFor(connectionId) is not { } start) return;
+        if (ActivityStartFor(connectionId) is not { } start) return Task.CompletedTask;
         var dir = SessionDataDir;
         var end = new ActivityClient.SessionEnd(null, NowMs(), reason);
-        _ = Task.Run(() =>
+        return Task.Run(() =>
         {
             try { ActivityClient.End(dir, ActivityClient.Begin(dir, start), end); }
             catch (BastionException e) { System.Diagnostics.Debug.WriteLine($"Gantry: activity record failed: {e.Message}"); }

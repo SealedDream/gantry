@@ -48,17 +48,8 @@ public sealed partial class MainWindow
         };
         if (count == 0)
         {
-            var empty = new StackPanel { Spacing = Ui.Double("Space8"), HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, Ui.Double("Space24"), 0, Ui.Double("Space24")) };
-            var icon = Ui.Icon("GlyphConnect", "EmptyStateIconSize");
-            icon.HorizontalAlignment = HorizontalAlignment.Center;
-            empty.Children.Add(icon);
-            var head = Ui.Text("No hosts to check", "BodyStrongTextStyle");
-            head.HorizontalAlignment = HorizontalAlignment.Center;
-            empty.Children.Add(head);
-            var line = Ui.Text("Turn on General › Show on host status for a connection or folder.", "BodySecondaryTextStyle");
-            line.TextWrapping = TextWrapping.Wrap;
-            line.TextAlignment = TextAlignment.Center;
-            empty.Children.Add(line);
+            // V13 visual audit V4: the shared empty state.
+            var empty = SheetEmptyState("GlyphConnect", "No hosts to check", "Turn on General › Show on host status for a connection or folder.");
             body.Children.Add(empty);
             body.Children.Add(bar);
             await ShowModal("Host Status", body, primary: "Done", cancel: null, wide: true);

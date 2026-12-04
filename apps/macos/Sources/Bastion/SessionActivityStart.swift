@@ -1,7 +1,7 @@
 import Foundation
 
 // Activity log for the sessions the app drives itself (LOG-RDP-01, Native Mac): RDP, VNC and web
-// tabs. SSH, SFTP, SCP and FTPS are recorded by the core's session manager and must not be begun
+// tabs, and plugin views (V13-PLUGIN-ACTIVITY). SSH, SFTP, SCP and FTPS are recorded by the core's session manager and must not be begun
 // here too. Metadata only: no secrets, no keystrokes, no content. Same rules as Native Windows
 // (`MainWindow.SessionActivity.cs`, #985 and #1004). Foundation only, so
 // `tests/session-activity-test.sh` builds it without the app.
@@ -24,7 +24,10 @@ struct SessionActivityStart: Equatable {
 
     static let app = "native-mac"
 
-    static func isAppRecorded(_ protocolName: String) -> Bool { ["rdp", "vnc", "web"].contains(protocolName) }
+    static func isAppRecorded(_ protocolName: String) -> Bool { ["rdp", "vnc", "web"].contains(protocolName) || isPluginType(protocolName) }
+
+    /// A plugin entry's stored type is `<plugin id>/<type id>`; no built-in protocol has a slash.
+    static func isPluginType(_ protocolName: String) -> Bool { protocolName.contains("/") }
 
     private static func nonBlank(_ s: String?) -> String? {
         guard let t = s?.trimmingCharacters(in: .whitespaces), !t.isEmpty else { return nil }
@@ -58,11 +61,13 @@ struct SessionActivityStart: Equatable {
         var start: [String: Any] = [
             "connectionId": connectionId, "connectionName": connectionName,
             "folderPath": folderPath.map { ["id": $0.id, "name": $0.name] },
-            "protocol": protocolName, "host": host, "route": [String](),
+            "protocol": Self.isPluginType(protocolName) ? "plugin" : protocolName, "host": host, "route": [String](),
             "loginSource": Self.loginSource(protocolName, ownUsername: ownUsername, inheritedUsername: inheritedUsername),
             "startedAt": startedAt, "app": Self.app, "appVersion": appVersion, "deviceName": deviceName,
         ]
         if let port { start["port"] = port }
+        // The core keeps the full type apart: its protocol field is only 32 characters.
+        if Self.isPluginType(protocolName) { start["pluginType"] = protocolName }
         if let username { start["username"] = username }
         return Self.encode(start)
     }

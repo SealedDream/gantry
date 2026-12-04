@@ -73,7 +73,11 @@ struct BastionApp: App {
         _model = State(initialValue: model)
         _sessions = State(initialValue: sessions)
         _settings = State(initialValue: settings)
-        _appearance = State(initialValue: AppearanceSettings(settings: settings))
+        let appearanceSettings = AppearanceSettings(settings: settings)
+        _appearance = State(initialValue: appearanceSettings)
+        // V13-STARTUP-FLASH: the saved mode before the first window is drawn. ThemedRoot's onAppear set it only after
+        // the window's first frame, so its title bar and chrome showed in the system appearance for a moment.
+        NSApplication.shared.appearance = appearanceSettings.nsAppearance
         credentials.currentLibrary = { [weak model] in model?.library }
         credentials.personalVault = { [weak model] in try? model?.personalDocument?.vault() }
         // The document's vault is already decrypted in memory: show saved logins without an Unlock click.

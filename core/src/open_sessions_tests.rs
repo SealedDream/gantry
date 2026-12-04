@@ -1,5 +1,5 @@
 use super::*;
-use crate::model::{Connection, Node};
+use crate::model::{Connection, Node, Protocol};
 use crate::tabgroups::GroupColor;
 
 fn tab(c: Uuid) -> OpenTab {
@@ -235,4 +235,74 @@ fn bad_windows_are_refused_or_cleaned() {
     let saved = store.current();
     assert_eq!(saved.windows.len(), 1);
     assert_eq!(saved.windows[0].selected, None);
+}
+
+fn plugin_registry() -> crate::plugintypes::Registry {
+    let text = r#"schema = 1
+id = "org.example.pve"
+name = "PVE Tools"
+version = "1.0.0"
+api = "1.0"
+publisher = "Example"
+description = "Manage hosts."
+license = "Apache-2.0"
+repository = "https://example.org/pve"
+
+[[connection_types]]
+id = "pve"
+name = "Proxmox VE"
+default_port = 8006
+"#;
+    let mut r = crate::plugintypes::Registry::new();
+    r.add(&crate::plugin::parse_manifest(text.as_bytes()).unwrap(), crate::plugin::Tier::External);
+    r
+}
+
+#[test]
+fn recents_include_plugin_entries_with_their_type() {
+    let dir = tempfile::tempdir().unwrap();
+    let history = ConnectionHistory::in_dir(dir.path());
+    let reg = plugin_registry();
+    let mut doc = Document::new("t");
+    let ssh = Connection::new("box", Protocol::Ssh, "10.0.0.1");
+    let pve = crate::plugintypes::new_entry("cluster", "pve.lab.example", reg.get("org.example.pve/pve").unwrap());
+    let (s, p) = (ssh.id, pve.id);
+    doc.insert(None, Node::Connection(ssh)).unwrap();
+    doc.insert(None, Node::Connection(pve)).unwrap();
+    history.record_success(s, None, 100).unwrap();
+    history.record_success(p, Some("root@pam"), 200).unwrap();
+
+    let rows = recents_with_plugins(&history, &doc, Some(&reg), 10);
+    assert_eq!(rows.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), vec!["cluster", "box"]);
+    assert_eq!(rows[0].plugin_type.as_deref(), Some("org.example.pve/pve"));
+    assert_eq!(rows[0].protocol, "org.example.pve/pve");
+    assert_eq!(rows[0].plugin_name.as_deref(), Some("Proxmox VE"));
+    assert_eq!(rows[0].port, Some(8006));
+    assert_eq!(rows[0].user.as_deref(), Some("root@pam"));
+    assert_eq!((rows[1].protocol.as_str(), rows[1].plugin_type.as_deref()), ("ssh", None));
+
+    // Without the plugin installed the row stays, unnamed; the JSON still serializes.
+    let rows = recents(&history, &doc, 10);
+    assert_eq!((rows[0].plugin_type.as_deref(), rows[0].plugin_name.as_deref()), (Some("org.example.pve/pve"), None));
+    let json = serde_json::to_string(&rows).unwrap();
+    assert!(json.contains("\"pluginType\":\"org.example.pve/pve\"") && !json.contains("pluginName"));
+    assert!(!json.contains("\"pluginType\":null"), "built-in rows omit plugin fields");
+}
+
+#[test]
+fn unknown_non_plugin_types_and_forgotten_plugin_entries_stay_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let history = ConnectionHistory::in_dir(dir.path());
+    let reg = plugin_registry();
+    let mut doc = Document::new("t");
+    let mut odd = Connection::new("odd", Protocol::Unsupported, "h");
+    odd.unknown_protocol = Some("hologram".into());
+    let pve = crate::plugintypes::new_entry("cluster", "pve.lab.example", reg.get("org.example.pve/pve").unwrap());
+    let (o, p) = (odd.id, pve.id);
+    doc.insert(None, Node::Connection(odd)).unwrap();
+    doc.insert(None, Node::Connection(pve)).unwrap();
+    history.record_success(o, None, 100).unwrap();
+    history.record_success(p, None, 200).unwrap();
+    history.forget(p).unwrap();
+    assert!(recents_with_plugins(&history, &doc, Some(&reg), 10).is_empty());
 }

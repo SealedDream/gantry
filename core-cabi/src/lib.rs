@@ -366,7 +366,14 @@ pub use tasks::*;
 /// `bastion_library_set_inline_marker` (in `inline`). Additive. Number assigned 2026-11-28.
 /// 155: ER-C04 `bastion_sftp_upload_cancellable`,
 /// `bastion_sftp_download_cancellable` (in `sftp`); transfer job state "cancelling". Additive. Number assigned 2026-11-29.
-pub const ABI_VERSION: u32 = 155;
+/// 156: V13-HELLO-KEY `bastion_document_hello_challenge_json`, `bastion_document_hello_enable`,
+/// `bastion_document_unlock_hello` (in `documents`); `bastion_personal_hello_challenge_json`, `bastion_personal_hello_enable`,
+/// `bastion_personal_hello_disable`, `bastion_personal_unlock_hello` (in `personal`). Additive. Number assigned 2026-12-03.
+/// 157: V13-PLUGIN-RECENTS `bastion_recent_sessions_with_plugins_json` (in `open_sessions`); plugin
+/// entries appear in recent sessions with `pluginType`/`pluginName`, and `protocol` is the stored type name. Additive. Number assigned 2026-12-03.
+/// 158: V13-PLUGINS-PAGE `bastion_plugins_catalogue_json`, `bastion_plugin_install_catalogue` (in `plugins`);
+/// `bastion_plugins_installed_json` rows gain `name`. Release records may carry a signed `name`/`description`. Additive. Number assigned 2026-12-03.
+pub const ABI_VERSION: u32 = 158;
 
 /// Success value for `i32`-returning calls.
 pub(crate) fn set_ok() -> Result<i32, String> {

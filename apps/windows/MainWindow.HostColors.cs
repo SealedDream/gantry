@@ -75,7 +75,7 @@ public sealed partial class MainWindow
     {
         if (tab.Bar is not { } bar) return;
         var tone = color is { FgLight.Length: > 0 } && !Ui.HighContrast
-            ? HostColors.Brush(RootGrid.ActualTheme == ElementTheme.Dark ? color.FgDark : color.FgLight) : null;
+            ? HostColors.Brush(RootTheme == ElementTheme.Dark ? color.FgDark : color.FgLight) : null;
         bar.SetIdentity(color is null ? null : HostColors.Brush(color.Accent), tone, color?.Privileged == true);
     }
 }

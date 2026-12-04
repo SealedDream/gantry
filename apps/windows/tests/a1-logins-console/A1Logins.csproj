@@ -17,7 +17,7 @@
     <!-- Pure files the interop sources name (no WinUI): compiled as they are rather than stubbed. -->
     <Compile Include="..\..\TestHooks.cs;..\..\SecretClipboardLifetime.cs;..\..\ItemExtrasEdits.cs;..\..\DesktopFit.cs;..\..\LoginReuseTimes.cs" LinkBase="Shell" />
     <!-- The app's own interop sources, compiled as they are: the test exercises the code the app ships. -->
-    <Compile Include="..\..\Interop\*.cs" Exclude="..\..\Interop\HelloInterop.cs" LinkBase="Interop" />
+    <Compile Include="..\..\Interop\*.cs" Exclude="..\..\Interop\HelloInterop.cs;..\..\Interop\HelloKey.cs" LinkBase="Interop" />
     <Compile Include="..\..\AppRename.cs" Link="AppRename.cs" />
     <Compile Include="..\..\ExternalProviders.cs" Link="ExternalProviders.cs" />
     <!-- Interop\TerminalNative.cs uses LeakProbe since #1233. -->

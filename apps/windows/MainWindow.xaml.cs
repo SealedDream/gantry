@@ -126,8 +126,11 @@ public sealed partial class MainWindow : Window
         _inspectorWidth = Ui.Double("InspectorWidthValue");
         SizeWindow();
         StartupProbe.Mark("size");
-        // The content goes into the title bar after the first frame (#145, owner: "FLASH OK"): extending costs ~170 ms
-        // before the first frame on Windows 10, so the window shows a standard title bar for a moment first.
+        // V13-STARTUP-FLASH (owner 2026-12-03, replacing #145's "FLASH OK"): the content is in the title bar before the
+        // first frame, so the standard "Gantry" caption never shows. The passthrough regions and colours still follow
+        // after the first frame (InitTitleBar).
+        ExtendTitleBar();
+        StartupProbe.Mark("titlebar");
         // No Mica (WIN-THEME-SETTINGS, matching the Mac): the shell is the solid ShellBackgroundBrush in both themes,
         // the Mac's layered greys, not the wallpaper tint that made dark mode look flat.
         StartupProbe.Mark("backdrop");
@@ -214,6 +217,8 @@ public sealed partial class MainWindow : Window
         RootGrid.PreviewKeyDown += Root_PreviewKeyDown;
         // handledEventsToo: NumberBox marks Enter handled after committing its value; the dialog still submits.
         RootGrid.AddHandler(UIElement.KeyDownEvent, new KeyEventHandler(Modal_KeyDown), true);
+        // V13-RDP-OFFERED-DIRECT: Enter arms a sheet only after it is released (see _modalEnterArmed).
+        RootGrid.AddHandler(UIElement.KeyUpEvent, new KeyEventHandler((_, e) => { if (e.Key == VirtualKey.Enter) _modalEnterArmed = true; }), true);
         RootGrid.SizeChanged += (_, _) => { UpdatePanes(); UpdateToolbarLabels(); };
         // XAML resources switch to the HighContrast dictionaries by themselves. AccessibilitySettings.HighContrastChanged
         // cannot be subscribed from a desktop app (0x80070490), so code-painted tab colours refresh on their next paint.
@@ -301,7 +306,9 @@ public sealed partial class MainWindow : Window
         StartupProbe.MarkGc("reload");
         // Before the first frame: the zoom and the document gate change what is painted.
         InitZoom();
-        ModalHost.SizeChanged += ModalRoom_SizeChanged; // a Properties sheet re-fits as the window or zoom changes
+        ModalHost.SizeChanged += ModalRoom_SizeChanged;
+        PageHost.SizeChanged += (_, _) => FitSheet(); // a manager sheet keeps within the window as it is resized
+        if (TestHooks.SheetTrace is not null) ModalCard.SizeChanged += (_, _) => SheetTrace("drawn");
         MigrateKnownDocuments(); // A1-CORE-01-FU5: before the gate or a restore opens a document
         InitDocumentGate();
         InitSessionRestore();
@@ -414,9 +421,7 @@ public sealed partial class MainWindow : Window
     private void ApplyTitleBarTheme()
     {
         if (_tones is not null) { ApplyTitleBarTones(_tones); return; }
-        // Before the root is loaded its ActualTheme is not resolved yet; the app theme is what it will be.
-        var theme = RootGrid.IsLoaded ? RootGrid.ActualTheme
-            : Application.Current.RequestedTheme == ApplicationTheme.Dark ? ElementTheme.Dark : ElementTheme.Light;
+        var theme = RootTheme;
         var key = Ui.HighContrast ? "HighContrast" : theme == ElementTheme.Dark ? "Dark" : "Light";
         if (key == _titleBarTheme) return;
         _titleBarTheme = key;
@@ -461,8 +466,11 @@ public sealed partial class MainWindow : Window
     {
         try
         {
-            var theme = RootGrid.ActualTheme;
-            if (theme != ElementTheme.Dark && !BuildsEverythingFirst) return;
+            var theme = RootTheme;
+            // The default caption follows the system app mode: only a light window on a light system may keep it
+            // (V13-STARTUP-FLASH: a light window on a dark system showed dark caption buttons until the deferred colours).
+            var systemDark = Application.Current.RequestedTheme == ApplicationTheme.Dark;
+            if (theme != ElementTheme.Dark && !systemDark && !BuildsEverythingFirst) return;
             AppWindow.TitleBar.PreferredTheme = Ui.HighContrast ? TitleBarTheme.UseDefaultAppMode
                 : theme == ElementTheme.Dark ? TitleBarTheme.Dark : TitleBarTheme.Light;
         }
@@ -472,14 +480,30 @@ public sealed partial class MainWindow : Window
         }
     }
 
+    /// <summary>The theme the window is drawn in, resolved before the root is loaded too (Ui.EffectiveTheme).</summary>
+    private ElementTheme RootTheme => Ui.EffectiveTheme(RootGrid);
+
+    private ElementTheme? _treeTheme;
+    private int _themeReloads;
+
+    /// <summary>Start-up probe (startup-flash-ui-test.ps1): what the first frame is drawn with.</summary>
+    internal string FirstFrameState() =>
+        $"titlebar={(ExtendsContentIntoTitleBar ? "extended" : "standard")} caption={AppWindow.TitleBar.PreferredTheme} theme={RootTheme} tree={_treeTheme?.ToString() ?? "none"} theme-reloads={_themeReloads} toolbar-built={(_titleBar is not null ? "yes" : "no")}";
+    private bool _treeHighContrast;
+
     private void OnThemeChanged()
     {
         ApplyTitleBarTheme();
+        // V13-STARTUP-FLASH: the root's first load raises ActualThemeChanged although the first frame was already built
+        // in this theme; repainting and reloading then only cost start-up time.
+        if (_treeTheme == RootTheme && _treeHighContrast == Ui.HighContrast) return;
+        _themeReloads++;
         foreach (var tab in _tabs) { PaintTab(tab); tab.Bar?.Repaint(); }
         _iconColors = null; // the core's icon tints differ per theme
         if (_appearance.TerminalTheme == AppearanceSettings.MatchAppTheme) RepaintAppTerminalTheme(); // Match app theme follows the switch
         SyncSessionSurface(); // a non-terminal tab's surface follows the theme dictionary
         Reload(CurrentSelectionId);
+        StartupProbe.ThemeChanged(FirstFrameState());
     }
 
     // ---- Panes ----
@@ -732,7 +756,9 @@ public sealed partial class MainWindow : Window
         var readMs = PerfTrace.Ms(reloadT0);
         LoadProduction(tree);
         MarkOpenablePluginEntries(tree);
-        TreeItem.DarkNames = RootGrid.ActualTheme == ElementTheme.Dark;
+        _treeTheme = RootTheme; // OnThemeChanged skips the reload when the root's load only confirms this theme
+        _treeHighContrast = Ui.HighContrast;
+        TreeItem.DarkNames = _treeTheme == ElementTheme.Dark;
         // WIN-TREE-REBUILD: unchanged rows stay the same objects, so the tree swaps only the changed ones.
         var buildT0 = PerfTrace.Now();
         var context = TreeReuse.Context();
@@ -1028,7 +1054,10 @@ public sealed partial class MainWindow : Window
     /// <summary>The core's primary action for the inspected item (Connect, Show Session, New Connection…).</summary>
     private MenuItemDto? _inspectorPrimary;
 
-    private void UpdateInspector(TreeItem? item)
+    /// <param name="choosePage">False for a refresh of the same item (history written, a tab closed): only a selection
+    /// decides whether its page covers the session area. A late refresh (the activity end is written off the UI thread,
+    /// #1708) put a closed RDP tab's page back over the tab that took its place (V13-REOPEN-FIX).</param>
+    private void UpdateInspector(TreeItem? item, bool choosePage = true)
     {
         SetMoreDeleteEnabled(item is not null and { IsGroup: false });
         _inspectorOverlayDismissed = false; // a new selection shows its details again (full screen)
@@ -1037,7 +1066,7 @@ public sealed partial class MainWindow : Window
         _inspectorStale = true;   // so the remembered open choice did not reopen the pane on the first selection after a restart
         UpdatePanes(); // the details pane shows only for a connection or a session; its first showing fills it
         UpdateConnectAction(item);
-        SetConnectionPageFor(item); // UI-04: the session area shows the connection's page
+        if (choosePage) SetConnectionPageFor(item); // UI-04: the session area shows the connection's page
         if (Inspector is null || !_inspectorStale) return; // not built yet (#145): EnsureInspector fills it when first shown
         FillInspector(item);
     }
@@ -1156,7 +1185,7 @@ public sealed partial class MainWindow : Window
     /// <summary>Rebuild the inspector when it shows <paramref name="connectionId"/>: its session state and primary action changed.</summary>
     private void RefreshInspectorFor(string connectionId)
     {
-        if (Selected is { } item && item.Id == connectionId) UpdateInspector(item);
+        if (Selected is { } item && item.Id == connectionId) UpdateInspector(item, choosePage: false);
         // The connection page shows the same history ("Last result"); SetConnectionPageFor skips an unchanged page, so
         // a failed connect (no tab opened) left it at "None yet". Rebuild it on the next turn, as ApplyConnectionPage does.
         if (_pageConnectionId == connectionId) DispatcherQueue.TryEnqueue(() => FillConnectionPage(connectionId));
@@ -1212,7 +1241,7 @@ public sealed partial class MainWindow : Window
     private Grid TextRowsGrid(params (string Label, string Value)[] rows)
     {
         var grid = new Grid { ColumnSpacing = Ui.Double("Space12"), RowSpacing = InspectorRowSpacing };
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = Ui.Length("InspectorLabelColumnWidth") });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = Ui.Length("LabelColumnWidth") });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         for (var i = 0; i < rows.Length; i++)
         {
@@ -1386,7 +1415,21 @@ public sealed partial class MainWindow : Window
         var name = NewFolderName;
         for (var n = 2; siblings.Contains(name); n++) name = $"{NewFolderName} {n}";
         string? id = null;
-        await Mutate(() => id = _library.AddFolder(parent?.Id, name), "Could not create the folder");
+        if (CanInsertFolderInPlace(parent))
+        {
+            var treeHadFocus = Contains(Tree, FocusedElement);
+            try { id = _library.AddFolder(parent?.Id, name); }
+            catch (BastionException ex)
+            {
+                Reload(selectId: null); // as Mutate: the tree shows what the core holds after a refused change
+                await ShowModal("Could not create the folder", CodedErrorText("APP", ex.Message), primary: "OK", cancel: null);
+                return;
+            }
+            try { InsertFolderInPlace(parent, id, name); }
+            finally { SaveLibrary(); }
+            AfterTreeChange(id, treeHadFocus);
+        }
+        else await Mutate(() => id = _library.AddFolder(parent?.Id, name), "Could not create the folder");
         if (id is not null) BeginInlineRename(id);
     }
 
@@ -1431,21 +1474,28 @@ public sealed partial class MainWindow : Window
         {
             var selectId = change();
             ReloadThenSave(selectId);
-            // A new item hidden by the search: clear the search so it shows.
-            if (selectId is not null && _query.Length > 0 && TreeItem.Find(_shown, selectId) is null)
-            {
-                SearchBox.Text = "";
-                _query = "";
-                _searchTimer.Stop();
-                ApplyFilter(keepSelection: false, selectId);
-            }
-            if (treeHadFocus || FocusedElement is null) FocusTreeSelection();
+            AfterTreeChange(selectId, treeHadFocus);
         }
         catch (BastionException ex)
         {
             Reload(selectId: null);
             await ShowModal(errorTitle, CodedErrorText("APP", ex.Message), primary: "OK", cancel: null);
         }
+    }
+
+    /// <summary>After a library change is in the tree: show <paramref name="selectId"/> even when the search hid it, and
+    /// give the tree its focus back.</summary>
+    private void AfterTreeChange(string? selectId, bool treeHadFocus)
+    {
+        // A new item hidden by the search: clear the search so it shows.
+        if (selectId is not null && _query.Length > 0 && TreeItem.Find(_shown, selectId) is null)
+        {
+            SearchBox.Text = "";
+            _query = "";
+            _searchTimer.Stop();
+            ApplyFilter(keepSelection: false, selectId);
+        }
+        if (treeHadFocus || FocusedElement is null) FocusTreeSelection();
     }
 
     // ---- Credentials ----
@@ -1920,7 +1970,8 @@ public sealed partial class MainWindow : Window
 
     private async Task ConnectRdpAsync(TreeItem item, WorkspaceTab? replacing = null, bool askLogin = false)
     {
-        if (_modal is not null || _connecting || item.Connection is not { } c) return;
+        ConnectTrace($"rdp-enter {item.Name} ask={askLogin}");
+        if (_modal is not null || _connecting || item.Connection is not { } c) { ConnectTrace($"rdp-guard-reject {item.Name}"); return; }
         if (!PolicyAllows("rdp", item.Name)) return;
         var port = (ushort)(c.Port ?? RdpDefaults.Port);
         var where = $"{c.Host}:{port}";
@@ -1940,7 +1991,11 @@ public sealed partial class MainWindow : Window
         else savedLogin = await OfferRdpLoginsAsync(c, form);
         // W23: the connection's own or inherited login connects straight away too; an unknown certificate still asks below.
         // B4: a Connect All one-by-one request (askLogin) always shows the sheet.
-        var direct = !askLogin && route is null && form.IsComplete && (pins.Pin(where) is not null || savedLogin);
+        // A1-NW-01: a login that is only offered (filled in from another connection's login, not AutoUse) is never used
+        // unasked, also when the certificate is already pinned: the sheet shows it selected and waits for Connect.
+        var offeredOnly = form.FromSavedLogin && !savedLogin;
+        ConnectTrace($"rdp-form {item.Name} complete={form.IsComplete} fromSaved={form.FromSavedLogin} savedLogin={savedLogin}");
+        var direct = !askLogin && route is null && form.IsComplete && !offeredOnly && (pins.Pin(where) is not null || savedLogin);
         string? accepted = null;
         var askForLogin = !direct;
         try
@@ -2211,17 +2266,21 @@ public sealed partial class MainWindow : Window
         if (saved is not null && !unasked) form.Prefill(saved.User, saved.Kind, saved.Secret, saved.KeyPath);
         // An imported OpenSSH host with no saved login signs in with its IdentityFiles, in order, without the sheet: the
         // first here, the others by the core when the server refuses it (owner 2026-11-27). Missing files are skipped.
+        // V13-B3: a reconnect whose remembered login is one of those key files is still that imported key, so it keeps the
+        // same rule (hops included); before, the remembered copy fell under the typed-login rule (no hops) and the sheet
+        // came back on the second connect.
         var importedKey = false;
-        if (!connectAs && from is null && saved is null && logins.Count == 0 && c.Imported)
+        if (!connectAs && from is null && logins.Count == 0 && c.Imported && saved is null or { Kind: SshLoginKind.KeyFile })
         {
             IReadOnlyList<string> keyFiles = [];
             try { keyFiles = Sessions.IdentityFiles(_library, c.Id); }
             catch (BastionException) { } // the sheet asks as before
-            if (keyFiles.Count > 0)
+            if (saved is null && keyFiles.Count > 0)
             {
                 form.Prefill(c.Username ?? "", SshLoginKind.KeyFile, null, keyFiles[0]);
                 importedKey = true;
             }
+            else if (saved is not null && keyFiles.Contains(saved.KeyPath ?? "", StringComparer.OrdinalIgnoreCase)) importedKey = true;
         }
         if (connectAs || from is not null || unasked || c.CredentialId is not null) form.HideSavePassword();
         // A saved credential the core lets this connection use unasked (its own, or a folder's) goes straight through,
@@ -2260,6 +2319,7 @@ public sealed partial class MainWindow : Window
                         caption: where, validate: form.Validate, focus: form.FirstField);
                     test.Cancel();
                     if (!go) return;
+                    HoldModalScrim(); // V13-B1: the screen stays dimmed into a host-key or code prompt
                 }
                 askForLogin = true;
 
@@ -2318,6 +2378,7 @@ public sealed partial class MainWindow : Window
                     if (!_windowClosed) UpdateConnectAction(Selected);
                 }
 
+                if (_windowClosed) ReleaseModalScrim();
                 if (_windowClosed)
                 {
                     // The window closed during the handshake: end the new connection instead of attaching it.
@@ -2328,6 +2389,8 @@ public sealed partial class MainWindow : Window
 
                 // A1-NW-01: the saved login this attempt used, read before the form is cleared.
                 var usedLogin = !connectAs && from is null ? form.ChosenLogin?.Login : null;
+                // V13-B1: a session opened lets the held scrim go; every other outcome opens a dialog, which takes it over.
+                if (result.Files is not null || result.IsConnected) ReleaseModalScrim();
 
                 if (result.Files is { } files)
                 {
@@ -2828,7 +2891,7 @@ public sealed partial class MainWindow : Window
         {
             CornerRadius = Ui.Radius("TabCornerRadius"),
             MinWidth = Ui.Double("TabMinWidth"),
-            Height = Ui.Double("ControlHeight"),
+            Height = Ui.Double("TitleBarControlHeight"), // the caption band's control size (V13-OFFCENTRE)
             Background = _transparent,
         };
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -2877,7 +2940,10 @@ public sealed partial class MainWindow : Window
         TabStrip.Children.Add(header);
         SessionHost.Children.Add(tab.Body);
         LayoutTabs();
-        ActivateTab(tab);
+        // V13-B2/B4: a new tab is the one the user asked for, so it comes to the front: the folder page, an opaque layer
+        // over the sessions, goes. Before, the tab was "active" under the page (not shown, not focused) and the window
+        // took the hidden terminal's tones while the page stayed in front, then took them back (the ~1 s flash).
+        PickTab(tab);
         // A2-W26: a web page may open after its connect call has returned (through a gateway), so it takes a waiting tab's place here.
         if (web is not null && hostId is not null && _tabs.FirstOrDefault(t => t.Waiting?.Connection == hostId) is { } stood)
             _ = TakeRestoredPlaceAsync(stood, tab);
@@ -3019,7 +3085,7 @@ public sealed partial class MainWindow : Window
         FinishTabLogs(tab, "tab closed"); // LOG-CORE-02: footer with the reason before the sessions go
         var index = TabStore.IndexOf(this, tab);
         var wasTornOff = tab.Window is not null;
-        EndTabActivity((object?)tab.Rdp ?? tab.Web, "closed_by_user");
+        EndTabActivity((object?)tab.Rdp ?? (object?)tab.Web ?? tab.Plugin, "closed_by_user", tab.HostColorId);
         tab.Link?.Dispose(); // cancel: no reconnect after the user closed the tab
         tab.Files?.Dispose();
         tab.Web?.Dispose();
@@ -3039,9 +3105,8 @@ public sealed partial class MainWindow : Window
         LeakProbe.TabClosed(DispatcherQueue);
         LayoutTabs();
         if (tab.Group is not null) RenderStrip();
-        // WIN-RDP-REOPEN: an RDP, VNC or web tab has no ConnectionId (its connection is HostColorId). Keyed on
-        // ConnectionId alone, closing one left its still-selected row with no page, and a click on a selected row
-        // changes no selection, so the connection could not be opened again from its row.
+        // WIN-RDP-REOPEN: an RDP, VNC or web tab has no ConnectionId (its connection is HostColorId); its row's details
+        // refresh here. Whether its page shows is decided below: only when no other tab takes the session area.
         if (SessionConnectionId(tab) is { } closed) RefreshInspectorFor(closed);
         // A torn-off tab was not the strip's active tab: the main window keeps what it shows.
         if (wasTornOff && _active is not null) { UpdateWorkspace(); return; }
@@ -3052,6 +3117,8 @@ public sealed partial class MainWindow : Window
             return;
         }
         _active = null;
+        // WIN-RDP-REOPEN: nothing else takes the session area, so the closed tab's still-selected row shows its page.
+        if (SessionConnectionId(tab) is { } gone && Selected is { } row && row.Id == gone) SetConnectionPageFor(row);
         UpdateWorkspace();
         FocusWorkspace(how);
     }
@@ -3514,6 +3581,15 @@ public sealed partial class MainWindow : Window
     /// </summary>
     private void Root_PreviewKeyDown(object sender, KeyRoutedEventArgs e)
     {
+        if (e.Key == VirtualKey.Enter) ConnectTrace($"preview-enter source={e.OriginalSource?.GetType().Name} wasDown={e.KeyStatus.WasKeyDown} armed={_modalEnterArmed} handled={e.Handled}");
+        // A lost Enter key-up (focus left the window) must not leave Enter dead in the sheet: any other key seen while
+        // Enter is up arms it too (review M3).
+        if (_modal is not null && !_modalEnterArmed && e.Key != VirtualKey.Enter && !Down(VirtualKey.Enter)) _modalEnterArmed = true;
+        // V13-RDP-OFFERED-DIRECT: while a modal is open, an Enter that is not a fresh press since it opened (the press that
+        // opened it, held or repeating) reaches nothing in it: not a text field, not the focused default button.
+        // A held Enter in a multi-line field (Notes) still repeats new lines once armed.
+        if (_modal is not null && e.Key == VirtualKey.Enter && (!_modalEnterArmed || (e.KeyStatus.WasKeyDown && e.OriginalSource is not TextBox { AcceptsReturn: true })))
+        { e.Handled = true; return; }
         if (_modal is null && IsGated)
         {
             GateKeyDown(e);
@@ -3682,6 +3758,10 @@ public sealed partial class MainWindow : Window
     // ---- In-window modal (replaces ContentDialog; see the note at the top of this file) ----
 
     private TaskCompletionSource<bool>? _modal;
+    /// <summary>V13-RDP-OFFERED-DIRECT: false while the Enter that opened the sheet is still held. Its auto-repeat reached
+    /// the new sheet's password box about 20 ms later and submitted it (an offered login signed in with no sheet seen).
+    /// Enter submits a sheet only after a release since it opened.</summary>
+    private bool _modalEnterArmed = true;
     private Func<bool>? _modalValidate;
     private Control? _modalReturnFocus;
 
@@ -3701,7 +3781,8 @@ public sealed partial class MainWindow : Window
         // Design audit U56: one rule for every footer. A button alone sits at the right at its own width; a pair keeps
         // "Cancel | primary" in two equal columns. U37/U38: a dialog closed only by Done (a manager: Triggers, Templates)
         // also gets an ordinary button, as the sheets (Tunnels, Gateways), not an accent one.
-        var doneOnly = extra is null && ModalCancel.Visibility == Visibility.Collapsed && Equals(ModalPrimary.Content, "Done");
+        // V13 visual audit V1: any button alone (Done, Close, OK) is the one dismiss button, never a filled capsule.
+        var doneOnly = extra is null && ModalCancel.Visibility == Visibility.Collapsed && !ReferenceEquals(ModalPrimary.Style, Application.Current.Resources["DestructiveButtonStyle"]);
         var single = extra is null && (alone || doneOnly);
         ModalPrimary.HorizontalAlignment = single ? HorizontalAlignment.Right : HorizontalAlignment.Stretch;
         if (single)
@@ -3711,7 +3792,7 @@ public sealed partial class MainWindow : Window
             if (doneOnly)
             {
                 ModalPrimary.MinWidth = Ui.Double("DialogButtonMinWidth");
-                ModalPrimary.Style = (Style)Application.Current.Resources["BastionDefaultButtonStyle"];
+                ModalPrimary.Style = (Style)Application.Current.Resources["DialogDismissButtonStyle"];
             }
             Grid.SetColumn(ModalCancel, 0);
             Grid.SetColumn(ModalPrimary, 1);
@@ -3736,16 +3817,22 @@ public sealed partial class MainWindow : Window
 
     private Task<bool> ShowModal(string title, UIElement body, string primary, string? cancel, string? caption = null,
         Func<bool>? validate = null, Control? focus = null, bool focusCancel = false, bool wide = false, Button? extra = null, bool bare = false,
-        bool sheet = false, bool destructive = false, bool table = false)
+        bool sheet = false, bool destructive = false, bool table = false, FrameworkElement? header = null, bool fill = false)
     {
+        ConnectTrace($"modal-open '{title}'");
         PerfTrace.AfterLayout(DispatcherQueue, "dialog-open", PerfTrace.Now());
         RealiseHosts();
+        // V13-B1: restore or raise the window before the card is laid out. Done after layout, a restore from minimised
+        // (and, with app zoom, the root re-sized to the new window) moved a card already placed for the old size.
+        BringForwardForDialog(); // never left behind another window or in a minimised one
         if (_modal is null) _modalReturnFocus = FocusedElement as Control;
         DismissInspectorOverlay(null); // full screen: a dialog never sits under the overlaid details pane
         _modal?.TrySetResult(false); // only one modal at a time; a new one replaces an old one
         _modal = new TaskCompletionSource<bool>();
+        _modalEnterArmed = !Down(VirtualKey.Enter);
         _modalValidate = validate;
         ModalTitle.Text = title;
+        ModalHeaderSlot.Content = bare ? null : header;
         // bare: the command palette, as on the Mac: no title and no buttons; Enter runs, Escape closes. The title still
         // names the card for assistive tools.
         ModalTitle.Visibility = bare ? Visibility.Collapsed : Visibility.Visible;
@@ -3756,12 +3843,13 @@ public sealed partial class MainWindow : Window
         ModalCaption.Text = caption ?? "";
         ModalCaption.Visibility = caption is null ? Visibility.Collapsed : Visibility.Visible;
         // Never wider than the window (150 % at 640 px): the card shrinks and its stretched fields with it.
+        ModalCard.Margin = ClearOfCaption("DialogOuterMargin");
         var room = ModalRoom.ActualWidth - 2 * Ui.Double("Space16");
         ModalCard.MinWidth = room > 0 ? Math.Min(Ui.Double("DialogMinWidth"), room) : Ui.Double("DialogMinWidth");
         // table: a dialog whose body is a table (task results, PARITY-B12 row 76) gets the Mac sheet's width.
         var widthKey = table ? "DialogTableWidth" : wide ? "DialogWideWidth" : "DialogWidth";
         ModalCard.Width = room > 0 ? Math.Min(Ui.Double(widthKey), room) : Ui.Double(widthKey);
-        SetModalSheet(sheet, bare, table);
+        SetModalSheet(sheet, bare, table, fill);
         // Design audit U62: a plain text body wraps at the dialog's width (Ui.Text does not wrap by default, so a long
         // line such as Diagnostics saved's was cut at the edge).
         if (body is TextBlock { TextWrapping: TextWrapping.NoWrap } line) line.TextWrapping = TextWrapping.Wrap;
@@ -3770,20 +3858,24 @@ public sealed partial class MainWindow : Window
         // A destructive primary (Delete) is red, as the Mac's hasDestructiveAction button (PARITY-B11, audit row 68).
         // Design audit U56: the accent marks a button that commits something. A lone OK / Done / Close (no Cancel)
         // only dismisses, so it takes the quiet style.
-        ModalPrimary.Style = (Style)Application.Current.Resources[destructive ? "DestructiveButtonStyle" : cancel is null ? "FilledButtonStyle" : "AccentButtonStyle"];
+        ModalPrimary.Style = (Style)Application.Current.Resources[destructive ? "DestructiveButtonStyle" : cancel is null ? "DialogDismissButtonStyle" : "AccentButtonStyle"];
         ModalCancel.Content = cancel ?? "";
         ModalCancel.Visibility = cancel is null ? Visibility.Collapsed : Visibility.Visible;
         SetModalFooterExtra(extra, alone: cancel is null);
-        var presenting = ModalHost.Visibility == Visibility.Collapsed;
+        // V13-B1: a dialog that follows one closed a moment ago (Connect → host-key prompt) is the same conversation
+        // continuing: it appears in place, without the entrance that read as the dialog jumping in again.
+        var held = TakeHeldScrim();
+        var presenting = !held && ModalHost.Visibility == Visibility.Collapsed && !ModalChain.Follows(_modalClosedAt, Environment.TickCount64);
         ModalHost.Visibility = Visibility.Visible;
-        DimCaptionButtons(true);
+        var shownModal = _modal;
+        DimCaptionButtonsWhenDrawn(() => ReferenceEquals(_modal, shownModal) && ModalHost.Visibility == Visibility.Visible);
         ModalHost.UpdateLayout(); // a control must be in the laid-out tree before it can take focus
+        FitFillBody(); // the scroll's size may not change between two fill dialogs, so fit once here too
         // A dialog replacing another one does not bounce. While a session tab is in view the dialog appears without its
         // entrance (WIN-SHELL-LEAK): every animation started on the card (rounded, stroked corners) over a session left a
         // Direct2D path geometry and its composition objects in WinUI's compositor for good, and closing a running tab
         // goes through this dialog. Over the start page it still plays.
         if (presenting && SessionHost.Visibility != Visibility.Visible) Motion.Present(ModalCard);
-        BringForwardForDialog(); // never left behind another window or in a minimised one
         var target = focus ?? (focusCancel && cancel is not null ? ModalCancel : ModalPrimary);
         QuietFirstFocus(target);
         target.Focus(FocusState.Programmatic);
@@ -3833,37 +3925,106 @@ public sealed partial class MainWindow : Window
     /// The room is the window's logical size, so the app zoom and the display scale follow. Off again for every other
     /// dialog, which keeps its fixed width and the outer scroll.
     /// </summary>
-    private void SetModalSheet(bool sheet, bool bare = false, bool table = false)
+    private void SetModalSheet(bool sheet, bool bare = false, bool table = false, bool fill = false)
     {
         _modalSheet = sheet;
+        _modalFill = fill && !sheet;
         ModalTitle.Visibility = sheet || bare ? Visibility.Collapsed : Visibility.Visible; // the sheet body has its own header
         ModalSurfaceGrid.Padding = sheet ? new Thickness(0) : Ui.Thickness("DialogPadding");
         ModalBody.Margin = sheet || bare ? new Thickness(0) : Ui.Thickness("DialogBodyMargin");
+        // A fill dialog keeps the outer scroll: its body is sized to the viewport (FitFillBody) and scrolls only when the
+        // window is too small for the body's minimum (640x480: the SSH Agent form under a 96 px list).
         ModalBody.VerticalContentAlignment = sheet ? VerticalAlignment.Stretch : VerticalAlignment.Top;
         ModalScroll.VerticalScrollMode = sheet ? ScrollMode.Disabled : ScrollMode.Auto;
         ModalScroll.VerticalScrollBarVisibility = sheet ? ScrollBarVisibility.Disabled : ScrollBarVisibility.Auto;
+        if (_modalFill && !_fillHooked)
+        {
+            _fillHooked = true;
+            ModalScroll.SizeChanged += (_, _) => FitFillBody();
+        }
         if (sheet) SizeModalSheet();
         else
         {
             ModalCard.MaxWidth = Ui.Double(table ? "DialogTableWidth" : "DialogMaxWidth");
-            ModalCard.Height = double.NaN;
+            ModalCard.Height = _modalFill ? FillHeight() : double.NaN;
         }
+    }
+
+    /// <summary>
+    /// fill (V13 layout audit (a)): a dialog whose body has a list in a star row (SSH Agent, Ansible export) keeps its
+    /// width but takes the sheet's height for the window, so the list grows with the window instead of a fixed MaxHeight.
+    /// </summary>
+    private bool _modalFill;
+
+    private bool _fillHooked;
+
+    /// <summary>The sheet's height for the window (the Properties sheet's clamp).</summary>
+    private double FillHeight() => PropertySheetSize.For(ModalRoom.ActualWidth, ModalRoom.ActualHeight, ModalCard.Margin.Top).Height;
+
+    /// <summary>A fill dialog's body: the scroll viewport's height, never less than the body's minimum (its fixed rows
+    /// plus the star row's MinHeight), so the list fills the card and nothing is ever cut off.</summary>
+    private void FitFillBody()
+    {
+        if (!_modalFill || ModalBody.Content is not FrameworkElement body || ModalScroll.ViewportHeight <= 0) return;
+        // The scroll also holds the title, caption, padding and the body's margin: only what is left is the body's.
+        var chrome = ModalSurfaceGrid.ActualHeight - ModalBody.ActualHeight;
+        var room = ModalScroll.ViewportHeight - chrome;
+        var minimum = FillBodyMinimum(body);
+        // A window where the sheet height is too short for the body's minimum (800x600: the Agent form under its list)
+        // grows the card first, up to the room; only past that does the body scroll.
+        if (minimum > room + 0.5)
+        {
+            var most = ModalRoom.ActualHeight - ModalCard.Margin.Top - ModalCard.Margin.Bottom; // clear of the caption band (#1714)
+            var grown = Math.Min(most, ModalCard.ActualHeight + (minimum - room));
+            if (grown > ModalCard.ActualHeight + 0.5) { ModalCard.Height = grown; return; } // SizeChanged fits again
+        }
+        var height = Math.Max(room, minimum);
+        if (Math.Abs(body.Height - height) > 0.5 || double.IsNaN(body.Height)) body.Height = height;
+    }
+
+    private static double FillBodyMinimum(FrameworkElement body)
+    {
+        if (body is not Grid g || g.RowDefinitions.Count == 0) return body.MinHeight;
+        var total = g.RowSpacing * (g.RowDefinitions.Count - 1);
+        foreach (var child in g.Children.OfType<FrameworkElement>())
+        {
+            if (child.Visibility != Visibility.Visible) continue;
+            var star = g.RowDefinitions[Math.Min(Grid.GetRow(child), g.RowDefinitions.Count - 1)].Height.IsStar;
+            total += star ? child.MinHeight : child.DesiredSize.Height;
+        }
+        return total;
     }
 
     /// <summary>The sheet's size for the room the window gives it now; called on open and whenever the room changes.</summary>
     private void SizeModalSheet()
     {
-        var (w, h) = PropertySheetSize.For(ModalRoom.ActualWidth, ModalRoom.ActualHeight);
+        var (w, h) = PropertySheetSize.For(ModalRoom.ActualWidth, ModalRoom.ActualHeight, ModalCard.Margin.Top);
+        // Whole physical pixels, rounded down: layout rounding would otherwise round 359.6 logical px at 125% (449.5 px)
+        // up to 450 and the card would end half a pixel past its room (V13-SHEET-INSET follow-up).
+        var scale = ModalCard.XamlRoot?.RasterizationScale ?? 1;
+        if (scale > 0) { w = Math.Floor(w * scale) / scale; h = Math.Floor(h * scale) / scale; }
         ModalCard.MaxWidth = PropertySheetSize.MaxWidth;
         ModalCard.MinWidth = 0;
         ModalCard.Width = w;
         ModalCard.Height = h;
+        SheetTrace("sized");
+    }
+
+    /// <summary>Test builds: the sheet's numbers, in logical px, to BASTION_SHEET_TRACE.</summary>
+    private void SheetTrace(string when)
+    {
+        if (TestHooks.SheetTrace is not { } path || !_modalSheet) return;
+        var line = FormattableString.Invariant($"{DateTime.UtcNow:O} {when} room {ModalRoom.ActualWidth}x{ModalRoom.ActualHeight} host {ModalHost.ActualWidth}x{ModalHost.ActualHeight} margin {ModalCard.Margin.Top}/{ModalCard.Margin.Bottom} asked {ModalCard.Width}x{ModalCard.Height} drawn {ModalCard.ActualWidth}x{ModalCard.ActualHeight} scale {ModalCard.XamlRoot?.RasterizationScale}");
+        try { File.AppendAllText(path, line + Environment.NewLine); }
+        catch (IOException) { } // a test trace must never break the app
     }
 
     /// <summary>The window (or zoom) changed while a sheet is open: re-fit it.</summary>
     private void ModalRoom_SizeChanged(object sender, SizeChangedEventArgs e)
     {
-        if (_modalSheet && _modal is not null) SizeModalSheet();
+        if (_modal is null) return;
+        if (_modalSheet) SizeModalSheet();
+        else if (_modalFill) ModalCard.Height = FillHeight();
     }
 
     /// <summary>Show <paramref name="decision"/> between the scrolled body and the buttons, always on screen.</summary>
@@ -3888,9 +4049,11 @@ public sealed partial class MainWindow : Window
 
     private void CloseModal(bool result, FocusState how = FocusState.Programmatic)
     {
+        ConnectTrace($"modal-close result={result} how={how}");
         if (ModalHost is null) return;
         ModalHost.Visibility = Visibility.Collapsed;
-        DimCaptionButtons(false);
+        _modalClosedAt = Environment.TickCount64;
+        UpdateCaptionDim(); // a manager sheet under the dialog keeps them dimmed
         if (_modalSheet) SetModalSheet(false);
         SetModalFooterExtra(null);
         // The body is let go after focus has left it, on the next turn: Escape and Enter close the dialog from inside the
@@ -3917,6 +4080,75 @@ public sealed partial class MainWindow : Window
         pending?.TrySetResult(result);
     }
 
+    /// <summary>V13-B1: the scrim kept up, with no card, between a sheet and the prompt that follows it.</summary>
+    private bool _scrimHeld;
+
+    /// <summary>
+    /// V13-B1 (Win11 frames, .74): Connect closed the sheet and collapsed the dialog layer; the host-key prompt came back
+    /// with it a moment later, so one frame showed the window undimmed between two dialogs. The scrim stays up, without
+    /// a card, until the next dialog takes it (ShowModal), the attempt ends without one, or ModalChain.WindowMs passes
+    /// (a slow connect then shows its progress undimmed).
+    /// </summary>
+    private void HoldModalScrim()
+    {
+        if (_modal is not null || ModalHost.Visibility == Visibility.Visible) return;
+        _scrimHeld = true;
+        ModalCard.Visibility = Visibility.Collapsed;
+        ModalHost.Visibility = Visibility.Visible;
+        DimCaptionButtons(true);
+        var timer = DispatcherQueue.CreateTimer();
+        timer.Interval = TimeSpan.FromMilliseconds(ModalChain.WindowMs);
+        timer.IsRepeating = false;
+        timer.Tick += (_, _) => { timer.Stop(); ReleaseModalScrim(); };
+        timer.Start();
+    }
+
+    private void ReleaseModalScrim()
+    {
+        if (!_scrimHeld) return;
+        _scrimHeld = false;
+        ModalCard.Visibility = Visibility.Visible;
+        if (_modal is not null) return; // a dialog took it over meanwhile
+        ModalHost.Visibility = Visibility.Collapsed;
+        _modalClosedAt = Environment.TickCount64;
+        UpdateCaptionDim(); // a manager sheet under the dialog keeps them dimmed
+    }
+
+    /// <summary>ShowModal: take over a held scrim (no entrance, no undimmed frame). True when one was held.</summary>
+    private bool TakeHeldScrim()
+    {
+        ModalCard.Visibility = Visibility.Visible;
+        if (!_scrimHeld) return false;
+        _scrimHeld = false;
+        return true;
+    }
+
+    /// <summary>When the last dialog closed (Environment.TickCount64); 0 = none yet.</summary>
+    private long _modalClosedAt;
+
+    /// <summary>
+    /// V13-B1: the caption buttons dim with the frame that first draws the scrim, not one frame before it (frame
+    /// capture on .74: the buttons went dark while the window under them was still bright). The title bar is drawn by
+    /// the system, outside XAML, so it is set after the next composition frame; a dialog closed by then stays undimmed.
+    /// </summary>
+    private const int CaptionDimFrames = 3;
+
+    private void DimCaptionButtonsWhenDrawn(Func<bool> stillUp)
+    {
+        // Rendering is raised before XAML builds a frame, not after it is on screen, while the system title bar repaints
+        // at once: dimming on the first tick ran 1-2 frames ahead of the scrim in 6 of 12 rounds (.100, 60f171f9e). The
+        // third tick comes two frames after the one holding the scrim, covering both.
+        var ticks = 0;
+        EventHandler<object>? wait = null;
+        wait = (_, _) =>
+        {
+            if (++ticks < CaptionDimFrames) return;
+            Microsoft.UI.Xaml.Media.CompositionTarget.Rendering -= wait;
+            if (stillUp()) DimCaptionButtons(true);
+        };
+        Microsoft.UI.Xaml.Media.CompositionTarget.Rendering += wait;
+    }
+
     private void ModalPrimary_Click(object sender, RoutedEventArgs e) => SubmitModal(InputState(ModalPrimary));
 
     /// <summary>Run when the Cancel button itself is pressed (not Escape); cleared when the modal closes.</summary>
@@ -3933,6 +4165,7 @@ public sealed partial class MainWindow : Window
 
     private void SubmitModal(FocusState how)
     {
+        ConnectTrace($"modal-submit how={how}");
         if (_modalValidate is not null && !_modalValidate()) return; // stay open; the form says what is missing
         CloseModal(true, how);
     }
@@ -3951,6 +4184,11 @@ public sealed partial class MainWindow : Window
             // PasswordBox too: the connect sheet's main field is one, and Enter there should connect.
             // Single-line fields only: Enter in a multi-line field (Notes) is a new line, not Save.
             case VirtualKey.Enter when e.OriginalSource is PasswordBox or TextBox { AcceptsReturn: false }:
+                ConnectTrace($"modal-enter source={e.OriginalSource.GetType().Name} repeat={e.KeyStatus.RepeatCount} wasDown={e.KeyStatus.WasKeyDown} armed={_modalEnterArmed} handled={e.Handled}");
+                // The key-down that opened this sheet: WinUI raises its bubbling KeyDown after the preview handler, from the
+                // element focused by then (this sheet's field), so it arrives here (trace: preview-enter LibraryRow, then
+                // modal-enter PasswordBox 20 ms later, no second preview). It never submits the sheet it opened.
+                if (!_modalEnterArmed || e.KeyStatus.WasKeyDown) { e.Handled = true; break; }
                 SubmitModal(FocusState.Keyboard);
                 e.Handled = true;
                 break;

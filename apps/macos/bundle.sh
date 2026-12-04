@@ -38,6 +38,11 @@ if grep -q "ui-log.txt" "$BIN"; then echo "REFUSED: $BIN has the UI test driver 
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Frameworks" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/Gantry"
+# The full symbol table, kept beside the app (not in it) for symbolicating crash reports: the app's copy is
+# stripped of local symbols for start-up speed (strip-release.sh, V13-SPEED-FIX-MAC).
+rm -rf "${APP%.app}.dSYM"
+dsymutil "$BIN" -o "${APP%.app}.dSYM"
+sh ./strip-release.sh "$APP/Contents/MacOS/Gantry"
 cp "$DYLIB" "$APP/Contents/Frameworks/"
 if [ "$HAVE_HELPER" = 1 ]; then
   mkdir -p "$APP/Contents/Helpers"

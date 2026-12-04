@@ -114,8 +114,8 @@ public sealed partial class SettingsClient : IDisposable
         "window-tones",
         // LOG-ERRCODES: Detailed logging (MainWindow.DetailedLog.cs).
         "detailed-log",
-        // The Windows Hello vault gate (MainWindow.Hello.cs). No "touch-id-library-unlock": that is macOS only.
-        "vault-open-confirm",
+        // No "vault-open-confirm": its consent-only Windows Hello gate was removed (V13-HELLO-KEY, owner 2026-12-03);
+        // Hello is key-bound per library instead. No "touch-id-library-unlock": that is macOS only.
         // Settings › Security › Allow Telnet, confirmed once when turned on (B7, MainWindow.TelnetSerial.cs).
         "allow-telnet",
         // SecretClipboard clears a copied password after this setting's time (A3-S1).

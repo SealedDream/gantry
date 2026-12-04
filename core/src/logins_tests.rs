@@ -164,7 +164,7 @@ fn logins_round_trip_and_old_files_load() {
     assert_eq!(back.logins, vec![Uuid::nil()]);
 }
 
-// --- A1-CORE-01: login scope and identity (audit/fable-review/A1_CREDENTIAL_DESIGN.md) ---------
+// --- A1-CORE-01: login scope and identity (docs/specs/A1_CREDENTIAL_DESIGN.md) ---------
 
 fn add_folder(doc: &mut Document, parent: Option<Uuid>, name: &str) -> Uuid {
     let f = folder(name);

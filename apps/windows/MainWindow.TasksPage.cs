@@ -9,15 +9,15 @@ using Microsoft.UI.Xaml.Media;
 
 namespace Bastion.Shell;
 
-// Tasks page, design C (Native Mac TasksPage.swift, #1158): one card per task with its command, scope and last result,
+// Tasks page, design C (Native Mac TasksPage.swift, #1158): one row per task (V13-WIN-TASKS, was a card) with its command, scope and last result,
 // Run (saved scope, else pick), Run on… and More (Edit, Favourite, Delete). Hooks attached to folders and connections are
 // listed below. Ad-hoc commands go through Run Command… (Run Command on Hosts). The last result is a tally only.
 public sealed partial class MainWindow
 {
-    private const double TaskCardMinWidth = 260;
     private string _taskFilter = "";
+    /// <summary>A long task name truncates here so the command keeps most of the row.</summary>
+    private const double TaskNameMaxWidth = 240;
     private const double HookWhenWidth = 140;
-    private const string TaskMonoFont = "Cascadia Mono, Consolas";
     private const uint TaskExampleTimeoutSecs = 30;
 
     /// <summary>Built-in quick checks offered while the library has none of them (SSH, 30 s, trusted after save).</summary>
@@ -38,23 +38,34 @@ public sealed partial class MainWindow
         var ordered = all.Where(t => !t.Builtin).OrderByDescending(t => t.Favorite).ThenBy(t => t.Name, StringComparer.CurrentCultureIgnoreCase).ToList();
         var content = new StackPanel { Spacing = Ui.Double("Space12") };
         if (ordered.Count == 0) content.Children.Add(Ui.Text("No saved tasks. Add the examples or create one.", "BodySecondaryTextStyle"));
-        var built = ordered.Select(t => (Card: TaskCard(t), Task: t)).ToList();
-        List<Border> Shown() => built.Where(c => FilterMatches(_taskFilter, c.Task.Name, c.Task.Program, string.Join(' ', c.Task.Args), TaskSummary(c.Task))).Select(c => c.Card).ToList();
-        var cards = new ItemsRepeater
+        var built = ordered.Select(t => (Row: TaskRow(t), Task: t)).ToList();
+        // V13-WIN-TASKS: one dense row per task across the sheet's full width (was fixed-width five-line cards that left
+        // half the sheet empty). Rows sit in one stroked group, as GroupedRows (Settings).
+        var rows = new StackPanel();
+        AutomationProperties.SetName(rows, "Tasks");
+        void Fill()
         {
-            Layout = new UniformGridLayout
-            {
-                MinItemWidth = TaskCardMinWidth, MinColumnSpacing = Ui.Double("Space8"), MinRowSpacing = Ui.Double("Space8"),
-                ItemsStretch = UniformGridLayoutItemsStretch.Fill,
-            },
-            ItemsSource = Shown(),
+            rows.Children.Clear();
+            foreach (var (row, task) in built)
+                if (FilterMatches(_taskFilter, task.Name, task.Program, string.Join(' ', task.Args), TaskSummary(task))) rows.Children.Add(row);
+            for (var i = 0; i < rows.Children.Count; i++)
+                ((Border)rows.Children[i]).BorderThickness = new Thickness(0, i == 0 ? 0 : 1, 0, 0);
+        }
+        Fill();
+        var list = new Border
+        {
+            BorderThickness = new Thickness(1),
+            Background = Ui.Brush(RootGrid, "DialogCommandBackgroundBrush"),
+            BorderBrush = Ui.Brush(RootGrid, "DialogStrokeBrush"),
+            CornerRadius = Ui.Radius("RadiusLarge"),
+            Child = rows,
+            Visibility = ordered.Count == 0 ? Visibility.Collapsed : Visibility.Visible,
         };
-        AutomationProperties.SetName(cards, "Tasks");
         var actions = TaskPageActions(all);
-        actions.Children.Insert(0, ListFilterBox(_taskFilter, "Name or command", f => { _taskFilter = f; cards.ItemsSource = Shown(); }));
-        content.Children.Add(cards);
+        actions.Children.Insert(0, ListFilterBox(_taskFilter, "Name or command", f => { _taskFilter = f; Fill(); }));
+        content.Children.Add(list);
         content.Children.Add(TaskHooksSection(all));
-        ShowSheet("Tasks", content, meta: actions, wide: true);
+        ShowSheet("Tasks", content, meta: actions, wide: true, fullWidth: true);
     }
 
     private StackPanel TaskPageActions(List<TaskDto> all)
@@ -81,52 +92,68 @@ public sealed partial class MainWindow
         return b;
     }
 
-    private Border TaskCard(TaskDto t)
+    /// <summary>
+    /// One task row, the Mac card's information in its order: name (★), runs on; the command in mono; scope and last result;
+    /// Run, Run on… and More at the right. Two text lines per task instead of five.
+    /// </summary>
+    private Border TaskRow(TaskDto t)
     {
         var scope = LoadTaskScope(t);
         var last = TaskLastResultStore.Load(TaskStoreKey.For(_library, t.Id));
         var commandText = t.Builtin ? TaskSummary(t) : string.Join(' ', new[] { t.Program }.Concat(t.Args));
-        var command = new TextBlock { Text = commandText, FontFamily = new FontFamily(TaskMonoFont), TextTrimming = TextTrimming.CharacterEllipsis, IsTextSelectionEnabled = true };
+        var command = new TextBlock { Text = commandText, FontFamily = Ui.Mono(), FontSize = Ui.Double("MonoFontSize"), TextTrimming = TextTrimming.CharacterEllipsis, IsTextSelectionEnabled = true };
         ToolTipService.SetToolTip(command, commandText);
-        var card = new Border
+        var lastText = last is null ? "Not run yet" : $"{last.Summary} · {RelativeTime(last.At)}";
+        var detail = new Grid { ColumnSpacing = Ui.Double("Space12") };
+        detail.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        detail.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        var scopeLine = CardLine(TaskScopeText(scope));
+        var lastLine = CardLine(lastText);
+        Grid.SetColumn(lastLine, 1);
+        detail.Children.Add(scopeLine);
+        detail.Children.Add(lastLine);
+        var text = new StackPanel { Spacing = Ui.Double("Space4"), VerticalAlignment = VerticalAlignment.Center, Children = { TaskRowHead(t, command), detail } };
+        var buttons = TaskRowButtons(t, scope is not null);
+        var grid = new Grid { ColumnSpacing = Ui.Double("Space12") };
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        Grid.SetColumn(buttons, 1);
+        grid.Children.Add(text);
+        grid.Children.Add(buttons);
+        var row = new Border
         {
-            Padding = new Thickness(Ui.Double("Space8")),
-            BorderThickness = new Thickness(1),
-            // Design audit U66: a surface and a stroke that differ from the sheet in both themes (Fluent's card stroke
-            // vanished on the dark sheet, so the tasks floated with no grouping).
-            Background = Ui.Brush(RootGrid, "DialogCommandBackgroundBrush"),
+            Padding = new Thickness(Ui.Double("Space12"), Ui.Double("Space8"), Ui.Double("Space8"), Ui.Double("Space8")),
             BorderBrush = Ui.Brush(RootGrid, "DialogStrokeBrush"),
-            CornerRadius = new CornerRadius(Ui.Double("Space4")),
-            Child = new StackPanel
-            {
-                Spacing = Ui.Double("Space4"),
-                Children =
-                {
-                    TaskCardHead(t), command, CardLine(TaskScopeText(scope)),
-                    CardLine(last is null ? "Not run yet" : $"{last.Summary} · {RelativeTime(last.At)}"), TaskCardButtons(t, scope is not null),
-                },
-            },
+            Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent), // the whole row takes the right-click
+            Child = grid,
         };
-        AutomationProperties.SetName(card, "Task " + t.Name);
-        AttachTaskMenu(card, t);
-        return card;
+        AutomationProperties.SetName(row, "Task " + t.Name);
+        AttachTaskMenu(row, t);
+        return row;
     }
 
-    private static Grid TaskCardHead(TaskDto t)
+    /// <summary>Name (★) and runs-on, then the command filling the rest of the line.</summary>
+    private static Grid TaskRowHead(TaskDto t, TextBlock command)
     {
         var title = Ui.Text(t.Name + (t.Favorite ? " ★" : ""), "BodyStrongTextStyle");
         title.TextTrimming = TextTrimming.CharacterEllipsis;
+        title.MaxWidth = TaskNameMaxWidth;
+        ToolTipService.SetToolTip(title, t.Name); // the full name when it is cut
         var runs = Ui.Text(t.Builtin ? "Built-in" : t.RunOn == "ssh" ? "SSH" : "This PC", "CaptionSecondaryTextStyle");
+        command.VerticalAlignment = runs.VerticalAlignment = title.VerticalAlignment = VerticalAlignment.Center;
         var head = new Grid { ColumnSpacing = Ui.Double("Space8") };
-        head.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        head.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         Grid.SetColumn(runs, 1);
+        Grid.SetColumn(command, 2);
         head.Children.Add(title);
         head.Children.Add(runs);
+        head.Children.Add(command);
         return head;
     }
 
-    private Grid TaskCardButtons(TaskDto t, bool hasScope)
+    private StackPanel TaskRowButtons(TaskDto t, bool hasScope)
     {
         var run = new Button { Content = "Run", Style = Ui.Style("AccentButtonStyle") };
         AutomationProperties.SetName(run, "Run task " + t.Name);
@@ -138,15 +165,7 @@ public sealed partial class MainWindow
         var more = new Button { Content = Ui.Icon("GlyphMore", "IconSize"), Style = Ui.Style("SubtleButtonStyle"), Flyout = TaskCardMenu(t) };
         AutomationProperties.SetName(more, "More for " + t.Name);
         ToolTipService.SetToolTip(more, "More");
-        var buttons = new Grid { ColumnSpacing = Ui.Double("Space8") };
-        foreach (var w in new[] { GridLength.Auto, GridLength.Auto, new GridLength(1, GridUnitType.Star), GridLength.Auto })
-            buttons.ColumnDefinitions.Add(new ColumnDefinition { Width = w });
-        Grid.SetColumn(runOn, 1);
-        Grid.SetColumn(more, 3);
-        buttons.Children.Add(run);
-        buttons.Children.Add(runOn);
-        buttons.Children.Add(more);
-        return buttons;
+        return new StackPanel { Orientation = Orientation.Horizontal, Spacing = Ui.Double("Space8"), VerticalAlignment = VerticalAlignment.Center, Children = { run, runOn, more } };
     }
 
     private static TextBlock CardLine(string text)
@@ -244,7 +263,7 @@ public sealed partial class MainWindow
     private StackPanel TaskHooksSection(List<TaskDto> tasks)
     {
         var section = new StackPanel { Spacing = Ui.Double("Space4") };
-        section.Children.Add(Ui.Text("Hooks", "BodyStrongTextStyle"));
+        section.Children.Add(Ui.Text("Hooks", "SectionHeaderTextStyle"));
         var rows = new List<(string When, string What, string Owner)>();
         void Walk(IEnumerable<TreeItem> items)
         {

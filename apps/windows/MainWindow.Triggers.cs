@@ -118,8 +118,11 @@ public sealed partial class MainWindow
             AutomationProperties.SetName(alerts, text);
         }
 
+        Button? headerMore = null; // the title row's Import/Export "…": hidden while a trigger is being edited
+
         void ShowEdit(TriggerDto? t)
         {
+            if (headerMore is not null) headerMore.Visibility = Visibility.Collapsed;
             editor.Load(t);
             SetStatus("");
             listView.Visibility = Visibility.Collapsed;
@@ -130,6 +133,7 @@ public sealed partial class MainWindow
         {
             editView.Visibility = Visibility.Collapsed;
             listView.Visibility = Visibility.Visible;
+            if (headerMore is not null) headerMore.Visibility = Visibility.Visible;
         }
 
         TriggerDto? Selected() => list.SelectedIndex >= 0 && list.SelectedIndex < all.Count ? all[list.SelectedIndex] : null;
@@ -213,21 +217,17 @@ public sealed partial class MainWindow
         export.Click += (_, _) => _ = ExportAsync();
         var more = new Button { Flyout = new MenuFlyout { Items = { import, export } } }.Quiet("GlyphMore", "More: Import, Export");
         AutomationProperties.SetName(more, "More trigger actions");
+        headerMore = more;
 
         // U37: with no triggers the empty state's Add Trigger… is the one add action; the list tools show only with a list.
-        // "…" (Import, Export) stays, so a set of triggers can be imported into an empty list.
+        // V13-WIN-TASKS: "…" (Import, Export) sits in the dialog header beside the title, so an empty list can still
+        // import without the button floating under the empty state.
         tools.Children.Add(add);
         tools.Children.Add(remove);
         tools.Children.Add(edit);
-        var bar = new Grid();
-        bar.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        bar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        bar.Children.Add(tools);
-        Grid.SetColumn(more, 1);
-        bar.Children.Add(more);
         listView.Children.Add(empty);
         listView.Children.Add(list);
-        listView.Children.Add(bar);
+        listView.Children.Add(tools);
         listView.Children.Add(alerts);
         editView.Children.Add(editor.Body);
         editView.Children.Add(new StackPanel
@@ -242,7 +242,7 @@ public sealed partial class MainWindow
         var redraw = new DispatcherTimer { Interval = TriggerPollInterval };
         redraw.Tick += (_, _) => ShowAlerts();
         redraw.Start();
-        try { await ShowModal("Triggers", body, primary: "Done", cancel: null, wide: true); }
+        try { await ShowModal("Triggers", body, primary: "Done", cancel: null, wide: true, header: more); }
         finally { redraw.Stop(); }
     }
 
@@ -282,7 +282,7 @@ internal sealed class TriggerEditor
     private const double OptionWidth = 120;
 
     private readonly TextBox _name = new() { Header = "Name" };
-    private readonly TextBox _pattern = new() { Header = "Pattern (regular expression)", FontFamily = new Microsoft.UI.Xaml.Media.FontFamily("Cascadia Mono, Consolas") };
+    private readonly TextBox _pattern = new() { Header = "Pattern (regular expression)", FontFamily = Ui.Mono() };
     private readonly CheckBox _ignoreCase = new() { Content = "Ignore case" };
     private readonly CheckBox _enabled = new() { Content = "On", IsChecked = true };
     private readonly TextBox _fg = new() { Header = "Text colour", PlaceholderText = "#RRGGBB", Margin = new Thickness(0, 0, 8, 0) };

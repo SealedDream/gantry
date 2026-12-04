@@ -30,7 +30,7 @@ public sealed record FolderDto(string Id, string Name, List<FolderDto> Folders, 
 internal static partial class Native
 {
     private const string Lib = "bastion_cabi";
-    internal const uint ExpectedAbiVersion = 155;
+    internal const uint ExpectedAbiVersion = 158;
 
     [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
     internal static extern uint bastion_abi_version();

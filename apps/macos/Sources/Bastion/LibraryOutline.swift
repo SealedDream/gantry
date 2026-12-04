@@ -171,6 +171,10 @@ struct LibraryOutline: NSViewRepresentable {
         private var roots: [OutlineNode] = []
         /// True while expansion or selection is applied programmatically, so it is not written back as user intent.
         private var restoring = false
+        /// Inside `reload`: it expands thousands of rows, each posting a notification. The per-row
+        /// cell refresh and content publish wait for its end (one pass over the visible rows), ~5 ms
+        /// of a filter keystroke (V13-SPEED-FIX-MAC-2). Plugin rows still act on each expansion.
+        private var inReload = false
         private var renamingId: String? { didSet { AutoDock.shared.renaming = renamingId != nil } }
 
         init(commands: Commands) { self.commands = commands }
@@ -185,21 +189,29 @@ struct LibraryOutline: NSViewRepresentable {
             // So does a session row (its target is its connection, which would win otherwise).
             let selectedMirror = (outline.item(atRow: outline.selectedRow) as? OutlineNode).flatMap { $0.isFavoriteMirror || $0.session != nil ? $0.rowId : nil }
             let tb = CFAbsoluteTimeGetCurrent()
-            if !filter.isEmpty { FilterKeys.prepare(tree, version: treeVersion) }
+            if !filter.isEmpty { FilterKeys.prepare(tree, version: treeVersion) } else { FilterKeys.prepareInBackground(tree, version: treeVersion) }
             let built = tree.map { OutlineNode.build(tree: $0, filter: filter, tasks: tasks, sessions: sessionRows, dynamic: dynamic, plugin: plugin) } ?? []
             lastBuildMs = (CFAbsoluteTimeGetCurrent() - tb) * 1000
             restoring = true
+            inReload = true
             // Folders whose content is the same as last time are skipped whole by the patch (a
             // library edit changes one branch); only when the rows are built from the same
             // filter, sessions and tasks, which also shape a folder's rows.
-            let canSkip = filter == builtFilter && sessionRows == builtSessions && tasks == builtTasks && dynamic == builtDynamic && plugin == builtPlugin
+            let sameInputs = sessionRows == builtSessions && tasks == builtTasks && dynamic == builtDynamic && plugin == builtPlugin
+            let canSkip = filter == builtFilter && sameInputs
+            // Only the filter changed: both lists are filters of the same rows in the same order, so
+            // the order check (a set per level over 5,000 rows, ~7 ms) cannot fail (V13-SPEED-FIX-MAC-2).
+            let filterOnly = sameInputs && treeVersion == builtTreeVersion
             builtFilter = filter; builtSessions = sessionRows; builtTasks = tasks; builtDynamic = dynamic; builtPlugin = plugin
-            if diff, Self.sameOrder(old: roots, new: built, canSkip: canSkip) {
+            builtTreeVersion = treeVersion
+            if diff, filterOnly || Self.sameOrder(old: roots, new: built, canSkip: canSkip) {
                 outline.beginUpdates()
                 changedRows = []
                 expandabilityChanged = []
                 skipUnchanged = canSkip
+                contentKept = filterOnly
                 roots = merge(parent: nil, old: roots, new: built)
+                contentKept = false
                 // Same expansion as a rebuild: sections open, then every folder with a filter or
                 // the saved state without one. Rows already expanded cost nothing here.
                 if filter.isEmpty {
@@ -210,15 +222,19 @@ struct LibraryOutline: NSViewRepresentable {
                 }
                 expandSessionParents(roots)
                 outline.endUpdates()
+                refreshChevrons()
                 refreshDisclosures(expandabilityChanged)
                 expandabilityChanged = []
                 refreshRowViews(changedRows)
                 changedRows = []
+                inReload = false
+                refreshVisibleRows()
                 restoring = false
                 indexConnections()
                 lastDataMs = (CFAbsoluteTimeGetCurrent() - tb) * 1000 - lastBuildMs
                 lastExpandMs = 0
                 restoreSelection(selected, mirror: selectedMirror)
+                publishContent()
                 return
             }
             roots = built
@@ -237,10 +253,21 @@ struct LibraryOutline: NSViewRepresentable {
             }
             expandSessionParents(roots)
             outline.endUpdates()
+            refreshChevrons()
+            inReload = false
+            refreshVisibleRows()
             restoring = false
             indexConnections()
             lastExpandMs = (CFAbsoluteTimeGetCurrent() - tb) * 1000 - lastBuildMs
             restoreSelection(selected, mirror: selectedMirror)
+            publishContent()
+        }
+
+        /// V13-TREE-150: the open rows' height and one row's height, for the sidebar's tree floor (SidebarFit.treeFloor).
+        func publishContent() {
+            guard let outline else { return }
+            let rows = CGFloat(outline.numberOfRows), h = outline.rowHeight + outline.intercellSpacing.height
+            LibraryTreeContent.shared.update(rowHeight: h, contentHeight: rows * h, filtering: !filter.isEmpty)
         }
 
         private func restoreSelection(_ selected: String?, mirror selectedMirror: String?) {
@@ -260,6 +287,12 @@ struct LibraryOutline: NSViewRepresentable {
         /// Returns the children `parent` now has.
         private func merge(parent: OutlineNode?, old: [OutlineNode], new: [OutlineNode]) -> [OutlineNode] {
             guard let outline else { return new }
+            // The same rows as before (most levels of a filter change): nothing to insert or remove,
+            // so no id sets or lookups; only the rows' content is taken over below.
+            if old.count == new.count, zip(old, new).allSatisfy({ $0.rowId == $1.rowId }) {
+                takeContent(old, from: new)
+                return old
+            }
             let oldById = Dictionary(old.map { ($0.rowId, $0) }, uniquingKeysWith: { a, _ in a })
             let newIds = Set(new.map(\.rowId))
             let removed = IndexSet(old.indices.filter { !newIds.contains(old[$0].rowId) })
@@ -275,20 +308,29 @@ struct LibraryOutline: NSViewRepresentable {
                 outline.insertItems(at: inserted, inParent: parent, withAnimation: [])
             }
             setChildren(parent, result)
+            takeContent(result, from: new)
+            return result
+        }
+
+        /// Kept rows take the fresh rows' content and children (`merge` below them).
+        private func takeContent(_ result: [OutlineNode], from new: [OutlineNode]) {
             for (node, fresh) in zip(result, new) where node !== fresh {
                 // Same folder content: its row and every row below it are unchanged.
                 if skipUnchanged, Self.sameFolder(node, fresh) { continue }
                 // A kept row takes the fresh content (a new name, count or colour); changed rows on
                 // screen are redrawn after the patch.
-                if !Self.sameContent(node.kind, fresh.kind) { changedRows.append(node) }
-                node.kind = fresh.kind
+                // Only the filter changed: rows are built from the same tree and inputs, so a kept
+                // row's content is the same (copying and comparing it was most of `merge`).
+                if !contentKept {
+                    if !Self.sameContent(node.kind, fresh.kind) { changedRows.append(node) }
+                    node.kind = fresh.kind
+                }
                 let hadChildren = !node.children.isEmpty
                 node.children = merge(parent: node, old: node.children, new: fresh.children)
                 // NSOutlineView keeps a row's disclosure state until the row is reloaded: a folder that
                 // lost its last row kept an open chevron (PARITY-B11, audit row 71).
                 if hadChildren != !node.children.isEmpty { expandabilityChanged.append(node) }
             }
-            return result
         }
 
         /// The patch's state: rows whose content changed, and whether unchanged folders are skipped.
@@ -296,8 +338,11 @@ struct LibraryOutline: NSViewRepresentable {
         /// Rows that gained their first or lost their last child in this patch.
         private var expandabilityChanged: [OutlineNode] = []
         private var skipUnchanged = false
+        /// This patch only changes the filter: kept rows keep their content.
+        private var contentKept = false
         /// What the current rows were built from.
         private var builtFilter = ""
+        private var builtTreeVersion = -1
         private var builtSessions = SessionRows()
         private var builtTasks: [TaskView] = []
         private var builtDynamic = DynamicRows()
@@ -312,7 +357,9 @@ struct LibraryOutline: NSViewRepresentable {
         /// Whether a row would draw the same.
         static func sameContent(_ a: OutlineNode.Kind, _ b: OutlineNode.Kind) -> Bool {
             switch (a, b) {
-            case let (.folder(x), .folder(y)): return x == y
+            // A folder row draws its name, its colour (by id) and its connection count: comparing the
+            // whole subtree here made every folder row cost its subtree (V13-SPEED-FIX-MAC-2).
+            case let (.folder(x), .folder(y)): return x.id == y.id && x.name == y.name && x.connectionCount == y.connectionCount
             case let (.connection(x), .connection(y)): return x == y
             case let (.group(x), .group(y)): return x == y
             case (.tasks, .tasks): return true
@@ -394,6 +441,8 @@ struct LibraryOutline: NSViewRepresentable {
             restoring = true
             refreshDisclosures(expandabilityChanged)
             restoring = false
+            // Expansions inside the patch skipped the per-row chevron redraw (`restoring`).
+            refreshChevrons()
             expandabilityChanged = []
             refreshRowViews(changedRows)
             changedRows = []
@@ -436,6 +485,8 @@ struct LibraryOutline: NSViewRepresentable {
             for node in nodes where outline.row(forItem: node) >= 0 {
                 if node.children.isEmpty, outline.isItemExpanded(node) { outline.collapseItem(node) }
                 outline.reloadItem(node, reloadChildren: false)
+                let row = outline.row(forItem: node)
+                if row >= 0 { (outline.rowView(atRow: row, makeIfNecessary: false) as? AccentRowView)?.refreshChevron() }
             }
         }
 
@@ -517,7 +568,18 @@ struct LibraryOutline: NSViewRepresentable {
 
         // MARK: Sessions (UI-05)
 
-        private func indexConnections() {
+        /// The rows changed: the connection index is rebuilt when next needed (sessions, reveal), not
+        /// on every filter keystroke (a walk of 5,000 rows, ~5 ms; V13-SPEED-FIX-MAC-2).
+        private func indexConnections() { connectionIndexStale = true }
+        private var connectionIndexStale = true
+
+        private func connectionNode(_ id: String) -> OutlineNode? {
+            if connectionIndexStale { buildConnectionIndex() }
+            return connectionNodes[id]
+        }
+
+        private func buildConnectionIndex() {
+            connectionIndexStale = false
             var index: [String: OutlineNode] = [:]
             func walk(_ nodes: [OutlineNode]) {
                 for n in nodes {
@@ -564,7 +626,7 @@ struct LibraryOutline: NSViewRepresentable {
             restoring = true
             outline.beginUpdates()
             for id in Set(old.byConnection.keys).union(new.byConnection.keys) where old.rows(for: id) != new.rows(for: id) {
-                guard let node = connectionNodes[id], case .connection(let c) = node.kind else { continue }
+                guard let node = connectionNode(id), case .connection(let c) = node.kind else { continue }
                 var fresh = OutlineNode.sessionNodes(new.rows(for: id), parent: c)
                 if plugin.types.contains(c.protocol) {
                     fresh += OutlineNode.pluginNodes(plugin.rows(for: c.id) ?? [PluginSidebarModel.placeholder(c.id)], parent: c.id)
@@ -574,6 +636,8 @@ struct LibraryOutline: NSViewRepresentable {
             if old.other != new.other { syncOther(new.other) }
             outline.endUpdates()
             restoring = false
+            // A connection that gained or lost its sessions opened or closed inside `restoring`.
+            refreshChevrons()
             announceFailures(old: old, new: new)
             lastSessionMs = (CFAbsoluteTimeGetCurrent() - t0) * 1000
         }
@@ -706,8 +770,32 @@ struct LibraryOutline: NSViewRepresentable {
 
         // MARK: Expansion
 
-        func outlineViewItemDidExpand(_ notification: Notification) { persist(notification, expanded: true) }
-        func outlineViewItemDidCollapse(_ notification: Notification) { persist(notification, expanded: false) }
+        func outlineViewItemDidExpand(_ notification: Notification) {
+            if inReload, (notification.userInfo?["NSObject"] as? OutlineNode)?.pluginItem == nil { return }
+            redrawChevron(notification); persist(notification, expanded: true); publishContent()
+        }
+        func outlineViewItemDidCollapse(_ notification: Notification) {
+            if inReload, (notification.userInfo?["NSObject"] as? OutlineNode)?.pluginItem == nil { return }
+            redrawChevron(notification); persist(notification, expanded: false); publishContent()
+        }
+
+        /// The row draws its own chevron (`AccentRowView`): it turns with the row's expansion.
+        private func redrawChevron(_ notification: Notification) {
+            // A reload expands thousands of rows; it refreshes the visible chevrons once at its end.
+            guard !restoring, let outline, let item = notification.userInfo?["NSObject"] else { return }
+            let row = outline.row(forItem: item)
+            if row >= 0 { (outline.rowView(atRow: row, makeIfNecessary: false) as? AccentRowView)?.refreshChevron() }
+        }
+
+        /// The rows on screen show their rows' expansion (after a reload, which skips the per-row redraw).
+        private func refreshChevrons() {
+            outline?.enumerateAvailableRowViews { row, _ in (row as? AccentRowView)?.refreshChevron() }
+        }
+
+        /// A reused row view draws the chevron of its new row.
+        func outlineView(_ outlineView: NSOutlineView, didAdd rowView: NSTableRowView, forRow row: Int) {
+            (rowView as? AccentRowView)?.refreshChevron()
+        }
 
         /// Folders expanded or collapsed this runloop turn, saved together: an Option-click
         /// sends one notification per folder in the subtree, and each save writes the state file.
@@ -962,7 +1050,7 @@ struct LibraryOutline: NSViewRepresentable {
 
         /// Select the session row's library connection.
         func revealConnection(_ id: String) {
-            guard let outline, let node = connectionNodes[id] else { return }
+            guard let outline, let node = connectionNode(id) else { return }
             select(id, force: true)
             let row = outline.row(forItem: node)
             if row >= 0 { outline.selectRowIndexes([row], byExtendingSelection: false) }
@@ -1189,6 +1277,42 @@ final class KeyOutlineView: NSOutlineView {
     private(set) var menuRow = -1
     private var claimedLaunchFocus = false
 
+    // MARK: Chevrons (V13-SPEED-FIX-MAC-2)
+    // AppKit made, attached and laid out a disclosure button for every row view it added: about a
+    // third of a filter keystroke at 5,000 connections. The row view draws AppKit's own disclosure
+    // art instead (`ChevronView`), in the place AppKit would draw it, and a
+    // click there toggles the row as the button did. ←/→ and ⌥ work as before (NSOutlineView).
+
+    /// No frame for AppKit's button, so it makes none.
+    override func frameOfOutlineCell(atRow row: Int) -> NSRect { .zero }
+
+    /// Where AppKit would put the row's disclosure button (zero for a row that has none).
+    func chevronFrame(atRow row: Int) -> NSRect { super.frameOfOutlineCell(atRow: row) }
+
+    /// Opens or closes the row, as a click on AppKit's button does (⌥: the whole subtree).
+    func toggleChevron(atRow row: Int, all: Bool) {
+        guard let item = item(atRow: row), isExpandable(item) else { return }
+        if isItemExpanded(item) { collapseItem(item, collapseChildren: all) } else { expandItem(item, expandChildren: all) }
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        let row = self.row(at: point)
+        // Control-click is the context menu (super shows it), as on AppKit's button.
+        if row >= 0, togglesChevron(event, atRow: row, point: point) {
+            // AppKit's button gave the outline the keyboard too.
+            window?.makeFirstResponder(self)
+            toggleChevron(atRow: row, all: event.modifierFlags.contains(.option))
+            return
+        }
+        super.mouseDown(with: event)
+    }
+
+    /// A plain or ⌥ click in the chevron's frame toggles; control-click is left to the context menu.
+    func togglesChevron(_ event: NSEvent, atRow row: Int, point: NSPoint) -> Bool {
+        !event.modifierFlags.contains(.control) && chevronFrame(atRow: row).contains(point)
+    }
+
     /// The library has the keyboard when its window opens, as in the Classic header: the Compact
     /// header's "Search or connect" field came first in the key loop and took it, so ↓ and Return
     /// at launch went to the field (HEADER-A regression; p1-web). ⌥⌘F still focuses the field.
@@ -1255,16 +1379,96 @@ final class AccentRowView: NSTableRowView {
         didSet { if isSelected { needsDisplay = true } }
     }
 
+    private var outline: KeyOutlineView? { superview as? KeyOutlineView }
+    /// How far above the name's baseline AppKit centres its disclosure art (points; the art is not scaled by zoom).
+    private static let chevronAboveBaseline: CGFloat = 4
+
+    /// The row's chevron frame in this view (zero when the row has none).
+    private var chevronRect: NSRect {
+        guard let outline else { return .zero }
+        let row = outline.row(for: self)
+        guard row >= 0 else { return .zero }
+        let f = outline.chevronFrame(atRow: row)
+        guard !f.isEmpty else { return .zero }
+        var r = convert(f, from: outline)
+        // AppKit's button fills this frame but draws its art on the name's baseline: the art's middle
+        // is `chevronAboveBaseline` above it at every zoom (measured on AppKit's own button, 75–200 %).
+        // Centred in the frame it sat 1 pt low at 75 % and up to 6 pt high at 200 %.
+        if let cell = outline.view(atColumn: 0, row: row, makeIfNecessary: false) as? NSTableCellView, let name = cell.textField {
+            let baseline = convert(NSPoint(x: 0, y: name.firstBaselineOffsetFromTop), from: name).y
+            r.origin.y = baseline - Self.chevronAboveBaseline - r.height / 2
+        }
+        return r
+    }
+
+    /// A plain view, not a control: no Auto Layout or control set-up per row (V13-SPEED-FIX-MAC-2).
+    /// Internal for the UI driver (`chevron-check`).
+    lazy var chevron: ChevronView = {
+        let v = ChevronView()
+        addSubview(v)
+        return v
+    }()
+
+    /// Places and redraws the chevron for the row this view now shows.
+    func refreshChevron() {
+        guard let outline else { return }
+        let row = outline.row(for: self)
+        guard row >= 0, let item = outline.item(atRow: row), outline.isExpandable(item) else {
+            if chevron.isHidden == false { chevron.isHidden = true }
+            return
+        }
+        let rect = chevronRect
+        chevron.isHidden = rect.isEmpty
+        if chevron.frame != rect { chevron.frame = rect }
+        chevron.controlSize = outline.controlSize
+        chevron.isOpen = outline.isItemExpanded(item)
+        chevron.style = interiorBackgroundStyle
+        chevron.needsDisplay = true
+    }
+
+    override func layout() {
+        super.layout()
+        // Placed again when the cell has laid out its name (OutlineCell.layout calls refreshChevron):
+        // forcing the cell's layout here cost ~9 ms per filter keystroke.
+        refreshChevron()
+    }
+
+    // VoiceOver: the disclosure triangle AppKit's button gave each expandable row.
+    private lazy var chevronElement = ChevronAccessibilityElement(row: self)
+
+    override func accessibilityChildren() -> [Any]? {
+        var children = super.accessibilityChildren() ?? []
+        if let outline, case let row = outline.row(for: self), row >= 0, let item = outline.item(atRow: row), outline.isExpandable(item) {
+            children.insert(chevronElement, at: 0)
+        }
+        return children
+    }
+
+    func chevronState() -> (frame: NSRect, open: Bool)? {
+        guard let outline, let window else { return nil }
+        let row = outline.row(for: self)
+        guard row >= 0, let item = outline.item(atRow: row), outline.isExpandable(item) else { return nil }
+        let screen = window.convertToScreen(convert(chevronRect, to: nil))
+        return (screen, outline.isItemExpanded(item))
+    }
+
+    func pressChevron() {
+        guard let outline else { return }
+        let row = outline.row(for: self)
+        if row >= 0 { outline.toggleChevron(atRow: row, all: false) }
+    }
+
     override var isSelected: Bool {
-        didSet { if isSelected != oldValue { needsDisplay = true; applyTextStyle() } }
+        didSet { if isSelected != oldValue { needsDisplay = true; applyTextStyle(); refreshChevron() } }
     }
 
     override var isEmphasized: Bool {
-        didSet { if isEmphasized != oldValue { needsDisplay = true; applyTextStyle() } }
+        didSet { if isEmphasized != oldValue { needsDisplay = true; applyTextStyle(); refreshChevron() } }
     }
 
     override func didAddSubview(_ subview: NSView) {
         super.didAddSubview(subview)
+        if subview is NSTableCellView { needsLayout = true }
         applyTextStyle()
     }
 
@@ -1303,5 +1507,64 @@ final class AccentRowView: NSTableRowView {
         let dark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
         (isEmphasized ? Self.readableFill(accent) : Self.quietFill(accent, dark: dark)).setFill()
         NSBezierPath(roundedRect: bounds.insetBy(dx: DS.Size.selectionInset, dy: 0), xRadius: DS.Size.selectionRadius, yRadius: DS.Size.selectionRadius).fill()
+    }
+}
+
+/// The disclosure triangle of a row that draws its own chevron, for VoiceOver (V13-SPEED-FIX-MAC-2).
+final class ChevronAccessibilityElement: NSAccessibilityElement {
+    private weak var row: AccentRowView?
+
+    init(row: AccentRowView) {
+        self.row = row
+        super.init()
+        setAccessibilityRole(.disclosureTriangle)
+        setAccessibilityParent(row)
+    }
+
+    override func accessibilityFrame() -> NSRect { row?.chevronState()?.frame ?? .zero }
+    override func accessibilityValue() -> Any? { (row?.chevronState()?.open ?? false) ? 1 : 0 }
+    override func accessibilityLabel() -> String? { (row?.chevronState()?.open ?? false) ? "Collapse" : "Expand" }
+    override func isAccessibilityExpanded() -> Bool { row?.chevronState()?.open ?? false }
+    override func isAccessibilityEnabled() -> Bool { true }
+    override func accessibilityPerformPress() -> Bool {
+        row?.pressChevron()
+        return true
+    }
+}
+
+/// AppKit's disclosure art without its button (V13-SPEED-FIX-MAC-2): one shared cell draws it, so it
+/// is AppKit's own chevron in light, dark and every zoom.
+final class ChevronView: NSView {
+    private static let cell: NSButtonCell = {
+        let cell = NSButtonCell()
+        cell.bezelStyle = .disclosure
+        cell.setButtonType(.pushOnPushOff)
+        cell.title = ""
+        cell.imagePosition = .imageOnly
+        return cell
+    }()
+
+    var isOpen = false
+    var style: NSView.BackgroundStyle = .normal
+    var controlSize: NSControl.ControlSize = .regular
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
+    }
+    override var isFlipped: Bool { true }
+    // Clicks go to the outline (KeyOutlineView.mouseDown toggles the row).
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    override func isAccessibilityElement() -> Bool { false }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let cell = Self.cell
+        cell.controlSize = controlSize
+        cell.state = isOpen ? .on : .off
+        cell.backgroundStyle = style
+        // Matched pixel for pixel against AppKit's button at 75–200 % (V13-SPEED-FIX-MAC-2): in light
+        // its art is the bezel pass plus the content pass; in dark the content pass alone.
+        if effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) != .darkAqua { cell.drawBezel(withFrame: bounds, in: self) }
+        cell.draw(withFrame: bounds, in: self)
     }
 }

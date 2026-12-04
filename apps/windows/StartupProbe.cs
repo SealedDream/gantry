@@ -16,6 +16,21 @@ public static class StartupProbe
     private static readonly string? ProbePath = Environment.GetEnvironmentVariable(EnvVar);
     private static readonly List<string> Marks = [];
 
+    /// <summary>V13-STARTUP-FLASH: the window's title bar and theme, marked as "state …" at the first painted frame.</summary>
+    public static Func<string>? FirstFrameState { get; set; }
+
+    /// <summary>
+    /// BASTION_THEME_PROBE=&lt;file&gt; (startup-flash-ui-test.ps1): every theme change the main window handles appends
+    /// its state line, so a runtime switch can be checked for exactly one reload. Off otherwise.
+    /// </summary>
+    public static void ThemeChanged(string state)
+    {
+        var path = Environment.GetEnvironmentVariable("BASTION_THEME_PROBE");
+        if (string.IsNullOrWhiteSpace(path)) return;
+        try { File.AppendAllText(path, state + Environment.NewLine); }
+        catch (IOException e) { Debug.WriteLine("theme probe: " + e.Message); }
+    }
+
     public static bool Active => !string.IsNullOrWhiteSpace(ProbePath);
 
     private static double SinceStart => (DateTime.Now - Process.GetCurrentProcess().StartTime).TotalMilliseconds;
@@ -55,6 +70,7 @@ public static class StartupProbe
         onFrame = (_, _) =>
         {
             Mark("frame" + (frames + 1).ToString(CultureInfo.InvariantCulture));
+            if (frames == 0 && FirstFrameState is { } state) Mark("state " + state());
             if (++frames < FramesToWait) return;
             CompositionTarget.Rendering -= onFrame;
             var ms = SinceStart;

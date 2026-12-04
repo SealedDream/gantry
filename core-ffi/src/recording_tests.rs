@@ -198,6 +198,7 @@ fn start(connection: Uuid) -> SessionStart {
         connection_name: "web-01".into(),
         folder_path: vec![],
         protocol: "ssh".into(),
+        plugin_type: None,
         host: "web-01.example.test".into(),
         port: Some(22),
         username: Some("deploy".into()),

@@ -47,6 +47,14 @@ fn crash_then_clean_quit_and_recents() {
         assert_eq!(bastion_connection_history_success(dir.as_ptr(), c(&a).as_ptr(), c("appuser").as_ptr(), &mut err), 0);
         let rows: Value = serde_json::from_str(&take(bastion_recent_sessions_json(lib, dir.as_ptr(), 10, &mut err)).unwrap()).unwrap();
         assert_eq!((rows[0]["host"].as_str(), rows[0]["port"].as_u64(), rows[0]["user"].as_str(), rows[0]["protocol"].as_str()), (Some("192.0.2.7"), Some(2222), Some("appuser"), Some("ssh")));
+        // ABI 157: the plugin-aware list; an empty plugin folder leaves built-in rows as they are.
+        let plugins = tempfile::tempdir().unwrap();
+        let pdir = c(plugins.path().to_str().unwrap());
+        let rows: Value = serde_json::from_str(&take(bastion_recent_sessions_with_plugins_json(lib, dir.as_ptr(), pdir.as_ptr(), 10, &mut err)).unwrap()).unwrap();
+        assert_eq!((rows[0]["protocol"].as_str(), rows[0].get("pluginType")), (Some("ssh"), None));
+        assert!(take(bastion_recent_sessions_with_plugins_json(lib, dir.as_ptr(), null(), 10, &mut err)).is_none());
+        assert!(take(err).unwrap().contains("plugin_data_dir"));
+        err = null_mut();
         assert_eq!(bastion_connection_history_forget(dir.as_ptr(), c(&a).as_ptr(), &mut err), 0);
         assert_eq!(take(bastion_recent_sessions_json(lib, dir.as_ptr(), 10, &mut err)).unwrap(), "[]");
 

@@ -73,7 +73,7 @@ pub type DocumentKey = Zeroizing<[u8; KEY_LEN]>;
 pub const DEVICE_KDF: &str = "device";
 
 fn device_protection() -> Protection {
-    Protection { kdf: DEVICE_KDF.into(), salt: vec![], m_cost: 0, t_cost: 0, key_nonce: vec![], wrapped_key: vec![], biometric: false }
+    Protection { kdf: DEVICE_KDF.into(), salt: vec![], m_cost: 0, t_cost: 0, key_nonce: vec![], wrapped_key: vec![], biometric: false, hello_key: false }
 }
 
 /// What a document holds. `credentials` is empty unless the document is protected.
@@ -109,6 +109,10 @@ struct Protection {
     /// A hint for the UI only: a platform key store may hold this document's key.
     #[serde(default)]
     biometric: bool,
+    /// V13-HELLO-KEY: the key was bound to Windows Hello on some PC, so the pre-1.3 DPAPI path is never offered
+    /// again (review M3). Not authenticated (an editor can clear it); it only stops a downgrade through the UI.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    hello_key: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -262,7 +266,7 @@ fn new_protection(id: Uuid, password: &str, key: &[u8; KEY_LEN]) -> Result<Prote
     let salt = random::<SALT_LEN>();
     let kek = derive(password, &salt, ARGON2_M_COST_KIB, ARGON2_T_COST)?;
     let (key_nonce, wrapped_key) = seal(&kek, &key_aad(id), key)?;
-    Ok(Protection { kdf: "argon2id".into(), salt: salt.to_vec(), m_cost: ARGON2_M_COST_KIB, t_cost: ARGON2_T_COST, key_nonce, wrapped_key, biometric: false })
+    Ok(Protection { kdf: "argon2id".into(), salt: salt.to_vec(), m_cost: ARGON2_M_COST_KIB, t_cost: ARGON2_T_COST, key_nonce, wrapped_key, biometric: false, hello_key: false })
 }
 
 impl DocumentFile {
@@ -541,6 +545,20 @@ impl DocumentFile {
         Ok(())
     }
 
+    /// V13-HELLO-KEY: this document's key has been bound to Windows Hello (never offer the DPAPI path again).
+    pub fn hello_key(&self) -> bool {
+        self.protection.as_ref().is_some_and(|p| p.hello_key)
+    }
+
+    pub fn set_hello_key(&mut self) -> Result<()> {
+        let p = self.protection.as_mut().ok_or_else(|| CoreError::Invalid("set a document password before turning on Windows Hello".into()))?;
+        if !p.hello_key {
+            p.hello_key = true;
+            self.dirty = true;
+        }
+        Ok(())
+    }
+
     pub fn contents(&self) -> Result<&Contents> {
         self.contents.as_ref().ok_or_else(locked)
     }
@@ -599,9 +617,10 @@ impl DocumentFile {
             }
             Some(pw) => {
                 let key = self.key.clone().unwrap_or_else(|| Zeroizing::new(random::<KEY_LEN>()));
-                let biometric = self.biometric();
+                let (biometric, hello_key) = (self.biometric(), self.hello_key());
                 let mut p = new_protection(self.id, pw, &key)?;
                 p.biometric = biometric;
+                p.hello_key = hello_key;
                 self.protection = Some(p);
                 self.key = Some(key);
             }

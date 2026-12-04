@@ -96,6 +96,7 @@ pub(crate) fn begin(sink: &ActivitySink, conn: &Connection, port: u16, username:
         connection_name: conn.name.clone(),
         folder_path: sink.folder_path.clone(),
         protocol: conn.protocol.as_str().into(),
+        plugin_type: None,
         host: conn.host.clone(),
         port: Some(port),
         username: Some(username.to_string()),

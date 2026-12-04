@@ -98,8 +98,16 @@ enum DS {
         static let credentialsSection: CGFloat = 180
         /// The credentials bar's height range when dragged (owner 2026-11-16).
         static let credentialsSectionMin: CGFloat = 80
-        /// The Library outline keeps about four rows when the window is short; Credentials gives way (SidebarFit).
+        /// The Library outline's lowest floor; the real floor is SidebarFit.treeFloor (rows and a share of the column).
         static let libraryTreeMin: CGFloat = 128
+        /// V13-TREE-150: rows the outline keeps when it has them, and its share of the column (as Native Windows).
+        static let libraryTreeMinRows: CGFloat = 6 // the Library heading and five connections
+        static let libraryTreeMinShare: CGFloat = 0.5
+        /// A sidebar section's header (Application, Credentials): one Library outline row, at least the 24 pt hit target
+        /// (V13-SECTION-HEADER, as Native Windows' SectionHeaderMinHeight).
+        @MainActor static var sectionHeader: CGFloat { max(minHitTarget, LibraryTreeContent.shared.rowHeight) }
+        /// One credentials row: the least the open list keeps under its header in a short window (V13-TREE-150).
+        @MainActor static var credentialsRow: CGFloat { (24 * Font.zoom).rounded() }
         static let credentialsSectionMax: CGFloat = 600
         /// Inspector limits, as in the core's `theme::INSPECTOR_*`.
         static let inspectorMin: CGFloat = 260
@@ -139,8 +147,10 @@ enum DS {
 }
 
 /// SF Symbol for a connection's protocol; the mapping lives in `Icons` (from the core's icon ids).
-func protocolSymbol(_ proto: String) -> String {
-    Icons.symbol(proto)
+/// A plugin type (`<plugin id>/<type id>`) goes through its core icon first: looked up by its wire
+/// name it drew the dashed placeholder square, e.g. in Home › Recent sessions (V13-B5).
+@MainActor func protocolSymbol(_ proto: String) -> String {
+    Icons.symbol(proto.contains("/") ? Icons.info(proto).id : proto)
 }
 
 extension Error {

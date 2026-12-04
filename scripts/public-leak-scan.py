@@ -35,7 +35,7 @@ CHECKS = [
         r"|\bCLAUDE\.md\b|\bAGENTS\.md\b|\bClaude\b|\bFable\b|\bSonnet\b|\bOpus (?:5|review|security)"
         r"|build-queue|\bbuild slot\b|\bmac-lock"), True),
     ("internal-ref", re.compile(
-        r"\bCodex\b|docs/(?:tasks|evidence|reviews|plans|workflow)/|\bAUDIT\.md\b|\bBOARD\.md\b"
+        r"\bCodex\b|docs/(?:tasks|evidence|reviews|plans|workflow|archive)/|\bAUDIT\.md\b|\bBOARD\.md\b"
         r"|audit/fable-review|\bowner build"), False),
     # The old repository name: the rename to Gantry has landed (#1425), so any hit blocks the export.
     ("old-repo-name", re.compile(r"SealedDream" r"/bastion\b"), True),

@@ -79,7 +79,7 @@ public sealed partial class MainWindow
     private TextBlock _dashTitle = null!, _dashCounts = null!, _dashErrorText = null!;
     private Button _dashHistory = null!, _dashLogs = null!;
     private bool _dashError;
-    private static readonly FontFamily DashMonoFont = new("Cascadia Mono, Consolas");
+    private static FontFamily DashMonoFont => Ui.Mono();
     private TextBox _dashFilter = null!;
     private CheckBox _dashSubfoldersBox = null!;
     private StackPanel _dashOptions = null!;
@@ -117,6 +117,7 @@ public sealed partial class MainWindow
         _dashFilter.Visibility = Visibility.Visible; // collapsed by the start-up warm-up (WarmDashboardStep)
         _dash!.Visibility = Visibility.Visible;
         StartPage.Visibility = Visibility.Collapsed; // hidden under the dashboard (ApplyHome)
+        SyncSessionSurface(); // V13-B4: the terminal under the page no longer sets the window tones
         if (_dashShownOnce) { LoadDashboardRows(); return; }
         _dashShownOnce = true;
         // First show: the page's layout in this frame, the rows in the next one, so the click or key that opened it does
@@ -149,7 +150,8 @@ public sealed partial class MainWindow
     }
 
     /// <summary>The user picked a session (tab click, tab menu, Ctrl+Tab, Ctrl+number, Show Session): the session comes
-    /// to the front and the dashboard goes, as on the Mac. A session opened from the dashboard leaves it in place.</summary>
+    /// to the front and the dashboard goes, as on the Mac. A session opened from the dashboard comes to the front too
+    /// (V13-B2, owner 2026-12-03).</summary>
     private void PickTab(WorkspaceTab tab)
     {
         HideFolderDashboard();
@@ -409,7 +411,7 @@ public sealed partial class MainWindow
         foreach (var h in new[] { GridLength.Auto, GridLength.Auto, new GridLength(1, GridUnitType.Star) })
             _dash.RowDefinitions.Add(new RowDefinition { Height = h });
 
-        var header = new StackPanel { Padding = Ui.Thickness("DialogPadding"), Spacing = Ui.Double("Space8") };
+        var header = new StackPanel { Padding = Ui.Thickness("PagePadding"), Spacing = Ui.Double("Space8") };
         header.Children.Add(BuildDashTitle());
         header.Children.Add(BuildDashToolbar(BuildDashControls(), BuildDashActions()));
         _dash.Children.Add(header);
@@ -417,7 +419,8 @@ public sealed partial class MainWindow
         Grid.SetRow(divider, 1);
         _dash.Children.Add(divider);
         var body = BuildDashBody();
-        body.Padding = new Thickness(Ui.Double("Space8"), 0, Ui.Double("Space8"), 0);
+        // Row text starts on the page edge: body inset + the header row's Space12 = PagePadding.Left.
+        body.Padding = new Thickness(Ui.Thickness("PagePadding").Left - Ui.Double("Space12"), 0, Ui.Thickness("PagePadding").Right - Ui.Double("Space12"), 0);
         Grid.SetRow(body, 2);
         _dash.Children.Add(body);
 
@@ -429,7 +432,7 @@ public sealed partial class MainWindow
     /// <summary>Title with History… on its right (Mac: folder name, then History and Logs), counts below.</summary>
     private StackPanel BuildDashTitle()
     {
-        _dashTitle = Ui.Text("", "SubtitleTextStyle");
+        _dashTitle = Ui.Text("", "TitleTextStyle");
         _dashTitle.TextTrimming = TextTrimming.CharacterEllipsis;
         _dashTitle.VerticalAlignment = VerticalAlignment.Center;
         AutomationProperties.SetHeadingLevel(_dashTitle, AutomationHeadingLevel.Level1);
@@ -724,15 +727,13 @@ public sealed partial class MainWindow
         {
             var (title, width) = DashColumns[c];
             _dashHeaderRow.ColumnDefinitions.Add(DashColumnDefinition(c, width, _dashLayoutColumns));
-            var arrow = c == _dashSort ? (_dashDescending ? " ▼" : " ▲") : "";
-            var label = Ui.Text(title + arrow, "BodyStrongTextStyle");
-            label.TextTrimming = TextTrimming.CharacterEllipsis;
+            var label = Ui.SortHeader(title, c == _dashSort, _dashDescending, out _);
             var button = new Button
             {
                 Content = label, Style = Ui.Style("SubtleButtonStyle"),
                 HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Left,
             };
-            AutomationProperties.SetName(button, c == _dashSort ? $"{title}, sorted {(_dashDescending ? "descending" : "ascending")}" : "Sort by " + title);
+            AutomationProperties.SetName(button, Ui.SortName(title, c == _dashSort, _dashDescending));
             AutomationProperties.SetAutomationId(button, "folder-dashboard-sort-" + c.ToString().ToLowerInvariant());
             button.Click += (_, _) =>
             {
@@ -783,9 +784,9 @@ public sealed partial class MainWindow
         for (var i = 1; i < columns.Count; i++)
         {
             var cell = (TextBlock)grid.Children[i];
-            // Mac draws the address in the monospaced system font.
-            // U31: at a lighter weight, so the mono address does not read as bold beside the other columns.
-            if (columns[i] == DashColumn.Address) { cell.FontFamily = DashMonoFont; cell.FontWeight = Microsoft.UI.Text.FontWeights.SemiLight; }
+            // Mac draws the address in the monospaced system font, at the row's regular weight (V13 type audit: the
+            // U31 SemiLight was the only one in the app and read smaller than the other columns).
+            if (columns[i] == DashColumn.Address) { cell.FontFamily = DashMonoFont; cell.ClearValue(TextBlock.FontWeightProperty); }
             else { cell.ClearValue(TextBlock.FontFamilyProperty); cell.ClearValue(TextBlock.FontWeightProperty); }
             SetDashText(cell, row, columns[i]);
         }
@@ -907,6 +908,7 @@ public sealed partial class MainWindow
         }
         glyph.Visibility = Visibility.Visible;
         glyph.Glyph = row.Item?.Glyph ?? FluentIcons.Object(row.Dto.Icon?.Id ?? "");
+        glyph.FontFamily = FluentIcons.FamilyFor(glyph.Glyph); // Material glyphs above U+FFFF need the Nerd Font directly
         glyph.Foreground = row.Item?.IconBrush ?? Ui.Brush(RootGrid, "TextSecondaryBrush");
     }
 }

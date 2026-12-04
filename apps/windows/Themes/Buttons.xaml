@@ -29,6 +29,9 @@
         <Setter Property="BorderBrush" Value="{ThemeResource ButtonBorderBrush}" />
         <Setter Property="BorderThickness" Value="{ThemeResource ButtonBorderThemeThickness}" />
         <Setter Property="Padding" Value="{StaticResource ButtonPadding}" />
+        <!-- The shared control height (Tokens.xaml ControlHeight, V13-OFFCENTRE): a text button is as tall as the field
+             beside it, so a row has one height and its centres never round apart at a fractional scale. -->
+        <Setter Property="MinHeight" Value="{ThemeResource ControlHeight}" />
         <Setter Property="HorizontalAlignment" Value="Left" />
         <Setter Property="VerticalAlignment" Value="Center" />
         <Setter Property="FontFamily" Value="{ThemeResource ContentControlThemeFontFamily}" />
@@ -123,17 +126,27 @@
     <!-- ToggleButton colours: Themes/SubtleToggle.xaml, merged app-wide in App.xaml. -->
     <Style TargetType="ToggleButton">
         <Setter Property="CornerRadius" Value="{StaticResource RadiusSmall}" />
+        <Setter Property="MinHeight" Value="{ThemeResource ControlHeight}" />
     </Style>
     <!-- SplitButton and DropDownButton take their colours from theme resources (Colors.xaml: SplitButtonBackground…,
          ButtonBackground…), not from Background setters here: a setter beat the resources a single button overrides for
          itself (the plugin toolbar's accent Connect split went grey). The style only shapes them. -->
     <Style TargetType="SplitButton">
         <Setter Property="CornerRadius" Value="{StaticResource RadiusSmall}" />
+        <Setter Property="MinHeight" Value="{ThemeResource ControlHeight}" />
     </Style>
     <Style TargetType="DropDownButton">
         <Setter Property="CornerRadius" Value="{StaticResource RadiusSmall}" />
+        <Setter Property="MinHeight" Value="{ThemeResource ControlHeight}" />
     </Style>
+    <!-- V13 visual audit V1: the one dismiss button (Done, Close, OK, Cancel alone) in every sheet and dialog footer:
+         the default button at the dialog button width. The accent stays for the primary of a pair. -->
+    <Style x:Key="DialogDismissButtonStyle" TargetType="Button" BasedOn="{StaticResource BastionDefaultButtonStyle}">
+        <Setter Property="MinWidth" Value="{StaticResource DialogButtonMinWidth}" />
+    </Style>
+
     <Style x:Key="AccentButtonStyle" TargetType="Button">
+        <Setter Property="MinHeight" Value="{ThemeResource ControlHeight}" />
         <Setter Property="Foreground" Value="{ThemeResource AccentButtonForeground}" />
         <Setter Property="Background" Value="{ThemeResource AccentButtonBackground}" />
         <Setter Property="BackgroundSizing" Value="OuterBorderEdge" />
@@ -204,6 +217,7 @@
     </Style>
     <!-- Destructive primary (Delete confirms, as the Mac's red button): AccentButtonStyle with red fills; Disabled stays the accent's. -->
     <Style x:Key="DestructiveButtonStyle" TargetType="Button">
+        <Setter Property="MinHeight" Value="{ThemeResource ControlHeight}" />
         <Setter Property="Foreground" Value="{ThemeResource DestructiveButtonForeground}" />
         <Setter Property="Background" Value="{ThemeResource DestructiveButtonBackground}" />
         <Setter Property="BackgroundSizing" Value="OuterBorderEdge" />
@@ -328,6 +342,9 @@
     <!-- Title bar icon buttons (WIN-MAIN-POLISH, as the Mac's toolbar): secondary text colour at rest, primary on hover. -->
     <Style x:Key="ToolbarButtonStyle" TargetType="Button" BasedOn="{StaticResource SubtleButtonStyle}">
         <Setter Property="Foreground" Value="{ThemeResource TextSecondaryBrush}" />
+        <!-- Title-bar size, not ControlHeight (Tokens.xaml TitleBarControlHeight, V13-OFFCENTRE). -->
+        <Setter Property="MinHeight" Value="{ThemeResource TitleBarControlHeight}" />
+        <Setter Property="MinWidth" Value="{ThemeResource TitleBarControlHeight}" />
     </Style>
 
     <!-- Compact header: "Search or connect" at the sidebar's top reads as a search field but opens Go to (the palette). -->
@@ -340,10 +357,12 @@
 
     <!-- Filled push buttons and pop-ups (WIN-MAIN-POLISH, as the Mac's): a quiet fill, no border, darker on hover and press.
          Used by the empty state's actions (capsule) and the title bar's library pop-up (CornerRadius overridden to RadiusSmall). -->
+    <!-- V13 visual audit V11: a quiet-filled secondary button with the default buttons' corner, no longer a capsule, so
+         secondary actions have one shape next to bordered buttons. -->
     <Style x:Key="FilledButtonStyle" TargetType="Button" BasedOn="{StaticResource SubtleButtonStyle}">
         <Setter Property="Background" Value="{ThemeResource QuietFillBrush}" />
         <Setter Property="Padding" Value="{StaticResource FilledButtonPadding}" />
-        <Setter Property="CornerRadius" Value="{StaticResource RadiusCapsule}" />
+        <Setter Property="CornerRadius" Value="{ThemeResource ControlCornerRadius}" />
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="Button">
@@ -423,7 +442,8 @@
         <Setter Property="Background" Value="Transparent" />
         <Setter Property="BorderThickness" Value="0" />
         <Setter Property="Padding" Value="{ThemeResource TabSelectPadding}" />
-        <Setter Property="MinHeight" Value="{ThemeResource ControlHeight}" />
+        <!-- Tabs live in the caption band: the title-bar size (V13-OFFCENTRE). -->
+        <Setter Property="MinHeight" Value="{ThemeResource TitleBarControlHeight}" />
         <Setter Property="HorizontalAlignment" Value="Stretch" />
         <Setter Property="HorizontalContentAlignment" Value="Left" />
         <Setter Property="VerticalContentAlignment" Value="Center" />

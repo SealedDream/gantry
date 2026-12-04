@@ -27,7 +27,6 @@ public sealed partial class TreeItem : INotifyPropertyChanged
 
     /// <summary>A section heading with a "+" menu (Credentials while the vault is open, as on the Mac).</summary>
     public bool HasAdd { get; set; }
-    public Visibility AddVisibility => HasAdd ? Visibility.Visible : Visibility.Collapsed;
     /// <summary>A Favorites row standing for a connection that lives in the library below.</summary>
     public bool IsMirror { get; init; }
     public string? ParentId { get; init; }
@@ -432,6 +431,14 @@ public sealed partial class TreeItem : INotifyPropertyChanged
         }
         return items;
     }
+
+    /// <summary>The row of a folder the user has just made: empty, built exactly as <see cref="BuildChildren"/> builds one,
+    /// so the next full rebuild keeps this object (WIN-SPEED-NEWFOLDER).</summary>
+    internal static TreeItem EmptyFolder(FolderDto f, string? parentId, HostColorDto? hostColor) => new()
+    {
+        Id = f.Id, Name = f.Name, IsFolder = true, ParentId = parentId, Glyph = "", Folder = f, ArtId = "folder",
+        Description = "Folder, 0 connections", HostColor = hostColor, Children = new TreeChildren(),
+    };
 
     /// <summary>"SSH Terminal, ops@web-1.acme.example:2222": the icon's full name, user, host and a non-default port.</summary>
     public static string Describe(ConnectionDto c)

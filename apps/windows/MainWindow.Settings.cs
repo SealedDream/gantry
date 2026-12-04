@@ -501,6 +501,7 @@ public sealed partial class MainWindow
         if (_pageKind == "sysview") CloseSystemView();
         CloseTranscript();
         PageHost.Visibility = Visibility.Collapsed;
+        UpdateCaptionDim(); // a closed sheet gives the caption buttons their colour back
         PageSidebar.Content = PageContent.Content = PageActions.Content = null;
         _pageKind = "";
         Body.Visibility = Visibility.Visible;
@@ -565,6 +566,8 @@ public sealed partial class MainWindow
             w = _settingsWindow = new SettingsWindow(RootGrid.RequestedTheme, Modal_KeyDown, () =>
             {
                 if (_modal is not null) return false;
+                // Esc on a subpage (Edit themes) goes back to its category page, as Back does.
+                if (_leaveSettingsSubpage is not null) { ShowSettingsPage(); return true; }
                 // Closed on the next turn, not inside the focused TextBox's own Esc (WinUIEdit fault, WIN-MODAL-CLOSE-TEXTBOX).
                 var closing = _settingsWindow;
                 DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () => { if (ReferenceEquals(_settingsWindow, closing)) CloseSettings(); });
@@ -573,7 +576,7 @@ public sealed partial class MainWindow
             w.SetZoom(ZoomPercent / (double)ActualSizePercent);
             var scale = Math.Max(96u, GetDpiForWindow(Hwnd)) / 96.0;
             w.PlaceOver(new Windows.Graphics.RectInt32(AppWindow.Position.X, AppWindow.Position.Y, AppWindow.Size.Width, AppWindow.Size.Height), scale);
-            w.Closed += (_, _) => { if (ReferenceEquals(_settingsWindow, w)) _settingsWindow = null; };
+            w.Closed += (_, _) => { if (ReferenceEquals(_settingsWindow, w)) { _settingsWindow = null; LeaveSettingsSubpage(); } };
         }
         w.Show(sidebar, title, content);
         if (_demo) w.AppWindow.Show(activateWindow: false); // snapshot runs never take the shared desktop's foreground
@@ -662,11 +665,25 @@ public sealed partial class MainWindow
         Windows.UI.Color.FromArgb(255, 0x84, 0xCC, 0x16), // lime
     ];
 
+    /// <summary>
+    /// The core's categories and definitions, read once per run (V13-B7). They are fixed for a build (the handled links
+    /// and the Windows wording are constants), but every page open and every category click parsed both again.
+    /// </summary>
+    private (List<SettingCategoryDto> Categories, List<SettingDefDto> Defs)? _settingsModel;
+
+    private (List<SettingCategoryDto> Categories, List<SettingDefDto> Defs) SettingsModel() =>
+        _settingsModel ??= (SettingsClient.Categories(), SettingsClient.Definitions().Where(d => !NotOnWindows.Contains(d.Id) && !(StoreBuild.IsStore && d.Category == "updates")).Select(ForWindows).ToList());
+
     private void ShowSettingsPage()
     {
+        var openT0 = PerfTrace.Now();
+        LeaveSettingsSubpage();
+        // V13-B7B: on the first open the window and its sidebar are shown first; the page is built after the window's
+        // first frames. Building it before the window drew anything held the whole window back (~0.6 s on Win11).
+        var firstOpen = _settingsWindow is null;
         List<SettingCategoryDto> categories;
         List<SettingDefDto> defs;
-        try { (categories, defs) = (SettingsClient.Categories(), SettingsClient.Definitions().Where(d => !NotOnWindows.Contains(d.Id)).Select(ForWindows).ToList()); }
+        try { (categories, defs) = SettingsModel(); }
         catch (BastionException ex) { _ = ShowModal("Settings", CodedErrorText("APP", ex.Message), primary: "OK", cancel: null); return; }
         categories = categories.Where(c => c.Id == "about" || defs.Any(d => d.Category == c.Id)).ToList();
         // Not a core settings category: the administrator's managed policy, read-only (as on macOS).
@@ -709,23 +726,53 @@ public sealed partial class MainWindow
         Grid.SetRow(list, 1);
         sidebar.Children.Add(list);
 
-        var content = new StackPanel { Spacing = Ui.Double("Space12") };
-        var title = _settingsQuery.Length > 0 ? "Search results" : categories.FirstOrDefault(c => c.Id == _settingsCategory)?.Label ?? "Settings";
-        FillSettings(content, categories, defs);
+        var content = new StackPanel { Spacing = Ui.Double("SectionGap") };
+        string Title() => _settingsQuery.Length > 0 ? "Search results" : categories.FirstOrDefault(c => c.Id == _settingsCategory)?.Label ?? "Settings";
+        if (!firstOpen) FillSettings(content, categories, defs);
+        // V13-B7: a category click swaps only the page. It used to rebuild the whole window (core definitions, the
+        // sidebar list with its icons, the search box) for every click.
         list.SelectionChanged += (_, _) =>
         {
-            if (list.SelectedItem is not ListViewItem { Tag: string id } || (id == _settingsCategory && _settingsQuery.Length == 0)) return;
+            if (list.SelectedItem is not ListViewItem { Tag: string id }) return;
+            var leftSubpage = LeaveSettingsSubpage();
+            if (id == _settingsCategory && _settingsQuery.Length == 0 && !leftSubpage) return;
+            var switchT0 = PerfTrace.Now();
             _settingsCategory = id;
             _settingsQuery = "";
-            ShowSettingsPage();
+            if (search.Text.Length > 0) search.Text = ""; // its TextChanged refills the page below
+            var page = new StackPanel { Spacing = Ui.Double("SectionGap") };
+            FillSettings(page, categories, defs);
+            content = page;
+            ShowSettingsWindow(sidebar, Title(), page);
+            PerfTrace.Write("settings-switch-build", PerfTrace.Ms(switchT0));
+            PerfTrace.AfterFrame("settings-switch", switchT0);
         };
         search.TextChanged += (_, _) =>
         {
-            _settingsQuery = search.Text.Trim();
+            var query = search.Text.Trim();
+            if (query == _settingsQuery) return;
+            _settingsQuery = query;
+            list.SelectedIndex = query.Length > 0 ? -1 : categories.FindIndex(c => c.Id == _settingsCategory);
             content.Children.Clear();
             FillSettings(content, categories, defs);
+            if (LeaveSettingsSubpage()) ShowSettingsWindow(sidebar, Title(), content); // typed over Edit themes: back to results
+            else _settingsWindow?.SetTitle(Title());
         };
-        ShowSettingsWindow(sidebar, title, content);
+        ShowSettingsWindow(sidebar, Title(), content);
+        PerfTrace.Write("settings-open-build", PerfTrace.Ms(openT0));
+        if (firstOpen && _settingsWindow is { } shell)
+        {
+            PerfTrace.AfterFrame("settings-open-shell", openT0);
+            var firstPage = content;
+            Startup.AfterFirstFrame(shell, () =>
+            {
+                // Skipped when the window closed, another page replaced this one, or a search already filled it.
+                if (!ReferenceEquals(_settingsWindow, shell) || !ReferenceEquals(shell.PageContent.Content, firstPage) || firstPage.Children.Count > 0) return;
+                FillSettings(firstPage, categories, defs);
+                PerfTrace.AfterFrame("settings-open", openT0);
+            });
+        }
+        else PerfTrace.AfterFrame("settings-open", openT0);
         if (_settingsQuery.Length > 0) search.Focus(FocusState.Programmatic);
         else list.Focus(FocusState.Programmatic);
     }
@@ -925,7 +972,7 @@ public sealed partial class MainWindow
     private static Grid LabelValue(string label, string value)
     {
         var grid = new Grid { ColumnSpacing = Ui.Double("Space12") };
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = Ui.Length("InspectorLabelColumnWidth") });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = Ui.Length("LabelColumnWidth") });
         grid.ColumnDefinitions.Add(new ColumnDefinition());
         var l = Ui.Text(label, "BodySecondaryTextStyle");
         l.TextWrapping = TextWrapping.Wrap;
@@ -948,7 +995,11 @@ public sealed partial class MainWindow
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         var help = Ui.Text(d.Help, "CaptionSecondaryTextStyle");
         help.TextWrapping = TextWrapping.Wrap;
-        row.Children.Add(new StackPanel { VerticalAlignment = VerticalAlignment.Center, Children = { Ui.Text(d.Label, "BodyTextStyle"), help } });
+        // The label wraps like its help: the control column keeps its minimum, so in a narrow window (640x480) a one-line
+        // label was cut ("Lock the doc…", V13-SEC-TITLES).
+        var label = Ui.Text(d.Label, "BodyTextStyle");
+        label.TextWrapping = TextWrapping.Wrap;
+        row.Children.Add(new StackPanel { VerticalAlignment = VerticalAlignment.Center, Children = { label, help } });
         FrameworkElement control;
         var current = d.Id == "terminal.theme" ? _appearance.TerminalTheme : SettingValue(d.Id);
         switch (d.Kind)
@@ -984,8 +1035,8 @@ public sealed partial class MainWindow
             case "toggle" when d.Id == TelnetSerial.AllowSetting:
                 control = AllowTelnetSwitch(current);
                 break;
-            case "toggle":
-                var toggle = new ToggleSwitch { IsOn = current == "true", OnContent = "On", OffContent = "Off", MinHeight = Ui.Double("ControlHeight") };
+            case "toggle": // V13 visual audit V9: no On/Off label, as the Mac; the row label is the switch's name (SetName below)
+                var toggle = new ToggleSwitch { IsOn = current == "true", OnContent = null, OffContent = null, MinHeight = Ui.Double("ControlHeight") };
                 toggle.Toggled += (_, _) => SetSetting(d.Id, toggle.IsOn ? "true" : "false");
                 control = toggle;
                 break;
@@ -1231,10 +1282,54 @@ public sealed partial class MainWindow
         var dirty = false;
         var form = new ThemeEditorForm(() => dirty = true, id => { SetSetting("terminal.theme", id); dirty = true; }, _appearance.TerminalTheme);
         ThemeEditorForSnapshot = form;
+        void Apply()
+        {
+            if (!dirty) return;
+            dirty = false;
+            BuildTerminalColorsMenu();
+            SetTerminalTheme(_appearance.TerminalTheme);
+        }
+        // V13-B6: from Settings it is a page of the Settings window (heading, Back to Terminal), like every other page,
+        // not a dialog over it. Without the Settings window (snapshot runs) it stays a dialog.
+        if (_settingsWindow is not null)
+        {
+            ShowSettingsSubpage("Terminal themes", form.Body, form.Field, Apply);
+            return;
+        }
         await ShowModal("Terminal themes", form.Body, primary: "Close", cancel: null, focus: form.Field, wide: true);
-        if (!dirty) return;
-        BuildTerminalColorsMenu();
-        SetTerminalTheme(_appearance.TerminalTheme);
+        Apply();
+    }
+
+    /// <summary>What leaving the open Settings subpage must do (apply its changes); null when a category page is shown.</summary>
+    private Action? _leaveSettingsSubpage;
+
+    /// <summary>
+    /// A page opened from a Settings row (Edit themes), shown in the Settings window's own page area with the page
+    /// heading and a Back row to the category, as the category pages are. The sidebar stays; a category click, Back,
+    /// Esc or closing the window leaves it and runs <paramref name="leave"/>.
+    /// </summary>
+    private void ShowSettingsSubpage(string title, UIElement body, Control? focus, Action leave)
+    {
+        if (_settingsWindow is not { } w) return;
+        LeaveSettingsSubpage();
+        var parent = _settingsCategory;
+        var back = new HyperlinkButton { Content = Ui.IconLabel(new FontIcon { Glyph = "\uE72B", FontSize = 12 }, w.PageTitle), Padding = new Thickness(0) };
+        AutomationProperties.SetName(back, "Back to " + w.PageTitle);
+        AutomationProperties.SetAutomationId(back, "SettingsSubpageBack");
+        back.Click += (_, _) => { _settingsCategory = parent; ShowSettingsPage(); };
+        var page = new StackPanel { Spacing = Ui.Double("Space12"), Children = { back, body } };
+        _leaveSettingsSubpage = leave;
+        w.Show(w.Sidebar, title, page);
+        focus?.Focus(FocusState.Programmatic);
+    }
+
+    /// <summary>Leave the open subpage, if any (its changes are applied). True when one was open.</summary>
+    private bool LeaveSettingsSubpage()
+    {
+        if (_leaveSettingsSubpage is not { } leave) return false;
+        _leaveSettingsSubpage = null;
+        leave();
+        return true;
     }
 
     /// <summary>Settings › SSH › SSH config sources: sources, placeholders, change preview and refresh.</summary>
@@ -1259,7 +1354,7 @@ public sealed partial class MainWindow
             case "keyboard-shortcuts": OpenSettings("keyboard"); break;
             case "window-current-size": UseCurrentWindowSize(); break;
             case "workspace-manager": OpenWorkspaceManager(); FrontMainFromSettings(); break;
-            case "terminal-themes": await OverSettingsAsync(EditThemesAsync); break;
+            case "terminal-themes": await EditThemesAsync(); break; // a Settings page now (V13-B6), not a dialog over it
             case "ssh-sources": await OverSettingsAsync(EditSshSourcesAsync); break;
             case "check-updates": await OverSettingsAsync(CheckForUpdatesAsync); break;
             case "ssh-import": await OverSettingsAsync(() => ImportSshAsync(SshWorkflow.UserDir(SessionDataDir), SshConfigLocation.SystemFile)); break;
@@ -1278,7 +1373,7 @@ public sealed partial class MainWindow
     private void ShowCredentialManagerPage(bool open = false)
     {
         if (!open && !ToolWindowOpen(CredentialsWindowId)) return;
-        var content = new StackPanel { Spacing = Ui.Double("Space12") };
+        var content = new StackPanel { Spacing = Ui.Double("SectionGap") };
         content.Children.Add(SectionHeader("Local vault"));
         var vaultNote = Ui.Text("Passwords and SSH keys saved on this PC. The vault key is protected by Windows for your account (DPAPI).", "CaptionSecondaryTextStyle");
         vaultNote.TextWrapping = TextWrapping.Wrap;
@@ -1302,9 +1397,8 @@ public sealed partial class MainWindow
                 var list = OpenCredentials().List();
                 if (list.Count == 0)
                 {
-                    // Design audit U33: an empty state (icon, one line, the two adds) instead of a bare line over buttons.
+                    // V13 layout audit (c): an empty state with no buttons; the header's + adds.
                     content.Children.Add(CredentialsEmptyState());
-                    add = null;
                 }
                 foreach (var c in list) content.Children.Add(CredentialRow(c));
             }
@@ -1313,12 +1407,7 @@ public sealed partial class MainWindow
                 content.Children.Add(CodedErrorText("APP", ex.Message));
             }
         }
-        if (add is not null)
-        {
-            add.Children.Add(PageButton("Add Password…", () => _ = NewCredentialFromPageAsync(sshKey: false)));
-            add.Children.Add(PageButton("Add SSH Key…", () => _ = NewCredentialFromPageAsync(sshKey: true)));
-            content.Children.Add(add);
-        }
+        if (add is { Children.Count: > 0 }) content.Children.Add(add); // locked: Unlock
 
         content.Children.Add(SectionHeader("Vaultwarden"));
         var unlocked = _vaultwarden is { IsUnlocked: true };
@@ -1367,7 +1456,7 @@ public sealed partial class MainWindow
         var more = new Button { Content = Ui.Icon("GlyphMore", "IconSize"), Style = Ui.Style("SubtleButtonStyle"), Flyout = new MenuFlyout { Items = { providers } } };
         AutomationProperties.SetName(more, "More actions");
         ToolTipService.SetToolTip(more, "More actions");
-        var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = Ui.Double("Space4"), Children = { lockAll, more } };
+        var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = Ui.Double("Space4"), Children = { CredentialAddMenu(), lockAll, more } };
         ShowToolWindow(CredentialsWindowId, "Credential Manager", CredentialsWindowSize, content, actions, open);
     }
 
@@ -1379,12 +1468,27 @@ public sealed partial class MainWindow
         catch (BastionException) { /* the pane keeps its current history size */ }
     }
 
-    /// <summary>U33: no vault entries yet. An icon, one line, Add Password… (primary) and Add SSH Key….</summary>
+    /// <summary>V13 layout audit (c): the Credential Manager's one add, a + menu in its header (Add Password…, Add SSH
+    /// Key…); disabled while the local vault is locked (Unlock is in the page).</summary>
+    private Button CredentialAddMenu()
+    {
+        var password = new MenuFlyoutItem { Text = "Add Password…" };
+        password.Click += (_, _) => _ = NewCredentialFromPageAsync(sshKey: false);
+        var key = new MenuFlyoutItem { Text = "Add SSH Key…" };
+        key.Click += (_, _) => _ = NewCredentialFromPageAsync(sshKey: true);
+        var add = new Button
+        {
+            Content = Ui.Icon("GlyphAdd", "IconSize"), Style = Ui.Style("SubtleButtonStyle"), IsEnabled = _credentials is not null,
+            Flyout = new MenuFlyout { Items = { password, key } },
+        };
+        AutomationProperties.SetName(add, "Add credential");
+        ToolTipService.SetToolTip(add, "Add a password or SSH key");
+        return add;
+    }
+
+    /// <summary>U33: no vault entries yet. An icon, a title and one line; the adds are in the header.</summary>
     private StackPanel CredentialsEmptyState()
     {
-        var addPassword = new Button { Content = "Add Password…", Style = Ui.Style("AccentButtonStyle") };
-        addPassword.Click += (_, _) => _ = NewCredentialFromPageAsync(sshKey: false);
-        var addKey = PageButton("Add SSH Key…", () => _ = NewCredentialFromPageAsync(sshKey: true));
         var icon = new FontIcon { Glyph = FluentIcons.Object("credential"), FontFamily = FluentIcons.FamilyFor(FluentIcons.Object("credential")), FontSize = Ui.Double("EmptyStateIconSize"), Foreground = Ui.Brush(RootGrid, "TextTertiaryBrush") };
         return new StackPanel
         {
@@ -1392,8 +1496,9 @@ public sealed partial class MainWindow
             Children =
             {
                 icon,
-                new TextBlock { Text = "No saved credentials yet.", Style = Ui.Style("BodySecondaryTextStyle"), HorizontalAlignment = HorizontalAlignment.Center },
-                new StackPanel { Orientation = Orientation.Horizontal, Spacing = Ui.Double("Space8"), HorizontalAlignment = HorizontalAlignment.Center, Children = { addPassword, addKey } },
+                // V13 visual audit V4: the shared empty-state order (icon, bold title, one line, actions), as SheetEmptyState.
+                new TextBlock { Text = "No credentials", Style = Ui.Style("BodyStrongTextStyle"), HorizontalAlignment = HorizontalAlignment.Center },
+                new TextBlock { Text = "Use + to add a password or SSH key.", Style = Ui.Style("BodySecondaryTextStyle"), HorizontalAlignment = HorizontalAlignment.Center },
             },
         };
     }

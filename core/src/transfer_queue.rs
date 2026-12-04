@@ -314,11 +314,22 @@ impl TransferQueue {
         Ok(())
     }
 
-    /// Queue a failed job again, up to [`MAX_ATTEMPTS`] attempts.
+    /// Queue a failed job again, up to [`MAX_ATTEMPTS`] attempts. A cancelled job runs again as a
+    /// new run (owner 2026-12-03): same source, target and overwrite rule, fresh attempts, progress
+    /// and error.
     pub fn retry(&mut self, id: u64) -> Result<()> {
         let job = self.job_mut(id)?;
+        if job.state == JobState::Cancelled {
+            job.state = JobState::Queued;
+            job.done = 0;
+            job.attempts = 0;
+            job.error = None;
+            job.speed = 0.0;
+            job.eta = None;
+            return Ok(());
+        }
         if job.state != JobState::Failed {
-            return Err(CoreError::Invalid(format!("transfer {id} has not failed")));
+            return Err(CoreError::Invalid(format!("transfer {id} has not failed or been cancelled")));
         }
         if job.attempts >= MAX_ATTEMPTS {
             return Err(CoreError::Invalid(format!("transfer {id} failed {MAX_ATTEMPTS} times")));
@@ -496,6 +507,30 @@ mod tests {
         assert_eq!(q.get(id).unwrap().state, JobState::Failed);
         assert!(q.retry(id).is_err());
         assert_eq!(q.get(id).unwrap().error.as_deref(), Some("connection reset"));
+    }
+
+    #[test]
+    fn retry_runs_a_cancelled_job_again_fresh() {
+        let mut q = TransferQueue::new(1);
+        let a = q.add(Direction::Upload, "/l/a", "/r/a", 100, Overwrite::Rename).unwrap();
+        let b = q.add(Direction::Download, "/r/b", "/l/b", 10, Overwrite::Replace).unwrap();
+        // Running then cancelled: the worker reports back and the job ends Cancelled.
+        q.start_next().unwrap();
+        q.progress(a, 40, SEC).unwrap();
+        q.cancel(a).unwrap();
+        q.fail(a, "stopped").unwrap();
+        assert_eq!(q.get(a).unwrap().state, JobState::Cancelled);
+        q.retry(a).unwrap();
+        let j = q.get(a).unwrap();
+        assert_eq!((j.state, j.done, j.attempts, j.error.clone()), (JobState::Queued, 0, 0, None));
+        assert_eq!((j.source.as_str(), j.target.as_str(), j.overwrite), ("/l/a", "/r/a", Overwrite::Rename));
+        let j = q.start_next().unwrap();
+        assert_eq!((j.id, j.attempts), (a, 1));
+        // Cancelled before it started.
+        q.cancel(b).unwrap();
+        q.retry(b).unwrap();
+        assert_eq!(q.get(b).unwrap().state, JobState::Queued);
+        assert!(q.retry(b).is_err(), "a queued job does not retry");
     }
 
     #[test]

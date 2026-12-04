@@ -18,9 +18,11 @@ internal sealed class TaskResultsGrid
 {
     private const double DotSize = 10;
     private const double HostColumnWidth = 160;
+    // Fixed so the columns line up from row to row (each row is its own grid): "Timed out · exit 124", "12m 05s".
+    private const double StatusColumnWidth = 140;
+    private const double DurationColumnWidth = 72;
     private const double OutputMaxHeight = 360;
     private const double ListMaxHeight = 420;
-    private const string MonoFont = "Cascadia Mono, Consolas";
 
     private readonly Action<string> _openOne;
     private readonly Action<IReadOnlyList<string>> _openAll;
@@ -94,29 +96,33 @@ internal sealed class TaskResultsGrid
     private Grid RowView(GridGroup g)
     {
         var row = new Grid { Tag = g.Id, ColumnSpacing = Ui.Double("Space8"), MinHeight = Ui.Double("MinHitTarget") };
-        foreach (var w in new[] { GridLength.Auto, new GridLength(HostColumnWidth), new GridLength(1, GridUnitType.Star), GridLength.Auto, GridLength.Auto, GridLength.Auto })
+        // V13-WIN-TASKS: host | status | duration | first output line, as the Mac TaskResultsView; a click expands the row
+        // to its full output below.
+        foreach (var w in new[] { new GridLength(HostColumnWidth), GridLength.Auto, new GridLength(StatusColumnWidth), new GridLength(DurationColumnWidth), new GridLength(1, GridUnitType.Star), GridLength.Auto })
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = w });
         row.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         row.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         var dot = new Ellipse { Width = DotSize, Height = DotSize, VerticalAlignment = VerticalAlignment.Center };
         var host = Ui.Text("", "BodyStrongTextStyle");
-        var summary = Ui.Text("", "CaptionTextStyle");
-        var exit = Ui.Text("", "CaptionSecondaryTextStyle");
+        var summary = new TextBlock { FontFamily = Ui.Mono(), FontSize = Ui.Double("MonoFontSize") };
+        var status = Ui.Text("", "CaptionTextStyle");
         var time = Ui.Text("", "CaptionSecondaryTextStyle");
-        foreach (var t in new[] { host, summary, exit, time }) { t.TextTrimming = TextTrimming.CharacterEllipsis; t.VerticalAlignment = VerticalAlignment.Center; }
+        foreach (var t in new[] { host, summary, status, time }) { t.TextTrimming = TextTrimming.CharacterEllipsis; t.VerticalAlignment = VerticalAlignment.Center; }
         var id = g.Id;
         var open = ToolButton("GlyphTerminal", "Open in Terminal", "Open a terminal on this host");
         open.Click += (_, _) => OpenGroup(id);
         var output = new TextBox
         {
             IsReadOnly = true, AcceptsReturn = true, TextWrapping = TextWrapping.NoWrap, MaxHeight = OutputMaxHeight,
-            FontFamily = new FontFamily(MonoFont), Visibility = Visibility.Collapsed,
+            FontFamily = Ui.Mono(), FontSize = Ui.Double("MonoFontSize"), Visibility = Visibility.Collapsed,
+            Margin = new Thickness(0, Ui.Double("Space4"), 0, Ui.Double("Space8")),
         };
+        ScrollViewer.SetHorizontalScrollBarVisibility(output, ScrollBarVisibility.Auto);
         Grid.SetRow(output, 1);
-        Grid.SetColumn(output, 1);
-        Grid.SetColumnSpan(output, 5);
-        FrameworkElement[] cells = [dot, host, summary, exit, time, open];
-        for (var i = 0; i < cells.Length; i++) { Grid.SetColumn(cells[i], i); row.Children.Add(cells[i]); }
+        Grid.SetColumnSpan(output, 6);
+        // Children keep their order (Fill reads them by index): dot, host, summary, status, duration, open, output.
+        (FrameworkElement Cell, int Column)[] cells = [(dot, 1), (host, 0), (summary, 4), (status, 2), (time, 3), (open, 5)];
+        foreach (var (cell, column) in cells) { Grid.SetColumn(cell, column); row.Children.Add(cell); }
         row.Children.Add(output);
         Fill(row, g);
         return row;
@@ -143,7 +149,7 @@ internal sealed class TaskResultsGrid
         var summary = overtime ? $"Still running after {(int)_overtimeLimit} s: open it in a terminal" : r.Summary.Length > 0 ? r.Summary : StatusText(r);
         SetText(row.Children[1], g.Title, g.IsGroup ? string.Join(", ", g.Rows.Select(x => x.Host)) : r.Host);
         SetText(row.Children[2], summary, summary);
-        SetText(row.Children[3], r.Exit is { } e ? $"exit {e}" : r.IsFinished ? StatusText(r) : "", null);
+        SetText(row.Children[3], StatusText(r) + (r.Exit is { } e && e != 0 ? $" · exit {e}" : ""), null);
         SetText(row.Children[4], r.IsFinished || r.Millis > 0 ? TaskGrid.Duration(r.Millis) : "", null);
         AutomationProperties.SetName(row, $"{g.Title}: {StatusText(r)}, {summary}");
         var output = (TextBox)row.Children[6];
@@ -209,7 +215,7 @@ internal sealed class TaskResultsGrid
         foreach (var d in TaskGrid.Diff(picked[0].First.Output, picked[1].First.Output))
         {
             var text = (d.Kind switch { DiffKind.Left => "− ", DiffKind.Right => "+ ", _ => "  " }) + d.Text;
-            var line = new TextBlock { Text = text, FontFamily = new FontFamily(MonoFont), IsTextSelectionEnabled = true };
+            var line = new TextBlock { Text = text, FontFamily = Ui.Mono(), FontSize = Ui.Double("MonoFontSize"), IsTextSelectionEnabled = true };
             if (d.Kind != DiffKind.Same) line.Foreground = new SolidColorBrush(d.Kind == DiffKind.Left ? Colors.Firebrick : Colors.SeaGreen);
             lines.Children.Add(line);
         }

@@ -11,7 +11,18 @@ struct RecentSession: Decodable, Identifiable, Equatable {
     let `protocol`: String
     let lastConnectedAt: Int64?
     let lastError: String?
+    /// A plugin entry's library type name (`<plugin id>/<type id>`); nil for built-in types.
+    let pluginType: String?
+    /// The plugin type's name from the core, when the plugin is installed.
+    let pluginName: String?
     var id: String { connection }
+
+    /// The type name a plugin row shows: the core's, else the app's own list, else the type id.
+    @MainActor var pluginTypeName: String? {
+        guard let pluginType else { return nil }
+        return pluginName ?? PluginEntries.types.first(where: { $0.id == pluginType })?.name
+            ?? pluginType.split(separator: "/").last.map(String.init)
+    }
 
     var address: String { sessionAddress(user: user, host: host, port: port) }
 
@@ -88,12 +99,13 @@ struct StartPage: View {
     private func reload() {
         guard let lib = commands.model.library else { return }
         do {
-            recents = try RecentSession.decode(lib.recentSessionsJson(dataDir: LibraryModel.stateDir, limit: Self.recentLimit))
+            recents = try RecentSession.decode(lib.recentSessionsWithPluginsJson(dataDir: LibraryModel.stateDir, pluginDataDir: LibraryModel.dataDir.path, limit: Self.recentLimit))
             loadError = nil
         } catch {
             loadError = "Recent sessions could not be read: \(error.userMessage)"
         }
         DriverEvents.recentNames = recents.map(\.name)
+        DriverEvents.recentIcons = Dictionary(recents.map { ($0.name, $0.protocol) }, uniquingKeysWith: { a, _ in a })
     }
 
     private func open(_ id: String) {
@@ -119,12 +131,19 @@ private struct RecentRow: View {
         return Date(timeIntervalSince1970: TimeInterval(at)).formatted(.relative(presentation: .named))
     }
 
+    private var detail: String {
+        guard let type = recent.pluginTypeName else { return recent.address }
+        return "\(recent.address) · \(type)"
+    }
+
     var body: some View {
         HStack(spacing: DS.Space.xs) {
-            Image(systemName: protocolSymbol(recent.protocol)).frame(width: 18)
+            // The tree's icon for the row's type (OutlineCell draws `Icons.image(protocol)`): the art tile for
+            // built-in and plugin types alike, never the dashed-square fallback (B5, V13-PLUGIN-RECENTS).
+            ObjectIcon(id: recent.protocol).frame(width: 18)
             VStack(alignment: .leading, spacing: 0) {
                 Text(recent.name)
-                Text(recent.address).font(DS.Font.caption.monospaced()).foregroundStyle(.secondary)
+                Text(detail).font(DS.Font.caption.monospaced()).foregroundStyle(.secondary)
             }
             Spacer()
             if let err = recent.lastError {
@@ -136,17 +155,13 @@ private struct RecentRow: View {
     }
 }
 
-/// The start page's Quick Connect, Return's default only while nothing covers the page: under a window
-/// panel or the New Connection form, Return opened Quick Connect behind it instead of pressing their
-/// own default button. Its own view, so a panel opening re-renders this button only.
+/// The start page's Quick Connect. Its own view, so a panel opening re-renders this button only.
 private struct StartQuickConnectButton: View {
-    @Environment(Commands.self) private var commands
     @Environment(AppRouter.self) private var router
 
     var body: some View {
-        let covered = commands.panel != nil || commands.addConnection != nil
         Button("Quick Connect…") { router.open("quick-connect") }
-            .keyboardShortcut(covered ? nil : .defaultAction)
+            .defaultActionUnlessCovered()
             .dsPrimaryButton()
     }
 }

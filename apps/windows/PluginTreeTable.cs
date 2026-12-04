@@ -16,8 +16,7 @@ namespace Bastion.Shell;
 internal sealed partial class PluginTabView
 {
     /// <summary>Indent per tree level, the size of the disclosure button and of the sort arrow.</summary>
-    private const double TreeIndent = 16, DisclosureSize = 24, SortGlyphSize = 10;
-    private const string SortUpGlyph = "", SortDownGlyph = "";
+    private const double TreeIndent = 16, DisclosureSize = 24;
 
     /// <summary>The last sort the user picked, per node: drawn as the arrow on that header.</summary>
     private readonly Dictionary<int, (int Column, bool Ascending)> _sorts = [];
@@ -36,7 +35,7 @@ internal sealed partial class PluginTabView
         for (var i = 0; i < columns.Count; i++)
         {
             var titleText = PluginViewModel.Str(columns[i], "title") ?? "";
-            var title = Ui.Text(titleText, "BodyStrongTextStyle");
+            var title = Ui.Text(titleText, "TableHeaderTextStyle");
             title.TextTrimming = TextTrimming.CharacterEllipsis;
             title.VerticalAlignment = VerticalAlignment.Center;
             PluginDashboardParts.TipWhenTrimmed(title);
@@ -47,28 +46,20 @@ internal sealed partial class PluginTabView
                 AddGridCell(header, title, i, columns.Count);
                 continue;
             }
-            var content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = Ui.Double("Space4"), Children = { title } };
             var sorted = _sorts.TryGetValue(id, out var s) && s.Column == i;
-            if (sorted)
-            {
-                content.Children.Add(new FontIcon
-                {
-                    Glyph = s.Ascending ? SortUpGlyph : SortDownGlyph,
-                    FontFamily = (FontFamily)Application.Current.Resources["SymbolFontFamily"],
-                    FontSize = SortGlyphSize,
-                    VerticalAlignment = VerticalAlignment.Center,
-                });
-            }
+            var content = Ui.SortHeader(titleText, sorted, sorted && !s.Ascending, out var sortTitle);
+            sortTitle.TextTrimming = TextTrimming.CharacterEllipsis;
+            PluginDashboardParts.TipWhenTrimmed(sortTitle);
             var b = new Button
             {
                 Content = content,
                 Style = Ui.Style("SubtleButtonStyle"),
                 Padding = new Thickness(0),
-                MinHeight = TableRowHeight,
+                MinHeight = Ui.Double("TableRowHeight"),
                 HorizontalAlignment = HorizontalAlignment.Stretch,
                 HorizontalContentAlignment = right ? HorizontalAlignment.Right : HorizontalAlignment.Left,
             };
-            AutomationProperties.SetName(b, $"Sort by {titleText}");
+            AutomationProperties.SetName(b, Ui.SortName(titleText, sorted, sorted && !s.Ascending));
             AutomationProperties.SetAutomationId(b, $"plugin-sort-{id}-{i}");
             ToolTipService.SetToolTip(b, sorted ? (s.Ascending ? "Sorted ascending; click for descending" : "Sorted descending; click for ascending") : $"Sort by {titleText}");
             var column = i;
@@ -83,7 +74,7 @@ internal sealed partial class PluginTabView
         return new Border { BorderBrush = Ui.Brush(this, "DividerBrush"), BorderThickness = new Thickness(0, 0, 0, 1), Child = header };
     }
 
-    /// <summary>The grid of a header or row: a header's Border, a table row's band Border, a tree row's list item.</summary>
+    /// <summary>The grid of a header or row: a header's Border, a table row's Border, a tree row's list item.</summary>
     private static Grid? RowGridOf(object? o) => o switch
     {
         Grid g => g,
@@ -111,7 +102,7 @@ internal sealed partial class PluginTabView
         for (var i = 0; i < w.Length; i++)
         {
             var values = rows.Take(PluginTableFit.FitRows).Select(r => i < r.Count ? r[i] : "").OrderByDescending(v => v.Length).Take(3);
-            var widest = values.Select(v => TextWidth(v, "BodyTextStyle")).Append(i < titles.Count ? TextWidth(titles[i], "BodyStrongTextStyle") + SortGlyphSize + 4 : 0).Max();
+            var widest = values.Select(v => TextWidth(v, "BodyTextStyle")).Append(i < titles.Count ? TextWidth(titles[i], "TableHeaderTextStyle") + Ui.Double("SortGlyphSize") + Ui.Double("Space4") : 0).Max();
             var room = widest + PluginTableFit.Pad + (lead is not null && i < lead.Count ? lead[i] : 0);
             w[i] = Math.Clamp(Math.Max(w[i], room), PluginTableFit.MinWidth, PluginTableFit.MaxWidth);
         }
@@ -204,12 +195,9 @@ internal sealed partial class PluginTabView
         var panel = new StackPanel { Spacing = 4 };
         var list = new ListView { SelectionMode = ListViewSelectionMode.Single, MaxHeight = 480, ItemContainerStyle = CompactRowStyle() };
         AccentSelection(list);
-        var band = Ui.Brush(this, "SubtleFillColorSecondaryBrush");
         for (var k = 0; k < rows.Count; k++)
         {
             var item = TreeTableRow(id, rows[k], widths, columns.Count, flat);
-            // Alternating bands on the row's content, as the plain table (#1578), so the selection's accent shows through.
-            if (k % 2 == 1 && item.Content is Panel row) row.Background = band;
             list.Items.Add(item);
         }
         var picked = _treeSelection.GetValueOrDefault(id);

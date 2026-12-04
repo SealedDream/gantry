@@ -173,6 +173,24 @@ public sealed partial class MainWindow
         form.Children.Add(error);
         var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = Ui.Double("Space8"), HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, Ui.Double("Space24"), 0, 0) };
         actions.Children.Add(quit);
+        if (App.PersonalHello is { } hello)
+        {
+            // V13-HELLO-KEY: the signature itself opens Personal; a prompt alone opens nothing.
+            var helloButton = new Button { Content = "Windows Hello" };
+            AutomationProperties.SetAutomationId(helloButton, "PersonalUnlockHello");
+            ToolTipService.SetToolTip(helloButton, "Unlock with face, fingerprint or PIN");
+            helloButton.Click += async (_, _) =>
+            {
+                var (outcome, sig) = await SignHelloAsync(Convert.FromBase64String(hello.Challenge), create: false);
+                if (outcome == HelloKey.Outcome.Signed && sig is not null) { app.UnlockPersonalWithHello(sig); return; }
+                HelloKey.Wipe(sig);
+                if (outcome == HelloKey.Outcome.Canceled) return;
+                if (outcome == HelloKey.Outcome.NotFound) StaleHello.Add(PersonalHelloId);
+                error.Text = outcome == HelloKey.Outcome.NotFound ? HelloResetMessage : "Windows Hello did not confirm you. Type the password instead.";
+                error.Visibility = Visibility.Visible;
+            };
+            actions.Children.Add(helloButton);
+        }
         actions.Children.Add(unlock);
         return FirstLaunchShell(FirstLaunchLeft(null, null), form, actions, "PersonalUnlockPanel");
     }
@@ -407,6 +425,7 @@ public sealed partial class MainWindow
                 }
                 catch (BastionException ex) { return Fail(error, ex.Message); }
             })) return;
+        BuildDocumentsMenu(); // "Unlock with Windows Hello" depends on the master password (V13-HELLO-KEY)
         Announce("Library password saved");
     }
 }

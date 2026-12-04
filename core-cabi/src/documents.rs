@@ -6,6 +6,9 @@
 //! ([`bastion_document_library`]), so every existing `bastion_library_*` call works on it and
 //! saves into the document. Windows Hello: show the Hello prompt (`UserConsentVerifier`) first,
 //! then call [`bastion_document_unlock_biometric`]; the key is a DPAPI blob for the current user.
+//! Since V13-HELLO-KEY the app signs [`bastion_document_hello_challenge_json`] with its Hello
+//! credential and calls [`bastion_document_unlock_hello`]; the DPAPI path is only the one-time
+//! migration of pre-1.3 keys.
 use std::ffi::c_char;
 use std::ptr::null_mut;
 use std::sync::Arc;
@@ -202,6 +205,60 @@ pub unsafe extern "C" fn bastion_document_set_password(d: *const BastionDocument
 pub unsafe extern "C" fn bastion_document_set_biometric(d: *const BastionDocumentHandle, on: i32, err: *mut *mut c_char) -> i32 {
     guarded(err, -1, || {
         doc(d)?.set_biometric(on != 0).map_err(coded)?;
+        set_ok()
+    })
+}
+
+/// Bytes from a caller buffer (`ptr`, `len`); empty is refused.
+///
+/// # Safety
+/// `ptr` NULL or `len` readable bytes.
+unsafe fn bytes<'a>(ptr: *const u8, len: usize, what: &str) -> Result<&'a [u8], String> {
+    if ptr.is_null() || len == 0 {
+        return Err(format!("{what} is required"));
+    }
+    Ok(std::slice::from_raw_parts(ptr, len))
+}
+
+/// V13-HELLO-KEY: what the Windows Hello credential must sign, as
+/// `{"bound","enrolled","salt","challenge","documentKey"}` (`bound`: the document was bound to Hello once, so the
+/// legacy DPAPI path is never offered) (salt and challenge base64). `fresh` != 0 gives a
+/// new salt for a newly created Hello credential. Free with `bastion_string_free`.
+///
+/// # Safety
+/// `d` live; `err` NULL or writable.
+#[no_mangle]
+pub unsafe extern "C" fn bastion_document_hello_challenge_json(d: *const BastionDocumentHandle, fresh: i32, err: *mut *mut c_char) -> *mut c_char {
+    use base64::Engine;
+    guarded(err, null_mut(), || {
+        let c = doc(d)?.hello_challenge(fresh != 0).map_err(coded)?;
+        let b64 = base64::engine::general_purpose::STANDARD;
+        Ok(to_c(json!({ "bound": c.bound, "enrolled": c.enrolled, "salt": b64.encode(&c.salt), "challenge": b64.encode(&c.challenge), "documentKey": c.document_key }).to_string()))
+    })
+}
+
+/// V13-HELLO-KEY: turn on Windows Hello unlock bound to the signature `sig` (over the challenge for
+/// `salt`, both raw bytes). Needs an unlocked, protected document. The caller zeroes `sig` after.
+///
+/// # Safety
+/// `d` live; `salt`/`sig` point to their lengths; `err` NULL or writable.
+#[no_mangle]
+pub unsafe extern "C" fn bastion_document_hello_enable(d: *const BastionDocumentHandle, salt: *const u8, salt_len: usize, sig: *const u8, sig_len: usize, err: *mut *mut c_char) -> i32 {
+    guarded(err, -1, || {
+        doc(d)?.hello_enable(bytes(salt, salt_len, "salt")?, bytes(sig, sig_len, "signature")?).map_err(coded)?;
+        set_ok()
+    })
+}
+
+/// V13-HELLO-KEY: unlock with a Windows Hello signature over the stored challenge. -1 with `*err`
+/// when it does not open (no Hello key here, other credential): the password still works.
+///
+/// # Safety
+/// `d` live; `sig` points to `sig_len` bytes; `err` NULL or writable.
+#[no_mangle]
+pub unsafe extern "C" fn bastion_document_unlock_hello(d: *const BastionDocumentHandle, sig: *const u8, sig_len: usize, err: *mut *mut c_char) -> i32 {
+    guarded(err, -1, || {
+        doc(d)?.unlock_hello(bytes(sig, sig_len, "signature")?).map_err(coded)?;
         set_ok()
     })
 }

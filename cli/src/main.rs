@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use aliases::Role;
+use bastion_core::app_dirs;
 use bastion_core::ipc::{self, Request, Response, PROTOCOL_VERSION};
 use bastion_core::store::Store;
 use bastion_core::tunnel_registry::TunnelRegistry;
@@ -16,41 +17,38 @@ use bastion_core::tunnel_registry::TunnelRegistry;
 const USAGE: &str = "usage: bastion <command>
   list [--json]                     list connections in the library
   pick [--protocol ssh|rdp|vnc]     choose a connection interactively and open it
-  ping                              check that the Bastion app is running
+  ping                              check that the Gantry app is running
   open <name> [--files] [--protocol P]   open a session (or SFTP browser) in the running app
   tunnel [<name>]                   start a saved tunnel (picker without a name)
   aliases list | install [--dir DIR] [name=role ...] | uninstall
                                     opt-in shortcuts; roles: ssh rdp vnc tunnel
                                     (default sshp=ssh rdpp=rdp vncp=vnc tun=tunnel in ~/.local/bin)";
 
-/// Same location rules as the apps: `BASTION_LIBRARY`, else the per-user app data folder.
-/// Bastion Native keeps its data in `Bastion`, Bastion Tauri in `Bastion Tauri`; the CLI ships
-/// with both, so it uses the folder of the app that is running (an IPC token is present), else
-/// the one that has a library, else Native's.
+/// Same location rules as the apps (`bastion_core::app_dirs`): `BASTION_LIBRARY`, else the
+/// per-user data folder. Native keeps it in `Gantry` (MSIX: also the packaged copy), Tauri in
+/// `Bastion Tauri`; the CLI uses the folder of the app that is running (an IPC token is
+/// present), else the one that has data, else Native's.
 fn library_path() -> Option<PathBuf> {
     if let Some(p) = std::env::var_os("BASTION_LIBRARY") {
         return Some(PathBuf::from(p));
     }
-    let base = if cfg!(target_os = "macos") {
-        std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Library/Application Support"))
-    } else if cfg!(windows) {
-        std::env::var_os("APPDATA").map(PathBuf::from)
-    } else {
-        std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
-    };
-    base.map(|b| pick_data_dir(&b).join("library.json"))
+    pick_data_dir(&app_dirs::data_dir_candidates(&app_dirs::Env::current())).map(|d| d.join("library.json"))
 }
 
-const DATA_DIR_NAMES: [&str; 2] = ["Bastion", "Bastion Tauri"];
+fn pick_data_dir(dirs: &[PathBuf]) -> Option<PathBuf> {
+    // The Native app's folders (Gantry, MSIX copies) win whenever one of them has a library or a
+    // running app; the old Tauri folder is only a fallback, so a stale token there never hides
+    // the library the Native app opens.
+    let (fallback, own): (Vec<&PathBuf>, Vec<&PathBuf>) =
+        dirs.iter().partition(|d| d.file_name().is_some_and(|n| n == app_dirs::TAURI_DIR));
+    pick_in(&own).or_else(|| pick_in(&fallback)).or(dirs.first()).cloned()
+}
 
-fn pick_data_dir(base: &Path) -> PathBuf {
-    let dirs = DATA_DIR_NAMES.map(|n| base.join(n));
-    // A token alone can be stale (an app that was killed leaves it), so a folder whose app
-    // answers a ping wins over one that only has a token file.
-    let answering = dirs.iter().find(|d| answers(d));
-    let running = answering.or_else(|| dirs.iter().find(|d| ipc::running_flavour(d).is_some()));
-    let has_library = dirs.iter().find(|d| d.join("library.json").exists());
-    running.or(has_library).unwrap_or(&dirs[0]).clone()
+/// In `dirs`: the folder whose app answers a ping, else the one with data, else one with a token
+/// (a token alone can be stale: a killed app leaves it).
+fn pick_in<'a>(dirs: &[&'a PathBuf]) -> Option<&'a PathBuf> {
+    let has_data = |d: &&&PathBuf| d.join("library.json").exists() || d.join("document-keys").exists();
+    dirs.iter().find(|d| answers(d)).or_else(|| dirs.iter().find(has_data)).or_else(|| dirs.iter().find(|d| ipc::running_flavour(d).is_some())).copied()
 }
 
 /// True when an app with a token on `dir` answers a ping.
@@ -68,8 +66,36 @@ fn protocol_name(p: bastion_core::model::Protocol) -> String {
     p.as_str().to_string()
 }
 
+/// Loads the plain `library.json`. A Gantry document library (`.gantry`, unlocked by the app with
+/// Keychain/Touch ID or DPAPI/Hello) is not readable by the CLI yet: say so, never fall back.
+fn load_library(path: &Path) -> Result<bastion_core::model::Document, String> {
+    if !path.exists() {
+        if let Some(dir) = path.parent().filter(|d| d.join("document-keys").exists()) {
+            let doc = document_library(dir).unwrap_or_else(|| dir.to_path_buf());
+            return Err(format!("{}: this library format is not supported by the CLI yet", doc.display()));
+        }
+    }
+    Store::new(path).load().map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// The document the app opens: the location it stored (`library-location`), else the default
+/// `Documents/Gantry/Personal.gantry`, else the pre-rename `Documents/Bastion/Personal.bastion`.
+fn document_library(data_dir: &Path) -> Option<PathBuf> {
+    if let Ok(text) = std::fs::read_to_string(data_dir.join("library-location")) {
+        let p = PathBuf::from(text.trim());
+        if !text.trim().is_empty() {
+            return Some(p);
+        }
+    }
+    let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from)?;
+    [("Gantry", "Personal.gantry"), ("Bastion", "Personal.bastion")]
+        .into_iter()
+        .map(|(d, f)| home.join("Documents").join(d).join(f))
+        .find(|f| f.exists())
+}
+
 fn list(json: bool, path: &Path) -> Result<(), String> {
-    let doc = Store::new(path).load().map_err(|e| format!("{}: {e}", path.display()))?;
+    let doc = load_library(path)?;
     let rows = doc.connections();
     if json {
         let items: Vec<_> = rows
@@ -115,7 +141,7 @@ fn open(path: &Path, name: String, files: bool, protocol: Option<String>) -> Res
 
 /// The connection to open: `name` if given, else the picker over connections of `protocol`.
 fn pick_connection(path: &Path, protocol: Option<&str>) -> Result<Option<String>, String> {
-    let doc = Store::new(path).load().map_err(|e| format!("{}: {e}", path.display()))?;
+    let doc = load_library(path)?;
     let rows: Vec<_> = doc.connections().into_iter().filter(|r| protocol.is_none_or(|p| protocol_name(r.connection.protocol) == p)).collect();
     let items: Vec<picker::Item> = rows.iter().map(|r| picker::Item { title: r.connection.name.clone(), detail: format!("{} · {}", r.connection.host, r.path.join("/")) }).collect();
     Ok(picker::pick(protocol.unwrap_or("connection"), &items)?.map(|i| rows[i].connection.id.to_string()))
@@ -125,7 +151,7 @@ fn tunnel(path: &Path, name: Option<String>) -> Result<(), String> {
     let name = match name {
         Some(n) => n,
         None => {
-            let doc = Store::new(path).load().map_err(|e| format!("{}: {e}", path.display()))?;
+            let doc = load_library(path)?;
             // Native keeps saved tunnels in the library; Bastion Tauri in `tunnels.json` beside it.
             let mut rows: Vec<(String, String, String)> = doc.tunnels.iter().map(|t| (t.id.to_string(), t.name.clone(), t.summary())).collect();
             let registry = path.with_file_name("tunnels.json");
@@ -215,13 +241,16 @@ fn run_alias(role: Role, args: &[String], path: &Path) -> Result<(), String> {
 
 fn run(argv0: &str, args: &[String]) -> Result<(), String> {
     let path = library_path().ok_or("cannot find the library location; set BASTION_LIBRARY")?;
+    if let Some(dir) = path.parent() {
+        eprintln!("data folder: {}", dir.display());
+    }
     if let Some(role) = path.parent().and_then(|d| aliases::role_for(d, argv0)) {
         return run_alias(role, args, &path);
     }
     match args.first().map(String::as_str) {
         Some("list") => list(args.iter().any(|a| a == "--json"), &path),
         Some("ping") => match send(&path, Request::Ping)? {
-            Response::Pong { version } if version == PROTOCOL_VERSION => Ok(println!("Bastion is running")),
+            Response::Pong { version } if version == PROTOCOL_VERSION => Ok(println!("Gantry is running")),
             Response::Pong { version } => Err(format!("app speaks IPC v{version}, CLI v{PROTOCOL_VERSION}")),
             other => Err(format!("unexpected reply: {other:?}")),
         },
@@ -268,19 +297,46 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod data_dir_tests {
     use super::pick_data_dir;
+    use bastion_core::app_dirs::{self, Env};
 
     #[test]
-    fn prefers_the_running_app_then_a_library_then_native() {
+    fn own_folder_wins_over_old_tauri_folder() {
         let t = tempfile::tempdir().unwrap();
-        let (native, tauri) = (t.path().join("Bastion"), t.path().join("Bastion Tauri"));
-        assert_eq!(pick_data_dir(t.path()), native);
+        let (native, msix, tauri) = (t.path().join("Gantry"), t.path().join("pkg/Gantry"), t.path().join("Bastion Tauri"));
+        let dirs = vec![native.clone(), msix.clone(), tauri.clone()];
+        assert_eq!(pick_data_dir(&dirs), Some(native.clone()));
+        assert_eq!(pick_data_dir(&[]), None);
+        // Only the old folder has a library and a leftover token: fallback.
         std::fs::create_dir_all(&tauri).unwrap();
         std::fs::write(tauri.join("library.json"), "{}").unwrap();
-        assert_eq!(pick_data_dir(t.path()), tauri);
+        bastion_core::ipc::issue_token_for(&tauri, bastion_core::ipc::Flavour::Tauri).unwrap();
+        assert_eq!(pick_data_dir(&dirs), Some(tauri.clone()));
+        // A document library (no library.json) in the MSIX copy beats the old folder.
+        std::fs::create_dir_all(msix.join("document-keys")).unwrap();
+        assert_eq!(pick_data_dir(&dirs), Some(msix.clone()));
+        // Both folders have a library, the old one also a stale token: the app's own folder.
         std::fs::create_dir_all(&native).unwrap();
         std::fs::write(native.join("library.json"), "{}").unwrap();
-        assert_eq!(pick_data_dir(t.path()), native);
-        bastion_core::ipc::issue_token_for(&tauri, bastion_core::ipc::Flavour::Tauri).unwrap();
-        assert_eq!(pick_data_dir(t.path()), tauri);
+        assert_eq!(pick_data_dir(&dirs), Some(native));
+    }
+
+    #[test]
+    fn document_library_gives_a_clear_error_not_a_fallback() {
+        let t = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(t.path().join("document-keys")).unwrap();
+        let err = super::load_library(&t.path().join("library.json")).unwrap_err();
+        assert!(err.contains("not supported by the CLI yet"), "{err}");
+        let doc = t.path().join("Lab.gantry");
+        std::fs::write(t.path().join("library-location"), format!("{}\n", doc.display())).unwrap();
+        let err = super::load_library(&t.path().join("library.json")).unwrap_err();
+        assert!(err.starts_with(&doc.display().to_string()), "{err}");
+    }
+
+    #[test]
+    fn default_is_the_gantry_folder_the_app_uses() {
+        let t = tempfile::tempdir().unwrap();
+        let env = Env { home: Some(t.path().into()), appdata: Some(t.path().into()), local_appdata: None, xdg_data_home: Some(t.path().into()) };
+        let picked = pick_data_dir(&app_dirs::data_dir_candidates(&env)).unwrap();
+        assert_eq!(Some(picked), app_dirs::native_data_dir(&env));
     }
 }

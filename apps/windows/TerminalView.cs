@@ -116,7 +116,7 @@ public sealed partial class TerminalView : UserControl, IDisposable
         IsHitTestVisible = false,
         Visibility = Visibility.Collapsed,
     };
-    private readonly TextBlock _bannerText = new() { Foreground = new SolidColorBrush(Colors.White), FontSize = 13, VerticalAlignment = VerticalAlignment.Center };
+    private readonly TextBlock _bannerText = new() { Foreground = new SolidColorBrush(Colors.White), FontSize = Ui.Double("CaptionFontSize"), VerticalAlignment = VerticalAlignment.Center };
     /// <summary>Owner point W25: spins while the link is being retried, so a dropped session visibly keeps trying.</summary>
     private readonly ProgressRing _bannerRing = new()
     {

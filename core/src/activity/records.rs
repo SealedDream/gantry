@@ -125,8 +125,14 @@ pub struct SessionStart {
     /// Root first. The folder filter matches on these ids, so history survives a move or delete.
     #[serde(default)]
     pub folder_path: Vec<FolderRef>,
-    /// The model's protocol name (`ssh`, `rdp`, …).
+    /// The model's protocol name (`ssh`, `rdp`, …), or `plugin` for a plugin view. A plugin
+    /// entry's stored type (`<plugin id>/<type id>`) given here is stored as `plugin` with
+    /// that type in `plugin_type`.
     pub protocol: String,
+    /// A plugin view's type id (`<plugin id>/<type id>`), kept apart because the protocol field
+    /// is short. Stored only when it is a plain id ([`clean_plugin_type`]).
+    #[serde(default)]
+    pub plugin_type: Option<String>,
     /// A host name or address. A URL is reduced to its host (and port).
     pub host: String,
     #[serde(default)]
@@ -223,6 +229,9 @@ pub struct SessionSummary {
     pub connection_name: String,
     pub folder_path: Vec<FolderRef>,
     pub protocol: String,
+    /// Set for a plugin view (`protocol` is `plugin`); left out of the JSON otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plugin_type: Option<String>,
     pub host: String,
     pub port: Option<u16>,
     pub username: Option<String>,
@@ -272,6 +281,9 @@ pub(super) struct StartLine {
     #[serde(default)]
     pub(super) folder_path: Vec<FolderRef>,
     pub(super) protocol: String,
+    /// Added in 1.3 (V13-PLUGIN-ACTIVITY): absent in older lines and for built-in protocols.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) plugin_type: Option<String>,
     pub(super) host: String,
     #[serde(default)]
     pub(super) port: Option<u16>,
@@ -318,6 +330,7 @@ pub(super) fn summary(s: StartLine, end: Option<EndLine>) -> SessionSummary {
         connection_name: s.connection_name,
         folder_path: s.folder_path,
         protocol: s.protocol,
+        plugin_type: s.plugin_type,
         host: s.host,
         port: s.port,
         username: s.username,
@@ -368,6 +381,32 @@ pub fn device_name() -> String {
 }
 
 /// One bounded line of text: control characters become spaces, then trimmed and cut.
+/// The protocol name stored for every plugin view.
+pub const PLUGIN_PROTOCOL: &str = "plugin";
+
+/// A plugin type id as stored: ASCII letters, digits and `._-/` only, at most
+/// [`MAX_PLUGIN_TYPE_CHARS`], lowercased. Anything else is not an id (it may be free text from a
+/// library file), so it is not stored at all.
+pub fn clean_plugin_type(id: &str) -> Option<String> {
+    let id = id.trim();
+    let plain = !id.is_empty()
+        && id.len() <= MAX_PLUGIN_TYPE_CHARS
+        && id.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-/".contains(&b));
+    plain.then(|| id.to_ascii_lowercase())
+}
+
+/// The stored protocol and plugin type of a start. A plugin view is stored as `plugin` with its
+/// type apart, whether the caller named it in `plugin_type` or passed the entry's stored type
+/// (`<plugin id>/<type id>`, which no built-in protocol contains) as the protocol.
+pub(super) fn stored_protocol(protocol: &str, plugin_type: Option<&str>) -> (String, Option<String>) {
+    let protocol = protocol.trim();
+    if plugin_type.is_some() || protocol.eq_ignore_ascii_case(PLUGIN_PROTOCOL) || protocol.contains('/') {
+        let id = plugin_type.or_else(|| protocol.contains('/').then_some(protocol));
+        return (PLUGIN_PROTOCOL.to_string(), id.and_then(clean_plugin_type));
+    }
+    (clean(protocol, MAX_PROTOCOL_CHARS).to_lowercase(), None)
+}
+
 pub(super) fn clean(text: &str, max_chars: usize) -> String {
     let flat: String = text.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
     let flat = flat.trim();

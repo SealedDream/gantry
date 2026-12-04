@@ -17,7 +17,7 @@ A="$T/dir with spaces/ünï \$(x) ;&/Bastion-windows-x64.zip"; echo one > "$A"
 B="$T/plain.zip"; echo two > "$B"
 VERSION=$(sed -n 's/^version = "\(.*\)"$/\1/p' "$ROOT/core-ffi/Cargo.toml" | head -1)
 out=$(PATH="$T/bin:$PATH" sh "$ROOT/scripts/release.sh" --dry-run "$VERSION" "$KEY" "$A" "$B")
-dir=$(printf '%s\n' "$out" | sed -n 's/^dry run: signed manifest and artifacts in \(.*\) (not uploaded)$/\1/p')
+dir=$(printf '%s\n' "$out" | sed -n 's/^dry run: manifest .* and artifacts in \(.*\) (not uploaded)$/\1/p')
 python3 -I - "$dir/update-manifest.json" <<'PY'
 import json, sys
 files = json.load(open(sys.argv[1]))["files"]

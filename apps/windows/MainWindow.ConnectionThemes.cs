@@ -59,7 +59,8 @@ public sealed partial class MainWindow
         SessionHost.Padding = new Thickness(0);
         var bg = pane.BackgroundColor;
         // UI-06: Home and a connection page hide the terminal, so the window takes the stock colours while they show.
-        SyncWindowTones(SessionHost.Visibility == Visibility.Visible ? pane : null);
+        // V13-B4: the folder page is opaque over the sessions, so a terminal under it does not set the tones either.
+        SyncWindowTones(SessionHost.Visibility == Visibility.Visible && !DashboardShown ? pane : null);
         SessionHost.Background = new Microsoft.UI.Xaml.Media.SolidColorBrush(
             Windows.UI.Color.FromArgb(255, (byte)(bg >> 16), (byte)(bg >> 8), (byte)bg));
     }

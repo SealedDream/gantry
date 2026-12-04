@@ -36,7 +36,8 @@ struct ContentView: View {
     @State private var simulation = FullScreenSimulation.shared
     @State private var dock = AutoDock.shared
     private var fullScreen: Bool { realFullScreen || simulation.isOn }
-    @State private var search = ""
+    /// The library filter text, in its own object: a keystroke re-runs only the views that read it (V13-SPEED-FIX-MAC).
+    @State private var search = LibrarySearch()
     @FocusState private var searchFocused: Bool
     @State private var showingImport = false
     @State private var showingSources = false
@@ -68,7 +69,7 @@ struct ContentView: View {
         let _ = RenderCount.hit("ContentView")
         // The columns read whether the library shows; this body does not, so a library toggle does
         // not re-run it (MAC-STALLS).
-        LibraryColumns(sel: sel, search: $search, searchFocused: $searchFocused, showingImport: $showingImport,
+        LibraryColumns(sel: sel, search: search, searchFocused: $searchFocused, showingImport: $showingImport,
                        showingQuickConnect: $showingQuickConnect, addMenu: addMenu, demand: inspectorDemand,
                        inspectorAsOverlay: inspectorAsOverlay, inspectorMaxNow: inspectorMaxNow, fullScreen: fullScreen,
                        reduceMotion: reduceMotion, libraryShownChanged: { updateTooNarrow() })
@@ -80,7 +81,7 @@ struct ContentView: View {
             // Full-screen auto-dock: the library slides in over the sessions; the column stays hidden.
             if dock.docked && launch.isOpen && gate.isOpen {
                 HStack(spacing: 0) {
-                    LibrarySidebar(sel: sel, search: $search, commands: commands)
+                    LibrarySidebar(sel: sel, search: search, commands: commands)
                     Divider()
                 }
                 .frame(width: DS.Size.sidebarIdeal)
@@ -719,7 +720,7 @@ struct SessionDetail: View {
                     EmptyState(symbol: "server.rack", title: "No connections", message: "Add a host or import your OpenSSH configuration.") {
                         HStack(spacing: DS.Space.xs) {
                             Button("Import SSH Config…") { showingImport = true }.dsSecondaryButton()
-                            Button("Add Connection") { commands.run("new-connection", on: nil) }.keyboardShortcut(.defaultAction)
+                            Button("Add Connection") { commands.run("new-connection", on: nil) }.defaultActionUnlessCovered()
                                 .dsPrimaryButton()
                         }
                     }

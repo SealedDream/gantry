@@ -103,12 +103,20 @@ pub fn endpoint(data_dir: &Path, flavour: Flavour) -> PathBuf {
 #[cfg(windows)]
 pub fn endpoint(data_dir: &Path, flavour: Flavour) -> PathBuf {
     let sid = crate::winacl::current_user_sid().unwrap_or_else(|_| "unknown".into());
-    // FNV-1a over the lower-cased path: stable across runs, unlike std's hasher.
+    PathBuf::from(format!(r"\\.\pipe\bastion{}-{sid}-{:016x}", flavour.suffix(), pipe_hash(data_dir, &crate::app_dirs::Env::current())))
+}
+
+/// FNV-1a over the lower-cased canonical path: stable across runs, unlike std's hasher. The path
+/// is first mapped to the one a packaged (MSIX) app sees ([`crate::app_dirs::app_view_of`]), so
+/// the app inside the package (virtual `%APPDATA%\Gantry`) and a CLI outside it (the physical
+/// `Packages\..\LocalCache\Roaming\Gantry`) name the same pipe.
+pub fn pipe_hash(data_dir: &Path, env: &crate::app_dirs::Env) -> u64 {
+    let canonical = crate::app_dirs::app_view_of(data_dir, env);
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for b in data_dir.to_string_lossy().to_lowercase().bytes() {
+    for b in canonical.to_string_lossy().to_lowercase().bytes() {
         h = (h ^ b as u64).wrapping_mul(0x100_0000_01b3);
     }
-    PathBuf::from(format!(r"\\.\pipe\bastion{}-{sid}-{h:016x}", flavour.suffix()))
+    h
 }
 
 /// The Native app's token file.

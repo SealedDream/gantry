@@ -3,6 +3,11 @@ import AppKit
 import SwiftUI
 import BastionCore
 
+extension Notification.Name {
+    /// `bench-filter`: sets the library sidebar's search text.
+    static let driverLibrarySearch = Notification.Name("driverLibrarySearch")
+}
+
 /// Verification aid (like `Snapshot`): with `BASTION_UI_SCRIPT=<file>` and `BASTION_SNAPSHOT=hold`, the app
 /// runs the script against its own window and writes `ui-log.txt` and the captures (`UIDriverCapture`) to `BASTION_UI_OUT`.
 /// Input is delivered as real `NSEvent`s to the window (mouse down/up with click counts, key downs with
@@ -813,9 +818,13 @@ final class Driver {
         case "bench-filter":
             // The code path the search field drives (filter → rebuild nodes → reload outline), timed.
             guard let c = outline?.coordinator else { return write("FAIL bench-filter") }
+            let renders = RenderCount.counts
             let t0 = CFAbsoluteTimeGetCurrent()
             c.filter = arg
             c.reload(diff: true)
+            // The search field's own value too, as typing sets it: otherwise the next SwiftUI update of the outline
+            // (the layout pass below) still passes the old text and undoes the filter.
+            NotificationCenter.default.post(name: .driverLibrarySearch, object: arg)
             let t1 = CFAbsoluteTimeGetCurrent()
             window?.contentView?.layoutSubtreeIfNeeded()
             let t2 = CFAbsoluteTimeGetCurrent()
@@ -823,6 +832,7 @@ final class Driver {
             let t3 = CFAbsoluteTimeGetCurrent()
             write(String(format: "FILTER '%@' %.1f ms -> %d rows (build %.1f, data %.1f, data+expand %.1f, reload %.1f, layout %.1f, display %.1f)", arg, (t3 - t0) * 1000,
                          outline?.numberOfRows ?? -1, c.lastBuildMs, c.lastDataMs, c.lastExpandMs, (t1 - t0) * 1000, (t2 - t1) * 1000, (t3 - t2) * 1000))
+            write("FILTER-RENDERS '\(arg)': \(RenderCount.delta(since: renders))")
             // The in-place patch must show exactly the rows a full rebuild shows. The check's own full
             // reload is not a user action: the stall watch skips it.
             let patched = visibleRowIds()
@@ -1272,8 +1282,17 @@ final class Driver {
                 }
                 await settle(0.1)
             }
+            // AppKit's tool-tip timer also reads the real pointer position: a posted move alone shows no tip while the
+            // pointer rests elsewhere (V13-REGR-LEFTOVERS item 5; passed on 11-29 only because the pointer was over the
+            // window). Put the real pointer on the view for the check, then back. UI suites hold the screen lock.
+            let back = CGEvent(source: nil)?.location
+            if let primary = NSScreen.screens.first { // CG coordinates run down from the primary screen's top
+                let p = w.convertPoint(toScreen: NSPoint(x: f.midX, y: f.midY))
+                CGWarpMouseCursorPosition(CGPoint(x: p.x, y: primary.frame.maxY - p.y))
+            }
             await settle(2.5)
             let panel = NSApp.windows.first { String(describing: type(of: $0)).contains("ToolTip") && $0.isVisible }
+            if let back { CGWarpMouseCursorPosition(back) }
             if p.count > 1, CaptureCheck.isValidName(p[1]) {
                 let shot = Process()
                 shot.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
@@ -1623,6 +1642,11 @@ final class Driver {
             case .success(let text): write("\(cmd.uppercased()) \(b.protocol()) \(text)")
             case .failure(let e): write("FAIL \(cmd): \(e)")
             }
+        case "files-delete", "files-delete-confirm":
+            // `files-delete <name>` opens the Delete confirm for an entry of the open folder; `files-delete-confirm` answers Delete.
+            NotificationCenter.default.post(name: .filesDelete, object: cmd == "files-delete" ? arg : nil)
+            await settle(cmd == "files-delete" ? 0.8 : 3)
+            write("\(cmd.uppercased()) posted")
         case "files-drop", "files-export":
             // `files-drop <local>;<local>` uploads into the open folder the way a Finder drop does;
             // `files-export <name>;<name>|<local folder>` downloads the way Download does. Both recurse.
@@ -1666,7 +1690,7 @@ final class Driver {
             await settle(cmd == "transfers" ? 0.2 : 2)
             write("TRANSFERS rule=\(q.rule) " + q.jobs.map { "\(($0.target as NSString).lastPathComponent):\($0.state)" }.joined(separator: " "))
         case "transfers-do", "transfers-wait":
-            // ER-C04. `transfers-do <cancel|pause|resume|retry> <name> <state> [secs]` acts on the job whose target is
+            // ER-C04. `transfers-do <cancel|pause|resume|retry|key-[cmd-|shift-|opt-|ctrl-]p> <name> <state> [secs]` acts on the job whose target is
             // named <name>, then waits for it to reach <state>; `transfers-wait <name> <state> [secs]` only waits. FAIL
             // when the job is missing or the state is not reached in time (default 20 s).
             guard let q = TransferQueueRunner.active else { return write("FAIL \(cmd): no files view") }
@@ -1681,6 +1705,18 @@ final class Driver {
             case "pause": q.pause(id)
             case "resume": q.resume(id)
             case "retry": q.retry(id)
+            case let a where a.hasPrefix("key-") && a.hasSuffix("-p") || a == "key-p":
+                // V13-MAC-PKEY: select the row and give the list's key handler P (`key-p`) or P with modifiers
+                // (`key-cmd-p`, `key-shift-opt-p`, …: must be ignored). No real key event, no focus steal.
+                let names: [String: EventModifiers] = ["cmd": .command, "shift": .shift, "opt": .option, "ctrl": .control]
+                let parts = a.split(separator: "-").dropFirst().dropLast().map(String.init)
+                guard parts.allSatisfy({ names[$0] != nil }) else { return write("FAIL transfers-do: unknown modifier in \(a)") }
+                let mods = parts.reduce(into: EventModifiers()) { $0.insert(names[$1]!) }
+                q.selected = id
+                let used = q.pauseKey("p", mods)
+                if mods.isEmpty && !used { return write("FAIL transfers-do \(a): P was not used on \(name)") }
+                q.selected = nil
+                if !mods.isEmpty && used { return write("FAIL transfers-do \(a): P with modifiers acted on \(name)") }
             case "": break
             default: return write("FAIL transfers-do: unknown action \(act)")
             }
@@ -1694,6 +1730,81 @@ final class Driver {
             }
             let final = job()?.state ?? "gone"
             write(final == want ? "TRANSFERS-DO \(act.isEmpty ? "wait" : act) \(name) \(seen.joined(separator: ">"))" : "FAIL \(cmd) \(act) \(name): \(seen.joined(separator: ">")), wanted \(want)")
+        case "transfers-key":
+            // V13-MAC-PKEY. `transfers-key <key|cmd+p|field:p> <name> <state> [secs]`: select the job's row in the
+            // queue list, give the list focus (first responder inside the window, no activation) and send a real
+            // key-down through NSApp.sendEvent (local key monitors run, as for a real press). `field:p` focuses a text field in the same window
+            // first, then types P there. Then waits for <state>, FAILing as transfers-do does.
+            guard let q = TransferQueueRunner.active, let window else { return write("FAIL transfers-key: no files view") }
+            let w = arg.split(separator: " ").map(String.init)
+            guard w.count >= 3 else { return write("FAIL transfers-key: needs <key> <name> <state> [secs]") }
+            let name = w[1], want = w[2], secs = Double(w.count > 3 ? w[3] : "") ?? 20
+            func job() -> TransferJobView? { q.jobs.last { ($0.target as NSString).lastPathComponent == name } }
+            guard let id = job()?.id else { return write("FAIL transfers-key: no job \(name)") }
+            guard let table = q.queueTable() else {
+                let anchorRect = q.anchor.map { $0.convert($0.bounds, to: nil) }
+                let boxes = (window.contentView?.allSubviews(of: NSTableView.self) ?? []).map { t -> String in
+                    let b = t.enclosingScrollView ?? t
+                    return "\(type(of: t)) \(b.convert(b.bounds, to: nil)) hidden=\(b.isHiddenOrHasHiddenAncestor)"
+                }
+                return write("FAIL transfers-key: no queue list (anchor \(String(describing: anchorRect)), anchor window \(q.anchor?.window === window); tables: \(boxes.joined(separator: "; ")))")
+            }
+            q.selected = id
+            q.lastKeySeen = nil
+            await settle(0.2)
+            let saved = window.firstResponder
+            var spec = w[0]
+            var focusPath = "text field"
+            if spec.hasPrefix("field:") {
+                spec.removeFirst("field:".count)
+                let fields = (window.contentView?.allSubviews(of: NSTextField.self) ?? []).filter { $0.isEditable && !$0.isHidden && $0.window != nil }
+                guard let field = fields.first else { return write("FAIL transfers-key: no text field in the window") }
+                window.makeFirstResponder(field)
+                focusPath = "text field (responder \(String(describing: window.firstResponder.map { type(of: $0) })))"
+                monitoredKey(spec)
+                await settle(0.2)
+                field.currentEditor()?.string = ""
+                field.stringValue = ""
+            } else {
+                focusPath = "row click"
+                // Focus the list as a user does: click the job's row (mouse down/up through the window).
+                if let row = q.jobs.firstIndex(where: { $0.id == id }), row < table.numberOfRows {
+                    let r = table.rect(ofRow: row)
+                    let point = table.convert(NSPoint(x: r.minX + 8, y: r.midY), to: nil)
+                    for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                        if let e = NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                      windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1) {
+                            window.sendEvent(e)
+                        }
+                    }
+                    await settle(0.2)
+                }
+                // A background window does not move focus on a synthetic click; then focus as AppKit's
+                // mouse-down would (first responder), and say so.
+                if !q.listHasFocus(window) { window.makeFirstResponder(table); focusPath = "first responder" }
+                guard q.listHasFocus(window) else {
+                    return write("FAIL transfers-key: the queue list did not take focus after a row click (responder \(String(describing: window.firstResponder.map { type(of: $0) })), table \(type(of: table)), selected \(String(describing: q.selected)))")
+                }
+                monitoredKey(spec)
+            }
+            // A key that must be ignored: give the job time to change before checking it did not.
+            if w[0] != "p" { await settle(1) }
+            var seen: [String] = []
+            let end = Date().addingTimeInterval(secs)
+            while Date() < end {
+                let s = job()?.state ?? "gone"
+                if seen.last != s { seen.append(s) }
+                if s == want { break }
+                await settle(0.1)
+            }
+            // Diagnostics for a failed run: which window is key, who had focus, whether the monitor saw P.
+            let diag = "key window \(NSApp.keyWindow === window ? "this" : String(describing: NSApp.keyWindow.map { type(of: $0) })), "
+                + "responder \(String(describing: window.firstResponder.map { type(of: $0) })), list focus \(q.listHasFocus(window)), "
+                + "monitor saw \(q.lastKeySeen ?? "nothing"), focus by \(focusPath)"
+            window.makeFirstResponder(saved)
+            q.selected = nil
+            let final = job()?.state ?? "gone"
+            write(final == want ? "TRANSFERS-KEY \(w[0]) \(name) \(seen.joined(separator: ">")) (\(diag))" : "FAIL transfers-key \(w[0]) \(name): \(seen.joined(separator: ">")), wanted \(want) (\(diag))")
         case "local-absent":
             // `local-absent <folder>|<text>` FAILs when a file in <folder> has <text> in its name (ER-C04: part files).
             let p = arg.split(separator: "|", maxSplits: 1).map(String.init)
@@ -1776,6 +1887,41 @@ final class Driver {
                 if size == nil { await settle(0.3) }
             }
             write(size.map { "DESKTOP \(tab.name) \($0) route=\(tab.gatewayRoute?.summary() ?? "direct")" } ?? "FAIL desktop-expect: no frame (\(tab.desktopCloseReason ?? "still connecting"))")
+        case "desktop-margin":
+            // V13-MAC-MARGIN: synthetic clicks on the selected desktop's canvas. A click and a drag that start
+            // in the letterbox margin send nothing; a drag from inside that ends in the margin sends one press
+            // and one release. Needs a margin (Scale or Fixed size with a different shape).
+            guard let canvas = window?.contentView?.allSubviews(of: RemoteDesktopCanvas.self).first(where: { $0.window != nil && !$0.isHiddenOrHasHiddenAncestor })
+            else { return write("FAIL desktop-margin: no desktop") }
+            let pic = canvas.pictureRect, b = canvas.bounds
+            let margin: CGPoint? = pic.minX >= 4 ? CGPoint(x: pic.minX / 2, y: b.midY)
+                : pic.minY >= 4 ? CGPoint(x: b.midX, y: pic.minY / 2) : nil
+            guard pic.width > 0, let margin else { return write("FAIL desktop-margin: no margin picture=\(pic) view=\(b.size)") }
+            let inside = CGPoint(x: pic.midX, y: pic.midY)
+            func send(_ type: NSEvent.EventType, _ p: CGPoint) {
+                let w = canvas.convert(p, to: nil)
+                guard let e = NSEvent.mouseEvent(with: type, location: w, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                 windowNumber: canvas.window?.windowNumber ?? 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1) else { return }
+                switch type {
+                case .leftMouseDown: canvas.mouseDown(with: e)
+                case .leftMouseUp: canvas.mouseUp(with: e)
+                case .leftMouseDragged: canvas.mouseDragged(with: e)
+                case .rightMouseDown: canvas.rightMouseDown(with: e)
+                case .rightMouseUp: canvas.rightMouseUp(with: e)
+                default: break
+                }
+            }
+            let start = canvas.sentButtons
+            send(.leftMouseDown, margin); send(.leftMouseUp, margin)
+            send(.rightMouseDown, margin); send(.rightMouseUp, margin)
+            send(.leftMouseDown, margin); send(.leftMouseDragged, inside); send(.leftMouseUp, inside)
+            let afterMargin = canvas.sentButtons
+            send(.leftMouseDown, inside); send(.leftMouseDragged, margin); send(.leftMouseUp, margin)
+            let end = canvas.sentButtons
+            let marginSent = (afterMargin.presses - start.presses, afterMargin.releases - start.releases)
+            let insideSent = (end.presses - afterMargin.presses, end.releases - afterMargin.releases)
+            let ok = marginSent == (0, 0) && insideSent == (1, 1)
+            write("\(ok ? "" : "FAIL ")DESKTOP-MARGIN \(UIDriver.services?.sessions.selectedTab?.name ?? "-") margin-sent=\(marginSent.0)/\(marginSent.1) inside-drag-sent=\(insideSent.0)/\(insideSent.1)")
         case "desktop-fill":
             // `desktop-fill <seconds>`: until the selected desktop's picture is the canvas's size
             // (Fit to tab); FAIL names both sizes. RDP widths are even, so 1 pt of slack.
@@ -1859,6 +2005,23 @@ final class Driver {
             guard let sv = UIDriver.services, let tab = sv.sessions.selectedTab, let id = tab.connectionId,
                   let c = commands.model.connection(id: id) else { return write("TITLE-BAR none") }
             write("TITLE-BAR \(SessionLinkState.of(tab).rawValue) \(sessionAddress(user: c.username, host: c.host, port: c.port))")
+        case "history-seed":
+            // `history-seed <name>`: records a successful connect for a library entry without a server, so a
+            // screenshot can show built-in rows in Recent sessions (V13-PLUGIN-RECENTS proof). Test driver only.
+            guard let sv = UIDriver.services, let c = commands.model.connection(named: arg) else { return write("FAIL history-seed: no \(arg)") }
+            sv.sessions.recordOutcome(c.id, user: c.username, failure: nil)
+            await settle(0.4)
+            write("HISTORY-SEED \(arg)")
+        case "recent-icon":
+            // `recent-icon <name>`: the Recent sessions row draws the same icon as the tree row (OutlineCell:
+            // `Icons.image(protocol)`), and it is an art tile, not the dashed-square fallback.
+            guard let rowId = DriverEvents.recentIcons[arg] else { return write("FAIL recent-icon: no row \(arg)") }
+            guard let c = commands.model.connection(named: arg) else { return write("FAIL recent-icon: no entry \(arg)") }
+            let row = Icons.info(rowId), tree = Icons.info(c.protocol)
+            let art = ConnectionIcons.art(for: rowId) ?? ConnectionIcons.art(for: row.id)
+            guard row.id == tree.id, row.label == tree.label else { return write("FAIL recent-icon: \(arg) row=\(row.id) tree=\(tree.id)") }
+            guard art != nil || Icons.symbol(row.id) != "questionmark.square.dashed" else { return write("FAIL recent-icon: \(arg) fallback icon") }
+            write("RECENT-ICON \(arg) icon=\(row.id) art=\(art ?? "symbol") label=\(row.label)")
         case "recents":
             write("RECENTS " + (DriverEvents.recentNames.isEmpty ? "none" : DriverEvents.recentNames.joined(separator: ", ")))
         case "recent":
@@ -2073,6 +2236,10 @@ final class Driver {
             // `row-label <name>`: a tree row's accessible name and its marker's tooltip (PLUG-03a).
             guard let r = row(named: arg), let cell = outline?.view(atColumn: 0, row: r, makeIfNecessary: true) as? OutlineCell else { return write("FAIL row-label \(arg)") }
             write("ROW-LABEL \(cell.accessibilityLabel() ?? "-") | marker=\(cell.markerText ?? "-")")
+        case "patch-check":
+            await patchCheck()
+        case "chevron-check":
+            await chevronCheck(arg)
         case "row-disclosure":
             // `row-disclosure <name> = none|open|closed`: the chevron the outline shows for a tree row
             // (its cached state, which a reload refreshes). An empty folder has none (PARITY-B11, row 71).
@@ -2303,12 +2470,16 @@ final class Driver {
             // `top-secure <ENV_VAR>[|n]`: the n-th (default first) secure field of the deepest sheet, from that file.
             let p = arg.split(separator: "|").map(String.init)
             let index = p.count > 1 ? Int(p[1]) ?? 0 : 0
-            guard let dialog = topDialog, let file = ProcessInfo.processInfo.environment[p[0]],
-                  let text = try? String(contentsOfFile: file, encoding: .utf8).trimmingCharacters(in: .newlines) else { return write("FAIL top-secure") }
-            let fields = dialog.views(of: NSSecureTextField.self)
-            guard index < fields.count else { return write("FAIL top-secure") }
+            guard let file = ProcessInfo.processInfo.environment[p[0]],
+                  let text = try? String(contentsOfFile: file, encoding: .utf8).trimmingCharacters(in: .newlines) else { return write("FAIL top-secure: no file") }
+            // The connect form by its PanelFocus frame when the panel probe finds no secure field (the RDP form, V13-MAC-MARGIN).
+            for _ in 0..<30 where topDialog == nil && connectForm == nil { await settle(0.1) }
+            var fields = topDialog?.views(of: NSSecureTextField.self) ?? []
+            var target = topDialog?.window
+            if index >= fields.count, topSheet == nil, let form = connectForm { fields = form.views(NSSecureTextField.self); target = form.window }
+            guard index < fields.count, let target else { return write("FAIL top-secure: \(fields.count) secure fields") }
             let f = fields[index]
-            fill(f, text, in: dialog.window)
+            fill(f, text, in: target)
             write("TOP-SECURE set")
         case "top-checkbox":
             // The n-th (0-based) checkbox or switch of the deepest sheet, clicked.
@@ -2726,6 +2897,10 @@ final class Driver {
                 var pressed = false
                 for title in Self.defaultButtonTitles where !pressed { pressed = await pressSwiftUIButton(title, in: sheet, wait: title == Self.defaultButtonTitles[0]) }
                 if !pressed { await pressKey("\r", in: sheet) }
+            } else if commands.shownPanel != nil {
+                // In-window connect panels (#1638) have SwiftUI buttons and Return is not delivered to a
+                // background app: the panel's form submits itself on this request (V13-MAC-MARGIN).
+                NotificationCenter.default.post(name: DriverEvents.pressButton, object: DriverEvents.panelDefault)
             } else {
                 return write("FAIL top-default")
             }
@@ -3640,6 +3815,21 @@ final class Driver {
         guard let tab = UIDriver.services?.sessions.selectedTab,
               let pane = tab.panes.first(where: { $0.id == tab.focusedPane }) ?? tab.panes.first else { return nil }
         return window?.contentView?.allSubviews(of: TerminalNSView.self).first { $0.terminal === pane.terminal }
+    }
+
+    /// A key-down always through NSApp.sendEvent, even when the window is not key, so local key
+    /// monitors see it as they see a real press (`appKey`/`deliverKey` bypass NSApp for a background window).
+    func monitoredKey(_ spec: String) {
+        guard let window else { return }
+        var flags: NSEvent.ModifierFlags = []
+        var parts = spec.split(separator: "+").map(String.init)
+        let k = parts.removeLast()
+        for m in parts { flags.formUnion(["cmd": .command, "opt": .option, "shift": .shift, "ctrl": .control][m] ?? []) }
+        let code = Self.keyCodes[k]?.code ?? 0
+        let e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime,
+                                 windowNumber: window.windowNumber, context: nil, characters: k,
+                                 charactersIgnoringModifiers: k, isARepeat: false, keyCode: code)!
+        NSApp.sendEvent(e)
     }
 
     func sendKey(_ chars: String, keyCode: UInt16, flags: NSEvent.ModifierFlags) {

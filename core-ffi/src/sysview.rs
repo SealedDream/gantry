@@ -80,7 +80,9 @@ struct Fallbacks {
 
 #[derive(uniffi::Object)]
 pub struct SystemView {
-    session: SshSession,
+    session: Arc<SshSession>,
+    /// The session belongs to an open terminal (lent, B9): closing the view leaves it connected.
+    borrowed: bool,
     os: Os,
     view: View,
     fallbacks: Mutex<Fallbacks>,
@@ -132,6 +134,35 @@ fn resolve_view(protocol: Protocol, asked: Option<&str>) -> Option<sysview::View
     matches!(protocol, Protocol::Ssh | Protocol::Rdp).then(|| sysview::view_for(asked)).flatten()
 }
 
+/// B9: a tool signs in as the terminal does. Returns the session and whether it is lent. An open terminal on the connection lends its
+/// signed-in session (no second login, nothing asked); otherwise the dial takes the same login
+/// order as `connect_ssh`: the given login, then the connection's other automatic logins and its
+/// imported key files while the server refuses (`SessionManager::with_fallback`).
+pub(crate) fn open_ssh_for_tool(manager: &SessionManager, library: &Arc<Library>, connection_id: &str, username: String, login: SshLogin, trust_fingerprint: Option<String>) -> FfiResult<(Arc<SshSession>, bool)> {
+    if let Some(open) = manager.open_ssh_session(connection_id) {
+        return Ok((open, true));
+    }
+    let session = manager.with_fallback(library, connection_id, username, login, |user, login| {
+        manager.dial_ssh(library, connection_id, user, login, trust_fingerprint.clone(), Default::default(), Default::default())
+    })?;
+    Ok((Arc::new(session), false))
+}
+
+impl SystemView {
+    /// B9 review: a command on a gone connection says so plainly, so the app shows "reopen"
+    /// rather than an SSH error from a dead view.
+    fn run(&self, request: &Request) -> FfiResult<Output> {
+        if self.session.is_closed() {
+            return Err(FfiError::Failed { message: SESSION_CLOSED.into(), code: "session_closed".into() });
+        }
+        run(&self.session, self.os, request)
+    }
+
+}
+
+/// Shown by both apps as the view's state once its connection is gone.
+pub const SESSION_CLOSED: &str = "Session closed. Reopen this view to connect again.";
+
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -154,12 +185,23 @@ impl SystemView {
         let conn = library.resolve(parse_id(&connection_id)?)?;
         let managed = conn.protocol != Protocol::Rdp || sysview::ssh_management(&conn).is_some();
         let view = resolve_view(conn.protocol, view.as_deref()).filter(|_| managed).ok_or_else(|| failed(format!("{} has no Services, Processes or Event Log view", conn.name)))?;
+        let retry = (username.clone(), login.clone(), trust_fingerprint.clone());
         let session = match sysview::ssh_management(&conn) {
             // An RDP connection's tools read over SSH to the same host (owner point 11).
-            Some((ssh, user)) => manager.dial_ssh_to(&library, ssh, user.unwrap_or(username), login, trust_fingerprint)?,
-            None => manager.dial_ssh(&library, &connection_id, username, login, trust_fingerprint, Default::default(), Default::default())?,
+            Some((ssh, user)) => (Arc::new(manager.dial_ssh_to(&library, ssh, user.unwrap_or(username), login, trust_fingerprint)?), false),
+            None => open_ssh_for_tool(&manager, &library, &connection_id, username, login, trust_fingerprint)?,
         };
-        let os = detect(&session);
+        let (mut session, mut borrowed) = session;
+        let mut os = detect(&session);
+        // The lending terminal closed between the lookup and the first command: dial our own.
+        if borrowed && os.is_err() {
+            let (user, login, trust) = retry;
+            session = Arc::new(manager.with_fallback(&library, &connection_id, user, login, |user, login| {
+                manager.dial_ssh(&library, &connection_id, user, login, trust.clone(), Default::default(), Default::default())
+            })?);
+            borrowed = false;
+            os = detect(&session);
+        }
         let view_name = serde_json::to_value(view).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default();
         let mut details = BTreeMap::from([("view".to_string(), view_name)]);
         match &os {
@@ -167,7 +209,14 @@ impl SystemView {
             Err(e) => details.insert("error".into(), e.to_string()),
         };
         manager.record_audit(Category::Connection, "sysview.open", Some(&conn.name), if os.is_ok() { Outcome::Success } else { Outcome::Failure }, details);
-        Ok(Arc::new(SystemView { session, os: os?, view, fallbacks: Mutex::default(), tail: Mutex::new((EventFilter::default(), None)) }))
+        Ok(Arc::new(SystemView { session, borrowed, os: os?, view, fallbacks: Mutex::default(), tail: Mutex::new((EventFilter::default(), None)) }))
+    }
+
+    /// True once the view's SSH connection is gone. For a view lent by a terminal this happens
+    /// when the terminal closes or reconnects (a reconnect is a new connection); the view does
+    /// not follow it and must be reopened.
+    pub fn is_closed(&self) -> bool {
+        self.session.is_closed()
     }
 
     /// `linux` or `windows`.
@@ -183,11 +232,11 @@ impl SystemView {
     /// Every service (systemd units of type service, or Windows services), at most `max_rows`.
     pub fn services(&self) -> FfiResult<Vec<SysServiceView>> {
         let mut plain = lock(&self.fallbacks).plain_services;
-        let mut out = run(&self.session, self.os, &Request::Services { plain })?;
+        let mut out = self.run(&Request::Services { plain })?;
         if !out.ok && !plain && self.os == Os::Linux && sysview::wants_plain_services(&out.stderr) {
             plain = true;
             lock(&self.fallbacks).plain_services = true;
-            out = run(&self.session, self.os, &Request::Services { plain })?;
+            out = self.run(&Request::Services { plain })?;
         }
         let rows = sysview::parse_services(self.os, plain, &checked(out)?)?;
         Ok(rows.into_iter().map(|r| SysServiceView { name: r.name, description: r.description, state: r.state, sub: r.sub, load: r.load, start_type: r.start_type }).collect())
@@ -196,11 +245,11 @@ impl SystemView {
     /// Every process, busiest first on Linux with procps.
     pub fn processes(&self) -> FfiResult<Vec<SysProcessView>> {
         let mut busybox = lock(&self.fallbacks).busybox_ps;
-        let mut out = run(&self.session, self.os, &Request::Processes { busybox })?;
+        let mut out = self.run(&Request::Processes { busybox })?;
         if !out.ok && !busybox && self.os == Os::Linux && sysview::wants_busybox_ps(&out.stderr) {
             busybox = true;
             lock(&self.fallbacks).busybox_ps = true;
-            out = run(&self.session, self.os, &Request::Processes { busybox })?;
+            out = self.run(&Request::Processes { busybox })?;
         }
         let rows = sysview::parse_processes(self.os, busybox, &checked(out)?)?;
         Ok(rows.into_iter().map(|r| SysProcessView { pid: r.pid, user: r.user, cpu_percent: r.cpu_percent, cpu_seconds: r.cpu_seconds, mem_bytes: r.mem_bytes, name: r.name }).collect())
@@ -217,7 +266,7 @@ impl SystemView {
             }
             t.1.clone()
         };
-        let out = run(&self.session, self.os, &Request::Events { filter: filter.clone(), after, max: sysview::MAX_EVENTS_PER_FETCH })?;
+        let out = self.run(&Request::Events { filter: filter.clone(), after, max: sysview::MAX_EVENTS_PER_FETCH })?;
         let rows = sysview::parse_events(self.os, &checked(out)?)?;
         if let Some(last) = rows.last() {
             let mut t = lock(&self.tail);
@@ -228,7 +277,11 @@ impl SystemView {
         Ok(rows.into_iter().map(|r| SysEventView { cursor: r.cursor, time: r.time, level: r.level, source: r.source, event_id: r.event_id, message: r.message }).collect())
     }
 
+    /// Disconnect a session the view dialled itself; a lent terminal session stays connected.
     pub fn close(&self) {
+        if self.borrowed {
+            return;
+        }
         RUNTIME.block_on(self.session.disconnect()).ok();
     }
 }
@@ -277,6 +330,72 @@ mod tests {
         let (dir, lib, mgr, id) = setup(Protocol::Rdp, 1);
         let e = SystemView::open_view(mgr, lib, id, Some("services".into()), "tester".into(), SshLogin::Agent, None).err().unwrap();
         assert!(e.to_string().contains("has no Services"), "{e}");
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// B9: with no terminal open on the connection there is nothing to lend, so the tool dials
+    /// (here: nothing listens, so the dial itself fails, not a login prompt or a reuse).
+    #[test]
+    fn a_tool_without_an_open_terminal_dials_its_own_session() {
+        let (dir, lib, mgr, id) = setup(Protocol::Ssh, 1);
+        assert!(mgr.open_ssh_session(&id).is_none());
+        let e = SystemView::open_view(mgr.clone(), lib, id.clone(), Some("services".into()), "tester".into(), SshLogin::Agent, None).err().unwrap();
+        assert!(!matches!(e, FfiError::AuthFailed), "{e}");
+        assert!(mgr.open_ssh_session(&id).is_none());
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// B9 (#1686 round 2): a tool on a host with an open terminal borrows the
+    /// terminal's connection; closing the tool must leave the terminal connected and usable.
+    #[ignore = "live: needs BASTION_SSH_TEST (docs/TESTING.md); run with --ignored"]
+    #[test]
+    fn closing_a_tool_leaves_the_lending_terminal_connected() {
+        assert!(std::env::var_os("BASTION_SSH_TEST").is_some(), "live test run without BASTION_SSH_TEST: start the fixture (docs/TESTING.md)");
+        let (dir, lib, mgr, id) = setup(Protocol::Ssh, 2222);
+        let pw = || SshLogin::Password { password: "test-pass-123".into() };
+        let t = mgr.connect_ssh(lib.clone(), id.clone(), "tester".into(), pw(), None, Default::default(), Default::default(), 80, 24).unwrap();
+        // The tool sends a login that would be refused: it must not be needed.
+        let wrong = SshLogin::Password { password: "wrong".into() };
+        let v = SystemView::open_view(mgr.clone(), lib.clone(), id.clone(), Some("processes".into()), "tester".into(), wrong, None).unwrap();
+        assert!(v.borrowed, "the open terminal's session is lent");
+        assert!(!v.processes().unwrap().is_empty());
+        v.close();
+        drop(v);
+        assert!(!t.transport_closed(), "closing the tool left the terminal's connection open");
+        t.write(b"echo after-tool-$((40+6))\r".to_vec()).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !t.screen().cells.iter().map(|c| c.text.as_str()).collect::<String>().contains("after-tool-46") {
+            assert!(std::time::Instant::now() < deadline, "terminal no longer usable after the tool closed");
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        // With the terminal closed the tool dials its own session (and owns it).
+        t.close();
+        drop(t);
+        let own = SystemView::open_view(mgr, lib, id, Some("processes".into()), "tester".into(), pw(), None).unwrap();
+        assert!(!own.borrowed);
+        own.close();
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// B9 review: after Lock Credentials a new tool does not borrow a terminal signed in before
+    /// the lock; it signs in itself, so a login the server refuses fails instead of working.
+    #[ignore = "live: needs BASTION_SSH_TEST (docs/TESTING.md); run with --ignored"]
+    #[test]
+    fn after_lock_credentials_a_new_tool_does_not_borrow_an_open_terminal() {
+        assert!(std::env::var_os("BASTION_SSH_TEST").is_some(), "live test run without BASTION_SSH_TEST: start the fixture (docs/TESTING.md)");
+        let (dir, lib, mgr, id) = setup(Protocol::Ssh, 2222);
+        let pw = SshLogin::Password { password: "test-pass-123".into() };
+        let t = mgr.connect_ssh(lib.clone(), id.clone(), "tester".into(), pw, None, Default::default(), Default::default(), 80, 24).unwrap();
+        let before = SystemView::open_view(mgr.clone(), lib.clone(), id.clone(), Some("services".into()), "tester".into(), SshLogin::Agent, None).unwrap();
+        assert!(before.borrowed);
+        mgr.lock_credentials().unwrap();
+        assert!(mgr.open_ssh_session(&id).is_none(), "nothing is lent after the lock");
+        let wrong = SshLogin::Password { password: "wrong".into() };
+        let e = SystemView::open_view(mgr.clone(), lib, id, Some("processes".into()), "tester".into(), wrong, None).err().expect("must sign in, not borrow");
+        assert!(matches!(e, FfiError::AuthFailed), "{e}");
+        assert!(!before.processes().unwrap().is_empty(), "a tool opened before the lock stays as it is");
+        before.close();
+        t.close();
         std::fs::remove_dir_all(dir).ok();
     }
 

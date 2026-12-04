@@ -31,7 +31,7 @@ public sealed partial class TerminalView
         CornerRadius = new CornerRadius(4),
         Visibility = Visibility.Collapsed,
     };
-    private readonly TextBox _findBox = new() { PlaceholderText = "Find", Width = 200 };
+    private readonly TextBox _findBox = Ui.QuietField(new TextBox { PlaceholderText = "Find", Width = 200 });
     private readonly TextBlock _findStatus = new() { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(4, 0, 4, 0), MinWidth = 64 };
     private readonly ToggleButton _findCase = FindToggle("Aa", "Match case (Alt+C)");
     private readonly ToggleButton _findRegex = FindToggle(".*", "Regular expression (Alt+R)");

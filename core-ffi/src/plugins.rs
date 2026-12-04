@@ -6,7 +6,7 @@
 use std::path::PathBuf;
 
 use bastion_core::plugin::{
-    install_file, list_installed, load_cached, pinned_keys, plan_updates, refresh, remove, FolderCatalogue, HttpCatalogue, IndexDecision, IndexOutcome, InstallKind,
+    catalogue_consent, catalogue_offers, install_file, install_from_catalogue, installed_name, list_installed, load_cached, pinned_keys, plan_updates, refresh, remove, FolderCatalogue, HttpCatalogue, IndexDecision, IndexOutcome, InstallKind,
     PluginError, PluginFolders, RefreshOutcome, TrustState,
 };
 
@@ -15,7 +15,11 @@ use crate::{FfiError, FfiResult};
 /// `unverified` marks the one refusal the apps answer with a question (install it unverified?);
 /// every other plugin error is `plugin`.
 fn fail(e: PluginError) -> FfiError {
-    let code = if matches!(e, PluginError::UnverifiedNotAllowed) { "unverified" } else { "plugin" };
+    let code = match e {
+        PluginError::UnverifiedNotAllowed => "unverified",
+        PluginError::ConsentNeeded(_) => "consent",
+        _ => "plugin",
+    };
     FfiError::Failed { message: e.to_string(), code: code.into() }
 }
 
@@ -36,6 +40,8 @@ pub struct InstalledPluginView {
     pub tier: String,
     /// The kept previous version, if any (restore).
     pub previous_version: Option<String>,
+    /// The manifest's name (V13-PLUGINS-PAGE); `None` when the installed copy does not load.
+    pub name: Option<String>,
 }
 
 /// The installed plugins, by id.
@@ -44,7 +50,11 @@ pub fn plugins_installed(data_dir: String) -> FfiResult<Vec<InstalledPluginView>
     let list = list_installed(&folders(&data_dir)).map_err(fail)?;
     Ok(list
         .into_iter()
-        .map(|p| InstalledPluginView { id: p.id, version: p.current.version, tier: p.current.tier, previous_version: p.previous.map(|v| v.version) })
+        .map(|p| {
+            // Stored in installed.json since 1.3; an older entry is read once and filled in.
+            let name = installed_name(&folders(&data_dir), &p);
+            InstalledPluginView { id: p.id, version: p.current.version, tier: p.current.tier, previous_version: p.previous.map(|v| v.version), name }
+        })
         .collect())
 }
 
@@ -116,6 +126,77 @@ pub fn plugins_updates(data_dir: String) -> FfiResult<Vec<PluginUpdateView>> {
         .into_iter()
         .map(|u| PluginUpdateView { id: u.id, from: u.from, to: u.record.version.to_string(), tier: format!("{:?}", u.record.tier).to_lowercase(), needs_consent: u.needs_consent })
         .collect())
+}
+
+/// One plugin the catalogue offers (V13-PLUGINS-PAGE). `name` and `description` come only from
+/// the signed release record; records made before them have neither, and the apps show the id.
+#[derive(uniffi::Record, Debug, Clone, PartialEq, Eq)]
+pub struct CatalogueEntryView {
+    pub id: String,
+    pub name: Option<String>,
+    pub description: Option<String>,
+    pub version: String,
+    /// `official` or `external`.
+    pub tier: String,
+    /// The installed version, if any.
+    pub installed_version: Option<String>,
+    /// Installing asks the user first (review H1): a first install, or an update that adds permissions.
+    pub needs_consent: bool,
+    /// What to list in that question: every permission for a first install, the added ones for an update.
+    pub consent_permissions: Vec<String>,
+    /// Pass back to [`plugin_install_catalogue`] after the user says yes to this question.
+    pub consent_token: String,
+}
+
+/// What the cached, usable index offers: the highest version of each plugin this app runs.
+/// Empty when there is no usable index (refresh first).
+#[uniffi::export]
+pub fn plugins_catalogue(data_dir: String) -> FfiResult<Vec<CatalogueEntryView>> {
+    let folders = folders(&data_dir);
+    let installed = list_installed(&folders).map_err(fail)?;
+    let keys = pinned_keys();
+    Ok(catalogue_offers(&folders, &keys, now())
+        .into_iter()
+        .map(|r| {
+            let consent = catalogue_consent(&folders, &keys, &r);
+            CatalogueEntryView {
+            needs_consent: consent.needed,
+            consent_permissions: consent.permissions.into_iter().map(String::from).collect(),
+            consent_token: consent.token,
+            installed_version: installed.iter().find(|p| p.id == r.id).map(|p| p.current.version.clone()),
+            tier: format!("{:?}", r.tier).to_lowercase(),
+            version: r.version.to_string(),
+            id: r.id,
+            name: r.name,
+            description: r.description,
+        }})
+        .collect())
+}
+
+/// Install (or update to) the catalogue's version of `id`, fetched from the official catalogue or
+/// the mirror folder `mirror`. `consent_token`: the entry's `consent_token` after the user said yes
+/// to its question; an entry with `needs_consent` fails with code `consent` without it, or when
+/// the offer changed since (a refresh). The managed policy applies (a broken policy refuses).
+/// Returns `installed`, `updated`, `restored` or `unchanged`.
+#[uniffi::export]
+pub fn plugin_install_catalogue(data_dir: String, id: String, mirror: Option<String>, consent_token: Option<String>) -> FfiResult<String> {
+    let folders = folders(&data_dir);
+    let keys = pinned_keys();
+    // Fail closed: an unreadable policy counts as plugins off (as the broker's view does).
+    let policy = crate::policy::effective().unwrap_or_else(|_| bastion_core::policy::Policy { plugins_disabled: true, ..Default::default() });
+    let consent = consent_token.as_deref();
+    let result = match mirror {
+        Some(dir) => install_from_catalogue(&folders, &keys, &policy, &FolderCatalogue(dir.into()), &id, consent, now()),
+        None => install_from_catalogue(&folders, &keys, &policy, &HttpCatalogue::official(), &id, consent, now()),
+    }
+    .map_err(fail)?;
+    Ok(match result.kind {
+        InstallKind::Installed => "installed",
+        InstallKind::Updated { .. } => "updated",
+        InstallKind::RolledBack { .. } => "restored",
+        InstallKind::AlreadyInstalled => "unchanged",
+    }
+    .into())
 }
 
 #[cfg(test)]

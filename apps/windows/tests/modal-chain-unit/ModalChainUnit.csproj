@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    Unit tests for the dialog chain rule (V13-B1, Native Windows). A plain console
+    program: no window, no NuGet packages. It compiles the app's own ModalChain.cs.
+    Run in this folder: dotnet run -c Release (exit code = number of failures).
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <RootNamespace>Bastion.Shell.Tests</RootNamespace>
+    <AssemblyName>ModalChainUnit</AssemblyName>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>12</LangVersion>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="..\..\ModalChain.cs" Link="ModalChain.cs" />
+  </ItemGroup>
+</Project>

@@ -5,6 +5,7 @@
 #   scripts/plugin-sign.sh pubkey <key-file>
 #   scripts/plugin-sign.sh record <id> <version> <external|official> <package> <permissions.json> \
 #                                 <api-min> <api-max> <source-repo-url> <source-commit>   > <id>-<version>.sig
+#     (optional: RECORD_NAME and RECORD_DESCRIPTION add the catalogue name and description to the signed record)
 #   scripts/plugin-sign.sh index <sequence> <days-valid> [record.sig ...]                  > plugin-index.json
 #   scripts/plugin-sign.sh verify-record <file> <index-keys> <official-keys> [revoked-index-keys]
 #   scripts/plugin-sign.sh verify-index  <file> <index-keys> <official-keys> [revoked-index-keys]
@@ -80,18 +81,28 @@ case "$CMD" in
     : "${INDEX_KEY:?set INDEX_KEY to the index key file}"
     [ "$TIER" = external ] || : "${OFFICIAL_KEY:?an Official record needs OFFICIAL_KEY}"
     python3 -I - "$ID" "$VERSION" "$TIER" "$PACKAGE" "$PERMS" "$API_MIN" "$API_MAX" "$REPO" "$COMMIT" > "$TMP/payload.json" <<'PY'
-import hashlib, json, re, sys
+import hashlib, json, os, re, sys, unicodedata
 id_, version, tier, package, perms, api_min, api_max, repo, commit = sys.argv[1:]
 if not re.fullmatch(r"[0-9a-f]{40}", commit):
     sys.exit("source commit must be a full 40-character lower-case hex commit")
 data = open(package, "rb").read()
-print(json.dumps({
+record = {
     "schema": 1, "id": id_, "version": version, "tier": tier,
     "sha256": hashlib.sha256(data).hexdigest(), "size": len(data),
     "api": {"min": api_min, "max": api_max},
     "permissions": json.load(open(perms)),
     "source": {"repository": repo, "commit": commit},
-}, separators=(",", ":")))
+}
+# V13-PLUGINS-PAGE: optional catalogue name and description, signed with the rest of the record.
+name, description = os.environ.get("RECORD_NAME", ""), os.environ.get("RECORD_DESCRIPTION", "")
+for key, text, limit in (("name", name, 32), ("description", description, 120)):
+    if not text:
+        continue
+    # The same set the core refuses (manifest.rs is_forbidden): Cc, Cf, Zl, Zp and the Hangul fillers.
+    if len(text) > limit or any(unicodedata.category(c) in ("Cc", "Cf", "Zl", "Zp") or c in "\u115f\u1160\u3164\uffa0" for c in text):
+        sys.exit(f"{key} must be at most {limit} characters with no control characters")
+    record[key] = text
+print(json.dumps(record, separators=(",", ":")))
 PY
     tool envelope "$TMP/payload.json" > "$TMP/env0.json"
     sign_with release-record "$INDEX_KEY" "$TMP/env0.json" > "$TMP/env1.json"

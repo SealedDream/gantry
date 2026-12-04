@@ -42,6 +42,19 @@ internal static class PersonalNative
     [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
     internal static extern int bastion_personal_unlock(IntPtr p, [MarshalAs(UnmanagedType.LPUTF8Str)] string password, out IntPtr err);
 
+    // V13-HELLO-KEY (ABI 156).
+    [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern IntPtr bastion_personal_hello_challenge_json(IntPtr p, int fresh, out IntPtr err);
+
+    [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int bastion_personal_hello_enable(IntPtr p, byte[] salt, nuint saltLen, byte[] sig, nuint sigLen, out IntPtr err);
+
+    [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int bastion_personal_hello_disable(IntPtr p, out IntPtr err);
+
+    [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int bastion_personal_unlock_hello(IntPtr p, byte[] sig, nuint sigLen, out IntPtr err);
+
     /// <summary>LIB-01: Personal shown by hand heads Recents, so the next launch opens it.</summary>
     [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
     internal static extern int bastion_personal_note_shown(IntPtr p, out IntPtr err);
@@ -132,6 +145,31 @@ public sealed partial class PersonalDocument : IDisposable
     public bool Unlock(string password)
     {
         if (PersonalNative.bastion_personal_unlock(H, password, out var err) == 0) return true;
+        Take(err);
+        return false;
+    }
+
+    /// <summary>V13-HELLO-KEY: what the Hello credential signs; <c>DocumentKey</c> is true when Hello is on for Personal.</summary>
+    public HelloChallengeDto HelloChallenge(bool fresh) =>
+        JsonSerializer.Deserialize(TakeString(PersonalNative.bastion_personal_hello_challenge_json(H, fresh ? 1 : 0, out var err), err), Json.Info<HelloChallengeDto>())
+        ?? throw new BastionException("Windows Hello challenge is missing");
+
+    /// <summary>Needs the master password set and Personal unlocked. The caller zeroes the signature.</summary>
+    public void EnableHelloKey(byte[] salt, byte[] signature)
+    {
+        if (PersonalNative.bastion_personal_hello_enable(H, salt, (nuint)salt.Length, signature, (nuint)signature.Length, out var err) != 0)
+            throw new BastionException(Take(err) ?? "could not turn on Windows Hello");
+    }
+
+    public void DisableHello()
+    {
+        if (PersonalNative.bastion_personal_hello_disable(H, out var err) != 0) throw new BastionException(Take(err) ?? "could not turn off Windows Hello");
+    }
+
+    /// <summary>False when the signature does not open Personal (the password still does). The caller zeroes it.</summary>
+    public bool UnlockWithHelloKey(byte[] signature)
+    {
+        if (PersonalNative.bastion_personal_unlock_hello(H, signature, (nuint)signature.Length, out var err) == 0) return true;
         Take(err);
         return false;
     }

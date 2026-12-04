@@ -50,15 +50,23 @@ final class ThemesModel {
     }
 }
 
-/// Theme editor: pick any theme to preview it; duplicate to make an editable copy; edit names and
-/// all 18 colours with live preview and a contrast check; use one as the app default.
+/// Theme editor: pick any theme to preview it; duplicate to make an editable copy; edit the name and all 18 colours
+/// (hex) with live preview and a contrast check; use one as the app default. Same sections, order and labels as the
+/// Windows Edit themes page (V13-B6, #1684); a sheet with Done on the Mac.
 struct ThemeEditorView: View {
     @Environment(ThemesModel.self) private var themes
     @Environment(SettingsModel.self) private var settings
     private var dismiss = PanelDismiss()
     @Environment(\.colorScheme) private var colorScheme
     @State private var selection: String?
-    @State private var draft: TerminalThemeView?
+    @State private var name = ""
+    /// Foreground, background, then ANSI 0–15, as typed.
+    @State private var hex: [String] = Array(repeating: "", count: 18)
+    @State private var status = ""
+
+    private static let minContrast = 4.5
+    private static let ansiNames = ["Black", "Red", "Green", "Yellow", "Blue", "Magenta", "Cyan", "White"]
+    private static let labels = ["Foreground", "Background"] + ansiNames + ansiNames.map { "Bright " + $0.lowercased() }
 
     private var selected: TerminalThemeView? { themes.theme(selection ?? "") }
 
@@ -72,7 +80,7 @@ struct ThemeEditorView: View {
                 List(selection: $selection) {
                     Section("Bundled") { ForEach(themes.items.filter(\.bundled), id: \.id) { row($0) } }
                     let mine = themes.items.filter { !$0.bundled }
-                    if !mine.isEmpty { Section("My Themes") { ForEach(mine, id: \.id) { row($0) } } }
+                    if !mine.isEmpty { Section("Custom") { ForEach(mine, id: \.id) { row($0) } } }
                 }
                 .listStyle(.sidebar)
                 .frame(width: 210)
@@ -80,16 +88,19 @@ struct ThemeEditorView: View {
                 detail.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             }
             Divider()
-            HStack(spacing: DS.Space.xs) {
-                if let error = themes.error { Text(error).font(DS.Font.caption).foregroundStyle(.red).lineLimit(2) }
+            HStack {
                 Spacer()
                 Button("Done") { dismiss() }.keyboardShortcut(.cancelAction).dsSecondaryButton()
             }
             .padding(DS.Space.s)
         }
         .panelFrame(width: 780, height: 560)
-        .onAppear { selection = selection ?? AppearanceSettings.terminalThemeId(settings.value("terminal.theme"), appIsDark: colorScheme == .dark) }
-        .onChange(of: selection) { _, id in draft = themes.theme(id ?? "").flatMap { $0.bundled ? nil : $0 } }
+        .onAppear {
+            selection = selection ?? AppearanceSettings.terminalThemeId(settings.value("terminal.theme"), appIsDark: colorScheme == .dark)
+            load()
+            if let e = themes.error { status = e }
+        }
+        .onChange(of: selection) { _, _ in load(); status = "" }
         .onChange(of: themes.scriptedSelection) { _, id in if let id { selection = id } }
     }
 
@@ -102,41 +113,45 @@ struct ThemeEditorView: View {
         .tag(t.id)
     }
 
+    /// The theme as typed (custom) or stored (bundled); colours that do not parse keep the stored value.
+    private func shown(_ base: TerminalThemeView) -> TerminalThemeView {
+        guard !base.bundled else { return base }
+        var t = base
+        t.name = name.trimmingCharacters(in: .whitespaces)
+        if let c = Self.parse(hex[0]) { t.foreground = c }
+        if let c = Self.parse(hex[1]) { t.background = c }
+        for i in 0..<16 { if let c = Self.parse(hex[i + 2]) { t.ansi[i] = c } }
+        return t
+    }
+
     @ViewBuilder private var detail: some View {
         if let base = selected {
-            let shown = draft ?? base
+            let t = shown(base)
             ScrollView {
                 VStack(alignment: .leading, spacing: DS.Space.s) {
-                    HStack {
-                        if draft != nil {
-                            TextField("Name", text: Binding(get: { draft?.name ?? "" }, set: { draft?.name = $0 }))
-                                .textFieldStyle(.roundedBorder).frame(maxWidth: 260)
-                        } else {
-                            Text(base.name).font(DS.Font.bodyStrong)
-                        }
+                    HStack(spacing: DS.Space.xs) {
+                        Text(base.name).font(DS.Font.bodyStrong).lineLimit(1).truncationMode(.tail)
                         Spacer()
-                        Button("Duplicate") { if let t = themes.duplicate(base.id) { selection = t.id } }
-                            .help("Make an editable copy")
-                        if !base.bundled {
-                            Button("Delete", role: .destructive) { themes.remove(base.id); selection = "bastion-dark" }
+                        Button("Duplicate") { duplicate(base) }.dsSecondaryButton().help("Make an editable copy")
+                        Button("Use as Default") { settings.set("terminal.theme", base.id); status = "\(base.name) is the default theme." }
+                            .dsSecondaryButton()
+                    }
+                    let source = sourceText(base)
+                    if !source.isEmpty { Text(source).font(DS.Font.caption).foregroundStyle(.secondary) }
+                    ThemePreview(theme: t)
+                    contrastNote(t)
+                    if !base.bundled {
+                        VStack(alignment: .leading, spacing: DS.Space.xxs) {
+                            Text("Name").font(DS.Font.caption).foregroundStyle(.secondary)
+                            TextField("Name", text: $name).labelsHidden().textFieldStyle(.roundedBorder).frame(maxWidth: 260)
                         }
-                        Button("Use as Default") { settings.set("terminal.theme", base.id) }
-                            .disabled(settings.value("terminal.theme") == base.id)
-                    }
-                    if base.bundled {
-                        Text("\(base.source) · \(base.license). Duplicate it to change colours.")
-                            .font(DS.Font.caption).foregroundStyle(.secondary)
-                    }
-                    ThemePreview(theme: shown)
-                    contrastNote(shown)
-                    if draft != nil { colourGrid }
-                    if let d = draft {
-                        HStack {
-                            Spacer()
-                            Button("Revert") { draft = base }.disabled(d == base)
-                            Button("Save") { _ = themes.save(d) }.keyboardShortcut(.defaultAction).dsPrimaryButton().disabled(d == base)
+                        colourList
+                        HStack(spacing: DS.Space.xs) {
+                            Button("Save") { save(base) }.keyboardShortcut(.defaultAction).dsPrimaryButton()
+                            Button("Delete") { delete(base) }.dsSecondaryButton()
                         }
                     }
+                    if !status.isEmpty { Text(status).font(DS.Font.caption).fixedSize(horizontal: false, vertical: true) }
                 }
                 .padding(DS.Space.m)
             }
@@ -145,40 +160,74 @@ struct ThemeEditorView: View {
         }
     }
 
+    private func sourceText(_ t: TerminalThemeView) -> String {
+        let parts = [t.source, t.license].filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+        let joined = parts.joined(separator: " · ")
+        guard t.bundled else { return joined }
+        return joined + (parts.isEmpty ? "" : ". ") + "Duplicate it to change colours."
+    }
+
     private func contrastNote(_ t: TerminalThemeView) -> some View {
-        let ok = t.contrast >= 4.5
-        return Label(String(format: "Text contrast %.1f:1%@", t.contrast, ok ? "" : " — below 4.5:1, hard to read for some people"),
-                     systemImage: ok ? "checkmark.circle" : "exclamationmark.triangle")
+        let ok = t.contrast >= Self.minContrast
+        return Text(String(format: ok ? "✓ Text contrast %.1f:1" : "⚠ Text contrast %.1f:1, below 4.5:1", t.contrast))
             .font(DS.Font.caption)
             .foregroundStyle(ok ? AnyShapeStyle(.secondary) : AnyShapeStyle(.orange))
     }
 
-    private static let ansiNames = ["Black", "Red", "Green", "Yellow", "Blue", "Magenta", "Cyan", "White"]
-
-    private var colourGrid: some View {
-        Grid(alignment: .leading, horizontalSpacing: DS.Space.s, verticalSpacing: DS.Space.xs) {
-            GridRow {
-                colour("Foreground", get: { $0.foreground }, set: { $0.foreground = $1 })
-                colour("Background", get: { $0.background }, set: { $0.background = $1 })
-            }
-            ForEach(0..<8, id: \.self) { i in
+    /// 18 rows: colour picker (the swatch), name, hex field (#rrggbb), as Windows plus the Mac picker.
+    private var colourList: some View {
+        Grid(alignment: .leading, horizontalSpacing: DS.Space.s, verticalSpacing: DS.Space.xxs) {
+            ForEach(0..<18, id: \.self) { i in
                 GridRow {
-                    colour(Self.ansiNames[i], get: { $0.ansi[i] }, set: { $0.ansi[i] = $1 })
-                    colour("Bright \(Self.ansiNames[i].lowercased())", get: { $0.ansi[i + 8] }, set: { $0.ansi[i + 8] = $1 })
+                    // The system colour picker, kept in sync with the hex field (both edit the same value).
+                    ColorPicker(Self.labels[i], selection: Binding(
+                        get: { Color(rgb: Self.parse(hex[i]) ?? 0) },
+                        set: { hex[i] = Self.format($0.rgb) }), supportsOpacity: false)
+                        .labelsHidden()
+                    Text(Self.labels[i])
+                    TextField("#rrggbb", text: $hex[i])
+                        .labelsHidden().textFieldStyle(.roundedBorder)
+                        .font(DS.Font.style(.body, design: .monospaced))
+                        .frame(width: 120)
+                        .accessibilityLabel(Self.labels[i] + " colour")
+                        .onChange(of: hex[i]) { _, v in if v.count > 7 { hex[i] = String(v.prefix(7)) } }
                 }
             }
         }
     }
 
-    /// Two grid cells: the label, then its well, so wells line up in a column.
-    @ViewBuilder
-    private func colour(_ label: String, get: @escaping (TerminalThemeView) -> UInt32, set: @escaping (inout TerminalThemeView, UInt32) -> Void) -> some View {
-        Text(label)
-        ColorPicker(label, selection: Binding(
-            get: { Color(rgb: draft.map(get) ?? 0) },
-            set: { c in if var d = draft { set(&d, c.rgb); draft = d } }), supportsOpacity: false)
-            .labelsHidden()
-            .padding(.trailing, DS.Space.m)
+    private func load() {
+        guard let t = selected else { return }
+        name = t.name
+        hex = [t.foreground, t.background].map(Self.format) + t.ansi.prefix(16).map(Self.format)
+        while hex.count < 18 { hex.append("") }
+    }
+
+    private func duplicate(_ base: TerminalThemeView) {
+        guard let copy = themes.duplicate(base.id) else { status = themes.error ?? ""; return }
+        selection = copy.id
+        DispatchQueue.main.async { status = "Duplicated as \(copy.name)." }
+    }
+
+    private func save(_ base: TerminalThemeView) {
+        guard hex.allSatisfy({ Self.parse($0) != nil }) else { status = "Colours must be #rrggbb."; return }
+        status = themes.save(shown(base)) ? "Saved." : (themes.error ?? "")
+        load()
+    }
+
+    private func delete(_ base: TerminalThemeView) {
+        themes.remove(base.id)
+        if let e = themes.error { status = e; return }
+        selection = "bastion-dark"
+        DispatchQueue.main.async { status = "Deleted \(base.name)." }
+    }
+
+    static func format(_ c: UInt32) -> String { String(format: "#%06x", c & 0xffffff) }
+
+    static func parse(_ s: String) -> UInt32? {
+        let h = s.trimmingCharacters(in: .whitespaces)
+        guard h.count == 7, h.hasPrefix("#"), h.dropFirst().allSatisfy(\.isHexDigit) else { return nil }
+        return UInt32(h.dropFirst(), radix: 16)
     }
 }
 

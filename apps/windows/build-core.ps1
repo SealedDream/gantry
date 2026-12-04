@@ -4,7 +4,18 @@
 # Windows counterpart of apps\macos\build-core.sh. Needs rustup + the MSVC Build Tools; NASM and
 # CMake must be on PATH for aws-lc-sys (NASM is added below if it is in the winget location).
 # -TestHooks: core-cabi with its test-hooks feature (UI proof builds with test hooks only, never an owner build).
-param([switch]$NoLto, [switch]$TestHooks)
+# -PluginHost: also build plugin-host (bastion-plugin-host.exe, to plugin-host\target\release and Generated\plugin-host);
+#   -PluginHostVendor <dir> builds it offline from a vendored crates directory.
+# Core cache (V13-CORE-CACHE): -TestHooks builds (PR test builds) reuse the outputs of an earlier build with the same
+#   inputs from -CoreCacheRoot (default $env:BASTION_CORE_CACHE_ROOT, else Z:\core-cache, else the UNC behind Z:): git trees of core, core-cabi, core-ffi, rdp-ffi,
+#   plugin-host, Cargo.lock files, these scripts, rustc/cargo versions, flags and code-generation env. Each file is
+#   checked against its SHA-256 on reuse. Builds without -TestHooks (owner, release, installer) never use or fill the
+#   cache. Every cached build logs one line: HIT, or MISS with the inputs that differ from the nearest entry.
+#   -NoCoreCache forces a full build. A dirty core tree never uses the cache.
+# -SharedTargetDir <dir>: one cargo target dir per builder for core-cabi (default $env:BASTION_CORE_TARGET_DIR, else
+#   core-cabi\target); cargo's lock on the dir serialises builds sharing it.
+param([switch]$NoLto, [switch]$TestHooks, [switch]$PluginHost, [string]$PluginHostVendor, [switch]$NoCoreCache,
+      [string]$CoreCacheRoot, [string]$SharedTargetDir = $env:BASTION_CORE_TARGET_DIR)
 $ErrorActionPreference = 'Stop'
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 $cabi = Join-Path $here '..\..\core-cabi' | Resolve-Path
@@ -13,6 +24,40 @@ foreach ($dir in @((Join-Path $env:USERPROFILE '.cargo\bin'), (Join-Path $env:LO
     if ((Test-Path $dir) -and ($env:Path -notlike "*$dir*")) { $env:Path = "$env:Path;$dir" }
 }
 if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) { throw 'cargo not found: install Rust with rustup first.' }
+. (Join-Path $here 'core-cache.ps1')
+$repoRoot = (Resolve-Path (Join-Path $here '..\..')).Path
+$cabiTarget = if ($SharedTargetDir) { $SharedTargetDir } else { Join-Path $cabi 'target' }
+$native = Join-Path $here 'native'
+$cached = @('apps/windows/native/bastion_cabi.dll', 'apps/windows/native/bastion_rdp.dll')
+if ($PluginHost) { $cached += @('plugin-host/target/release/bastion-plugin-host.exe', 'apps/windows/Generated/plugin-host/bastion-plugin-host.exe') }
+
+$cache = $null
+# Z: is a per-logon mapping: a new SSH or scheduled-task session sees it as Unavailable until the builder script runs
+# mount-share.ps1. When Z:\ is missing but the session can reach the share behind the remembered Z: mapping, use the UNC.
+if (-not $CoreCacheRoot -and $env:BASTION_CORE_CACHE_ROOT) { $CoreCacheRoot = $env:BASTION_CORE_CACHE_ROOT }
+if (-not $CoreCacheRoot -and (Test-Path 'Z:\')) { $CoreCacheRoot = 'Z:\core-cache' }
+if (-not $CoreCacheRoot) {
+    $unc = (Get-ItemProperty -Path 'HKCU:\Network\Z' -Name RemotePath -ErrorAction SilentlyContinue).RemotePath
+    if ($unc -and (Test-Path -LiteralPath $unc)) { $CoreCacheRoot = Join-Path $unc 'core-cache' }
+}
+if ($NoCoreCache) { Write-Host 'core cache: off (-NoCoreCache)' }
+elseif (-not $TestHooks) { Write-Host 'core cache: off (not a -TestHooks build: owner/release builds always build fully)' }
+elseif (-not $CoreCacheRoot) { Write-Host 'core cache: off (no cache root: Z:\ not mapped in this session; run mount-share.ps1 first or set BASTION_CORE_CACHE_ROOT)' }
+else {
+    $reason = ''
+    $flags = @{ lto = -not $NoLto; testHooks = [bool]$TestHooks; pluginHost = [bool]$PluginHost; pluginHostVendored = [bool]$PluginHostVendor; profile = 'release'; target = 'x86_64-pc-windows-msvc' }
+    $k = Get-CoreCacheKey -Repo $repoRoot -Flags $flags -Reason ([ref]$reason) -Vendor $PluginHostVendor
+    if ($k) {
+        $cache = $k
+        try { New-Item -ItemType Directory -Force $CoreCacheRoot -ErrorAction Stop | Out-Null } catch { Write-Host "core cache: off ($CoreCacheRoot not writable)"; $cache = $null }
+        $sw = [Diagnostics.Stopwatch]::StartNew()
+        if ($cache -and (Restore-CoreCache -Root $CoreCacheRoot -Key $k.Key -Repo $repoRoot -Expected $cached -Inputs $k.Inputs)) {
+            & (Join-Path $PSScriptRoot '..\..\scripts\fetch-conpty.ps1') -Dest (Join-Path $native 'conpty')
+            Write-Host ("core cache restore: {0:0} s; reused $native\bastion_cabi.dll ({1:0.0} MB) and bastion_rdp.dll" -f $sw.Elapsed.TotalSeconds, ((Get-Item (Join-Path $native 'bastion_cabi.dll')).Length / 1MB))
+            exit 0
+        }
+    } else { Write-Host "core cache: off ($reason)" }
+}
 
 foreach ($crate in @($cabi, $rdp)) {
     Push-Location $crate
@@ -75,7 +120,7 @@ resolver = "2"
 
                 $features = @(); if ($TestHooks) { $features = @('--features', 'test-hooks') }
                 # Record the PDB basename in the PE and keep generating the matching PDB.
-                cargo rustc --manifest-path $manifest --target-dir (Join-Path $cabi 'target') --package bastion-cabi --locked --release --lib @features -- -Clink-arg=/Brepro '-Clink-arg=/PDBALTPATH:%_PDB%'
+                cargo rustc --manifest-path $manifest --target-dir $cabiTarget --package bastion-cabi --locked --release --lib @features -- -Clink-arg=/Brepro '-Clink-arg=/PDBALTPATH:%_PDB%'
             } finally {
                 $lock.Dispose()
             }
@@ -92,10 +137,25 @@ resolver = "2"
     }
 }
 
-$native = Join-Path $here 'native'
+if ($PluginHost) {
+    Push-Location (Join-Path $repoRoot 'plugin-host')
+    try {
+        $sw = [Diagnostics.Stopwatch]::StartNew()
+        $phArgs = @('build', '--release', '--target-dir', (Join-Path $repoRoot 'plugin-host\target'))
+        if ($PluginHostVendor) { $phArgs += @('--offline', '--config', "source.crates-io.replace-with='vph'", '--config', "source.vph.directory='$($PluginHostVendor.Replace('\', '/'))'") }
+        & cargo @phArgs
+        if ($LASTEXITCODE -ne 0) { throw "cargo build failed in plugin-host ($LASTEXITCODE)" }
+        Write-Host ("cargo build plugin-host: {0:0} s" -f $sw.Elapsed.TotalSeconds)
+    } finally { Pop-Location }
+    $ph = Join-Path $here 'Generated\plugin-host'
+    New-Item -ItemType Directory -Force $ph | Out-Null
+    Copy-Item (Join-Path $repoRoot 'plugin-host\target\release\bastion-plugin-host.exe') $ph -Force
+}
+
 New-Item -ItemType Directory -Force $native | Out-Null
-Copy-Item (Join-Path $cabi 'target\release\bastion_cabi.dll') $native -Force
+Copy-Item (Join-Path $cabiTarget 'release\bastion_cabi.dll') $native -Force
 Copy-Item (Join-Path $rdp 'target\release\bastion_rdp.dll') $native -Force
 # Current ConPTY (pinned version, package hash and Microsoft signature checked); skipped when already present.
 & (Join-Path $PSScriptRoot '..\..\scripts\fetch-conpty.ps1') -Dest (Join-Path $native 'conpty')
 Write-Host ("built $native\bastion_cabi.dll ({0:0.0} MB) and bastion_rdp.dll" -f ((Get-Item (Join-Path $native 'bastion_cabi.dll')).Length / 1MB))
+if ($cache) { Save-CoreCache -Root $CoreCacheRoot -Key $cache.Key -Inputs $cache.Inputs -Repo $repoRoot -Files $cached }

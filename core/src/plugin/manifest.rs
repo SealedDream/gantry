@@ -109,6 +109,35 @@ pub struct Permissions {
 }
 
 impl Permissions {
+    /// The permissions held, in words for a consent dialog (same words in both apps).
+    pub fn words(&self) -> Vec<&'static str> {
+        // Destructured without `..`: a new permission flag does not compile until it has words.
+        let Permissions { network_entry, credentials_entry, storage, clipboard_write, files_save, files_open, http_entry, open_ssh, open_rdp, open_vnc, exec_entry, library_propose } = *self;
+        [
+            (network_entry, "Connect to the entry's host"),
+            (http_entry, "HTTP requests to the entry's host"),
+            (credentials_entry, "Use the entry's saved login"),
+            (exec_entry, "Run its commands on the entry's host"),
+            (open_ssh, "Ask to open SSH connections"),
+            (open_rdp, "Ask to open RDP connections"),
+            (open_vnc, "Ask to open VNC connections"),
+            (library_propose, "Propose library connections"),
+            (files_open, "Open files you pick"),
+            (files_save, "Save files you pick"),
+            (clipboard_write, "Write to the clipboard"),
+            (storage, "Keep its own data"),
+        ]
+        .into_iter()
+        .filter_map(|(held, word)| held.then_some(word))
+        .collect()
+    }
+
+    /// The permissions `self` holds that `old` did not.
+    pub fn added_since(&self, old: &Permissions) -> Vec<&'static str> {
+        let before = old.words();
+        self.words().into_iter().filter(|w| !before.contains(w)).collect()
+    }
+
     /// Build from the raw values of a manifest or a release record. An error names the key
     /// whose value is not one section 5 lists.
     #[allow(clippy::too_many_arguments)]
@@ -273,8 +302,16 @@ pub(crate) fn is_plugin_id(id: &str) -> bool {
 
 /// Control characters, and the characters that hide or reorder text (zero-width, bidirectional
 /// controls, line and paragraph separators, the byte-order mark).
-fn is_forbidden(c: char) -> bool {
-    c.is_control() || matches!(c, '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}')
+/// Control (Cc), format (Cf), line and paragraph separators (Zl, Zp) and the Hangul fillers, which
+/// draw nothing and can hide or reorder text. The same set as `scripts/plugin-sign.sh` refuses
+/// (V13-PLUGINS-PAGE review L1). Cf as of Unicode 16.
+pub(crate) fn is_forbidden(c: char) -> bool {
+    c.is_control()
+        || matches!(c,
+            '\u{00AD}' | '\u{0600}'..='\u{0605}' | '\u{061C}' | '\u{06DD}' | '\u{070F}' | '\u{0890}'..='\u{0891}' | '\u{08E2}'
+            | '\u{115F}' | '\u{1160}' | '\u{180E}' | '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{2064}'
+            | '\u{2066}'..='\u{206F}' | '\u{3164}' | '\u{FEFF}' | '\u{FFA0}' | '\u{FFF9}'..='\u{FFFB}' | '\u{110BD}' | '\u{110CD}'
+            | '\u{13430}'..='\u{1343F}' | '\u{1BCA0}'..='\u{1BCA3}' | '\u{1D173}'..='\u{1D17A}' | '\u{E0001}' | '\u{E0020}'..='\u{E007F}')
 }
 
 pub(crate) enum TextFault {
@@ -308,6 +345,11 @@ fn text(value: &str, field: &'static str, max: usize) -> Result<String, PluginEr
         Err(TextFault::ControlChar) => Err(PluginError::TextControlChar(field)),
         Err(TextFault::TooLong) => Err(PluginError::TextTooLong { field, max }),
     }
+}
+
+/// A release record's optional `name` or `description`, held to the manifest's text rules.
+pub(super) fn check_record_text(value: String, field: &'static str, max: usize) -> Result<String, PluginError> {
+    text(&value, field, max)
 }
 
 fn only_keys(table: &Table, allowed: &[&str]) -> Result<(), PluginError> {

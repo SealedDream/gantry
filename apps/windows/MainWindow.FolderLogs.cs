@@ -45,7 +45,7 @@ public sealed partial class MainWindow
         var files = await Task.Run(() => ListLogFiles(library, ctx, connections.Select(c => (c.Connection!.Id, c.Name)).ToList()));
         var shown = files;
 
-        var filter = new TextBox { PlaceholderText = "Filter", MinWidth = Ui.Double("Space32") * 4, MaxWidth = 320 };
+        var filter = Ui.QuietField(new TextBox { PlaceholderText = "Filter", MinWidth = Ui.Double("Space32") * 4, MaxWidth = 320 });
         AutomationProperties.SetAutomationId(filter, "session-logs-filter");
         ToolTipService.SetToolTip(filter, "File or connection name");
         var content = new CheckBox { Content = "Search text", MinWidth = 0 };
@@ -112,7 +112,7 @@ public sealed partial class MainWindow
         var titles = new[] { "Modified", "Connection", "File", "Size" };
         for (var i = 0; i < titles.Length; i++)
         {
-            var t = Ui.Text(titles[i], "BodyStrongTextStyle");
+            var t = Ui.Text(titles[i], "TableHeaderTextStyle");
             Grid.SetColumn(t, i);
             header.Children.Add(t);
         }

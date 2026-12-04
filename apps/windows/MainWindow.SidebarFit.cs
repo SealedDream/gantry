@@ -7,6 +7,9 @@ namespace Bastion.Shell;
 // tree's star row, so they took their full height and squeezed the tree to one clipped row (nw-creds C6). The tree row
 // now has a minimum (NavTreeMinHeight), and the two sections share only the height left over: each is capped and
 // scrolls its own rows, the smaller one keeping its full height when it fits in half.
+// V13-TREE-150: the minimum was a fixed 128 px, so at 150 % text scaling (taller rows) it held only about 2.5 rows and the
+// sections took everything else. The split is now SidebarSplit (pure, unit-tested): each section keeps its header and
+// one row, the tree keeps the Library heading and five rows (or half the pane), and the sections scroll inside the rest.
 public sealed partial class MainWindow
 {
     private bool _sidebarFitWired;
@@ -15,12 +18,11 @@ public sealed partial class MainWindow
     private double _tipHeight;
     private bool _sidebarFitting;
 
-    /// <summary>Cap Application and Credentials so the Library tree keeps its minimum height.</summary>
+    /// <summary>Split the pane's free height between the Library tree and the Application and Credentials sections (SidebarSplit).</summary>
     private void FitSidebarSections()
     {
         if (_sidebarFitting || NavPane.ActualHeight <= 0) return;
-        var sections = new[] { _applicationPane, _credentialsPane }.OfType<FrameworkElement>().Where(s => s.Visibility == Visibility.Visible).ToList();
-        if (sections.Count == 0) return;
+        var sections = new[] { _applicationPane, _credentialsPane }.OfType<CredentialsPane>().Where(s => s.Visibility == Visibility.Visible).ToList();
         _sidebarFitting = true;
         try
         {
@@ -34,48 +36,26 @@ public sealed partial class MainWindow
             // overflow, so the caps kept it and the foot bar (Add, Hide Library) sat below the window's edge (nw-creds C6,
             // dark, 640x480: 'small target'; m3, 1.1 regression).
             var paneHeight = Body.ActualHeight > 0 ? Math.Min(NavPane.ActualHeight, Body.ActualHeight) : NavPane.ActualHeight;
-            var room = Math.Max(0, paneHeight - others - Ui.Double("NavTreeMinHeight"));
+            // Free: the height for the tree and the sections (same definition as Native Mac's SidebarFit.split).
+            var free = Math.Max(0, paneHeight - others);
+            var rowHeight = Tree.DrawnRowHeight;
+            foreach (var s in sections) s.MatchRowHeight(rowHeight);
             var natural = sections.Select(s => Natural(s, width)).ToList();
-            // The tip line shows only when it and both sections fit in full; in a short sidebar it would be clipped
-            // below its 24 px button (nw-creds at 150 %, 640×480 and 800×600).
-            // Its height while shown, kept while it is hidden (a collapsed line measures 0 and would come straight back).
+            var minimum = sections.Select(s => s.MinimumHeight(rowHeight)).ToList();
+            var split = SidebarSplit.Split(free, rowHeight, Tree.OpenRowCount, Ui.Double("NavTreeMinHeight"), natural, minimum);
+            // The tip line shows only when it, the tree's floor and both sections fit in full; in a short sidebar it would
+            // be clipped below its 24 px button (nw-creds at 150 %, 640×480 and 800×600). Its height while shown is kept
+            // while it is hidden (a collapsed line measures 0 and would come straight back).
             if (_tipLine is { Visibility: Visibility.Visible } line) _tipHeight = Math.Max(_tipHeight, Natural(line, width));
             var tipHeight = _tipLine is null ? 0 : _tipHeight;
-            var noRoom = natural.Sum() + tipHeight > room;
+            var noRoom = split.TreeFloor + natural.Sum() + tipHeight > free;
             if (noRoom != _tipsNoRoom) { _tipsNoRoom = noRoom; RefreshTipLine(); }
-            if (_tipLine is { Visibility: Visibility.Visible }) room -= tipHeight;
-            var caps = SectionCaps(natural, room);
-            for (var i = 0; i < sections.Count; i++) sections[i].MaxHeight = caps[i];
+            if (_tipLine is { Visibility: Visibility.Visible })
+                split = SidebarSplit.Split(free - tipHeight, rowHeight, Tree.OpenRowCount, Ui.Double("NavTreeMinHeight"), natural, minimum);
+            if (NavPane.RowDefinitions.Count > 2) NavPane.RowDefinitions[2].MinHeight = split.TreeFloor;
+            for (var i = 0; i < sections.Count; i++) sections[i].MaxHeight = split.Caps[i];
         }
         finally { _sidebarFitting = false; }
-    }
-
-    /// <summary>
-    /// Heights for sections of these natural heights sharing <paramref name="room"/>: no cap when all fit; otherwise
-    /// a section that fits its equal share keeps its height and the rest share what is left (pure, for tests).
-    /// </summary>
-    internal static double[] SectionCaps(IReadOnlyList<double> natural, double room)
-    {
-        var caps = natural.Select(_ => double.PositiveInfinity).ToArray();
-        if (natural.Sum() <= room) return caps;
-        var open = Enumerable.Range(0, natural.Count).ToList();
-        var left = room;
-        bool changed;
-        do
-        {
-            changed = false;
-            var share = open.Count == 0 ? 0 : left / open.Count;
-            foreach (var i in open.ToList())
-            {
-                if (natural[i] > share) continue;
-                caps[i] = double.PositiveInfinity;
-                left -= natural[i];
-                open.Remove(i);
-                changed = true;
-            }
-        } while (changed && open.Count > 0);
-        foreach (var i in open) caps[i] = open.Count == 0 ? 0 : left / open.Count;
-        return caps;
     }
 
     // The height a section wants with no cap, at the pane's width.
@@ -96,6 +76,8 @@ public sealed partial class MainWindow
         _sidebarFitWired = true;
         foreach (var s in new FrameworkElement?[] { _applicationPane, _credentialsPane, NavMessage, _tipLine })
             if (s is not null) s.SizeChanged += (_, _) => DispatcherQueue.TryEnqueue(FitSidebarSections);
+        // Rows loaded or opened change the tree's floor; Low so the new rows are realised (and measured) first.
+        Tree.RowsChanged += () => DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, FitSidebarSections);
         // The slot can shrink while an overflowing pane keeps its height (and raises no SizeChanged of its own).
         Body.SizeChanged += (_, _) => DispatcherQueue.TryEnqueue(FitSidebarSections);
     }

@@ -10,6 +10,8 @@ struct ActivityRecord: Decodable, Identifiable, Equatable {
     let connectionId: String
     let connectionName: String
     let protocolName: String
+    /// A plugin view's type id (`<plugin id>/<type id>`); nil for built-in protocols and older rows.
+    let pluginType: String?
     let host: String
     let port: Int?
     let username: String?
@@ -23,7 +25,7 @@ struct ActivityRecord: Decodable, Identifiable, Equatable {
     var id: String { sessionId }
 
     enum CodingKeys: String, CodingKey {
-        case sessionId, connectionId, connectionName, host, port, username, startedAt, open
+        case sessionId, connectionId, connectionName, pluginType, host, port, username, startedAt, open
         case durationMs, endReason, reconnects, transcriptPath
         case protocolName = "protocol"
     }
@@ -52,6 +54,11 @@ struct ActivityRecord: Decodable, Identifiable, Equatable {
         }
     }
 
+    /// The Protocol column: `SSH`, `RDP`, …; a plugin view shows its type id after the plugin id
+    /// (`proxmox/vm` → `Plugin: vm`), the whole id being in `protocolHelp`.
+    var protocolLabel: String { ActivityFilter.label(protocolName, pluginType: pluginType) }
+    var protocolHelp: String { pluginType.map { "Plugin view: \($0)" } ?? protocolLabel }
+
     var target: String { port.map { "\(host):\($0)" } ?? host }
 
     var durationText: String { durationMs.map(ActivityRecord.duration) ?? (open ? "—" : "") }
@@ -68,7 +75,7 @@ struct ActivityRecord: Decodable, Identifiable, Equatable {
     func matches(_ text: String) -> Bool {
         let t = text.trimmingCharacters(in: .whitespaces)
         guard !t.isEmpty else { return true }
-        return [connectionName, protocolName, target, username ?? "", resultText].contains { $0.localizedCaseInsensitiveContains(t) }
+        return [connectionName, protocolLabel, pluginType ?? "", target, username ?? "", resultText].contains { $0.localizedCaseInsensitiveContains(t) }
     }
 }
 
@@ -101,7 +108,15 @@ struct ActivityFilter: Equatable {
     }
 
     /// Protocols the core records (`SessionStart.protocol`); empty means all.
-    static let protocols = ["ssh", "sftp", "scp", "ftps", "rdp", "vnc", "telnet", "serial", "local"]
+    /// `plugin` is every plugin view (Proxmox, VMware, Docker, …); `web` is a web tab.
+    static let protocols = ["ssh", "sftp", "scp", "ftps", "rdp", "vnc", "web", "telnet", "serial", "local", "plugin"]
+
+    /// The shown name of a protocol filter or column value.
+    static func label(_ protocolName: String, pluginType: String? = nil) -> String {
+        guard protocolName == "plugin" else { return protocolName.uppercased() }
+        guard let t = pluginType?.split(separator: "/").last, !t.isEmpty else { return "Plugin" }
+        return "Plugin: \(t)"
+    }
 
     /// History of one connection or one folder (with its subfolders); nil is every session.
     enum Scope: Equatable {
@@ -144,7 +159,7 @@ enum ActivityExport {
     static let columns = ["Started", "Connection", "Protocol", "Host", "User", "Duration", "Result"]
 
     static func fields(_ r: ActivityRecord) -> [String] {
-        [iso(r.startDate), r.connectionName, r.protocolName, r.target, r.username ?? "", r.durationText, r.resultText]
+        [iso(r.startDate), r.connectionName, r.pluginType.map { "plugin:\($0)" } ?? r.protocolName, r.target, r.username ?? "", r.durationText, r.resultText]
     }
 
     /// CSV of exactly the rows shown (RFC 4180 quoting). Cells that a spreadsheet would run as a
@@ -175,5 +190,14 @@ enum ActivityExport {
 
     static func decode(_ json: String) throws -> [ActivityRecord] {
         try JSONDecoder().decode([ActivityRecord].self, from: Data(json.utf8))
+    }
+}
+
+extension ActivityRecord {
+    /// A cell's tooltip (V13-ACTIVITY-ADAPTIVE review M4): its own text, plus the user and duration when the table is
+    /// compact and hides those columns, so they are reachable from any cell.
+    func cellHelp(_ base: String, compact: Bool) -> String {
+        guard compact else { return base }
+        return [base, username.map { "as \($0)" }, durationText.isEmpty ? nil : durationText].compactMap { $0 }.joined(separator: ", ")
     }
 }

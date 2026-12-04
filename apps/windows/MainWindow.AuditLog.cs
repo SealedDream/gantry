@@ -37,6 +37,10 @@ public sealed partial class MainWindow
     private string _auditText = "";
     private TextBlock? _auditStatus, _auditCount;
     private Button? _auditMoreButton;
+    private string _auditSort = "Time";
+    private bool _auditDescending = true;
+    // The sort buttons' padding: no left inset, so each caption starts where its cells do (AuditHeaderMargin).
+    private static readonly Thickness AuditHeaderPadding = new(0, 2, 4, 2);
 
     internal void OpenAuditLog()
     {
@@ -92,17 +96,35 @@ public sealed partial class MainWindow
 
         var header = AuditColumns();
         header.Margin = AuditHeaderMargin;
+        // V13 layout audit (b): the same sortable header as Activity (Ui.SortHeader); Time, newest first, by default.
         var col = 0;
+        var sorts = new List<(string Key, Button Button)>();
+        void PaintSorts() { foreach (var (key, b) in sorts) b.Content = Ui.SortHeader(key, key == _auditSort, _auditDescending, out _); }
         foreach (var name in new[] { "Time", "Category", "Action", "Target", "Outcome", "Details" })
         {
-            var t = Ui.Text(name, "CaptionSecondaryTextStyle");
-            Grid.SetColumn(t, col++);
-            header.Children.Add(t);
+            var b = new Button
+            {
+                Style = Ui.Style("SubtleButtonStyle"), Padding = AuditHeaderPadding, MinWidth = 0,
+                HorizontalAlignment = HorizontalAlignment.Left, HorizontalContentAlignment = HorizontalAlignment.Left,
+            };
+            AutomationProperties.SetName(b, "Sort by " + name);
+            var key = name;
+            b.Click += (_, _) =>
+            {
+                _auditDescending = _auditSort == key ? !_auditDescending : key == "Time";
+                _auditSort = key;
+                PaintSorts();
+                ShowAuditRows();
+            };
+            sorts.Add((name, b));
+            Grid.SetColumn(b, col++);
+            header.Children.Add(b);
         }
+        PaintSorts();
         Grid.SetRow(header, 1);
         content.Children.Add(header);
 
-        var list = new ListView { ItemsSource = _auditShown, SelectionMode = ListViewSelectionMode.Single, ItemTemplate = AuditTemplate.Value };
+        var list = new ListView { ItemsSource = _auditShown, SelectionMode = ListViewSelectionMode.Single, ItemTemplate = AuditTemplate.Value, ItemContainerStyle = Ui.TableRowStyle() };
         AutomationProperties.SetName(list, "Audit records");
         list.SelectionChanged += (_, _) => ShowAuditDetail(list.SelectedItem as AuditRow);
         Grid.SetRow(list, 2);
@@ -235,7 +257,7 @@ public sealed partial class MainWindow
     private void ShowAuditRows()
     {
         _auditShown.Clear();
-        foreach (var r in _auditLoaded.Where(r => AuditFormat.Matches(r, _auditText))) _auditShown.Add(new AuditRow(r));
+        foreach (var r in SortedAudit()) _auditShown.Add(new AuditRow(r));
         if (_auditCount is { } c) c.Text = $"{Plural(_auditShown.Count, "record")} of {_auditTotal}";
         if (_auditMoreButton is { } more) more.Visibility = _auditRead < _auditTotal ? Visibility.Visible : Visibility.Collapsed;
         if (_auditEmpty is { } empty)
@@ -245,6 +267,23 @@ public sealed partial class MainWindow
             if (_auditEmptyLine is { } l) l.Text = filtered ? "Clear the filter to see every record." : "Vault unlocks, credential use and host key changes appear here.";
             empty.Visibility = _auditShown.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         }
+    }
+
+    /// <summary>The loaded records that match the filter, in the chosen column order (the core reads newest first).</summary>
+    private IEnumerable<AuditRecordDto> SortedAudit()
+    {
+        var rows = _auditLoaded.Where(r => AuditFormat.Matches(r, _auditText));
+        Func<AuditRecordDto, string> key = _auditSort switch
+        {
+            "Category" => r => AuditFormat.Category(r.Category),
+            "Action" => r => r.Action,
+            "Target" => r => r.Target ?? "",
+            "Outcome" => r => AuditFormat.Outcome(r.Outcome),
+            "Details" => r => AuditFormat.Details(r.Details),
+            _ => r => "",
+        };
+        if (_auditSort == "Time") return _auditDescending ? rows.OrderByDescending(r => r.TsUnixMs) : rows.OrderBy(r => r.TsUnixMs);
+        return _auditDescending ? rows.OrderByDescending(key, StringComparer.CurrentCultureIgnoreCase) : rows.OrderBy(key, StringComparer.CurrentCultureIgnoreCase);
     }
 
     // ---- Snapshot hooks ----

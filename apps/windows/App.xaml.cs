@@ -116,15 +116,38 @@ public partial class App : Application
         Reopen(_personalPathThisLaunch);
     }
 
+    /// <summary>The unlock screen's Windows Hello: open again with the signature (zeroed after use).</summary>
+    internal void UnlockPersonalWithHello(byte[] signature)
+    {
+        _unlockSignature = signature;
+        Reopen(_personalPathThisLaunch);
+    }
+
+    private static byte[]? _unlockSignature;
+
+    /// <summary>Personal's Hello challenge while it is locked and Hello is on for it, else null (the unlock screen's button).</summary>
+    internal static HelloChallengeDto? PersonalHello { get; private set; }
+
     private static void UnlockOrThrow(PersonalDocument personal)
     {
         var password = _unlockPassword;
+        var signature = _unlockSignature;
         _unlockPassword = null;
-        if (!personal.Info().Locked) return;
-        if (password is not null && personal.Unlock(password)) return;
+        _unlockSignature = null;
+        PersonalHello = null;
+        try
+        {
+            if (!personal.Info().Locked) return;
+            if (password is not null && personal.Unlock(password)) return;
+            if (signature is not null && personal.UnlockWithHelloKey(signature)) return;
+        }
+        finally { HelloKey.Wipe(signature); }
+        try { if (personal.HelloChallenge(false) is { DocumentKey: true } c) PersonalHello = c; }
+        catch (BastionException ex) { AppLog.Error($"hello challenge: {ex.Message}"); }
         personal.Dispose();
         Personal = null;
-        throw new PersonalLockedException(password is null ? "" : "Wrong password.");
+        if (password is null && signature is not null) MainWindow.StaleHello.Add(MainWindow.PersonalHelloId);
+        throw new PersonalLockedException(password is not null ? "Wrong password." : signature is not null ? "Windows Hello no longer matches this library. Type the password, then turn Windows Hello on again." : "");
     }
 
     private static void ApplyFirstLaunch(PersonalDocument personal)
@@ -156,10 +179,12 @@ public partial class App : Application
         }
         StartupProbe.Mark("window");
         _window = main;
+        main.PaintClassBackground();
         main.Activate();
         StartupProbe.Mark("activated");
         StartupProbe.MarkGc("activated");
         main.ShowFirstTree(); // WIN-SPEED-STARTUP: before any frame; the tree read ran on its worker during the activation
+        StartupProbe.FirstFrameState = main.FirstFrameState;
         StartupProbe.Arm(main);
         if (snapshot is not null) _ = SnapshotRunner.RunAsync(main, snapshot);
     }

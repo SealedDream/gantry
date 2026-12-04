@@ -207,7 +207,7 @@ public sealed partial class MainWindow
     {
         var b = new Button
         {
-            Content = new FontIcon { Glyph = glyph, FontFamily = (FontFamily)Application.Current.Resources["SymbolFontFamily"], FontSize = Ui.Double("IconSize") },
+            Content = new FontIcon { Glyph = glyph, FontFamily = FluentIcons.FamilyFor(glyph), FontSize = Ui.Double("IconSize") },
             Style = Ui.Style("SubtleButtonStyle"), IsEnabled = false, MinWidth = 32, MinHeight = 32,
         };
         AutomationProperties.SetName(b, name);

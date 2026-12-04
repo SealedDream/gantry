@@ -26,12 +26,14 @@ public sealed partial class MainWindow
         var content = new StackPanel { Spacing = Ui.Double("Space8") };
         // As the Mac sheet (parity rows 50, 52): the filter sits in the title row; the explanation is its tooltip.
         FrameworkElement? filter = null;
+        var isEmpty = false;
         try
         {
             var all = _library.Gateways();
-            if (all.Count == 0)
-                content.Children.Add(SheetEmptyState("GlyphConnect", "No gateways", "Add a jump host once and choose it in any SSH connection's properties.",
-                    "Add Gateway…", () => _ = EditGatewayAsync(null)));
+            isEmpty = all.Count == 0;
+            if (isEmpty)
+                // V13 visual audit V4 / layout audit (c): the header's + is the one add action.
+                content.Children.Add(SheetEmptyState("GlyphGateway", "No gateways", "Add a jump host once and choose it in any SSH connection's properties."));
             var rows = all.Select(g => ((UIElement)GatewayRow(g), new[] { g.Name, GatewayAddress(g) })).ToList();
             filter = ListFilterBox(_gatewayFilter, "Name or address", f => { _gatewayFilter = f; ApplyRowFilter(rows, f); });
             ToolTipService.SetToolTip(filter, "SSH hosts that connections are reached through. Choose one as a connection's, folder's or type's Gateway in Properties. Gateways hold no passwords: you sign in to the gateway when you connect.");
@@ -39,9 +41,8 @@ public sealed partial class MainWindow
             ApplyRowFilter(rows, _gatewayFilter);
         }
         catch (BastionException ex) { content.Children.Add(CodedErrorText("SSH", ex.Message)); }
-        var add = new Button { Content = "Add Gateway…" };
-        add.Click += (_, _) => _ = EditGatewayAsync(null);
-        ShowSheet("Gateways", content, meta: filter, leading: [add]);
+        var add = HeaderAdd("Add Gateway…", "Add Gateway", () => _ = EditGatewayAsync(null));
+        ShowSheet("Gateways", content, meta: SheetHeaderActions(filter, add), empty: isEmpty);
     }
 
     private static string GatewayAddress(GatewayDto g) => $"{(g.Username is { Length: > 0 } u ? u + "@" : "")}{g.Host}:{g.Port ?? 22}";

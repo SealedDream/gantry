@@ -60,7 +60,7 @@ internal sealed partial class PropertyEditorForm
 
     private Section AddSection(string name, FrameworkElement? whole = null, bool first = false)
     {
-        var header = Ui.Text(name, "BodyStrongTextStyle");
+        var header = Ui.Text(name, "SectionHeaderTextStyle");
         AutomationProperties.SetHeadingLevel(header, AutomationHeadingLevel.Level2);
         header.Margin = new Thickness(0, 8, 0, 0);
         var grid = new Grid { ColumnSpacing = Ui.Double("Space32") };
@@ -134,14 +134,14 @@ internal sealed partial class PropertyEditorForm
             EditorTarget.Type t => (t.Protocol, $"{t.Label} defaults", new[] { "Default settings for a connection type" }),
             _ => ("folder", "Properties", Array.Empty<string?>()),
         };
-        var grid = new Grid { ColumnSpacing = Ui.Double("Space12"), Padding = new Thickness(24, 20, 24, 12) };
+        var grid = new Grid { ColumnSpacing = Ui.Double("Space12"), Padding = new Thickness(Ui.Double("SheetInset"), 20, Ui.Double("SheetInset"), 12) };
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Auto) });
 
         var art = new ConnectionIcon { IconId = icon, Width = 40, Height = 40, VerticalAlignment = VerticalAlignment.Center };
         AutomationProperties.SetAccessibilityView(art, AccessibilityView.Raw);
-        var name = Ui.Text(title, "SubtitleTextStyle");
+        var name = Ui.Text(title, "TitleTextStyle");
         name.TextTrimming = TextTrimming.CharacterEllipsis;
         AutomationProperties.SetHeadingLevel(name, AutomationHeadingLevel.Level1);
         var sub = Ui.Text(string.Join(" · ", parts.Where(p => !string.IsNullOrWhiteSpace(p))), "CaptionSecondaryTextStyle");
@@ -227,7 +227,7 @@ internal sealed partial class PropertyEditorForm
     [MethodImpl(MethodImplOptions.NoInlining)] // AOT stack traces name the step (q-propsredesign cast hunt)
     private Grid BuildTabRow()
     {
-        var tabRow = new Grid { Padding = new Thickness(24, 0, 24, 0), ColumnSpacing = Ui.Double("Space8"), BorderThickness = new Thickness(0, 0, 0, 1) };
+        var tabRow = new Grid { Padding = new Thickness(Ui.Double("SheetInset"), 0, Ui.Double("SheetInset"), 0), ColumnSpacing = Ui.Double("Space8"), BorderThickness = new Thickness(0, 0, 0, 1) };
         Themed(tabRow, "DividerBrush", b => tabRow.BorderBrush = b);
         tabRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         tabRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -246,7 +246,7 @@ internal sealed partial class PropertyEditorForm
         _sectionsPanel.Children.Add(_noMatch);
         var scroll = new ScrollViewer
         {
-            Content = _sectionsPanel, Padding = new Thickness(24, 8, 24, 16),
+            Content = _sectionsPanel, Padding = new Thickness(Ui.Double("SheetInset"), 8, Ui.Double("SheetInset"), 16),
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollMode = ScrollMode.Disabled,
         };
         return scroll;
@@ -257,7 +257,7 @@ internal sealed partial class PropertyEditorForm
     {
         var hintText = Ui.Text(hint, "CaptionSecondaryTextStyle");
         hintText.TextWrapping = TextWrapping.Wrap;
-        var hintRow = new Border { Child = hintText, Padding = new Thickness(24, 8, 24, 8), BorderThickness = new Thickness(0, 1, 0, 0) };
+        var hintRow = new Border { Child = hintText, Padding = new Thickness(Ui.Double("SheetInset"), 8, Ui.Double("SheetInset"), 8), BorderThickness = new Thickness(0, 1, 0, 0) };
         Themed(hintRow, "DividerBrush", b => hintRow.BorderBrush = b);
         return hintRow;
     }

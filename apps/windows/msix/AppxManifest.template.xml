@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  MSIX manifest for the Microsoft Store build of Native Windows (V13-MSIX). package-msix.ps1 fills the @…@ values:
+    @IDENTITY_NAME@, @PUBLISHER@, @PUBLISHER_DISPLAY_NAME@  from Partner Center > Product identity (the owner passes them;
+                                                            nothing account-specific is committed). Defaults are for sideload tests only.
+    @VERSION@                                               x.y.z.0 (the Store needs the fourth part to be 0).
+  The app is the same Native AOT publish as the zip and the setup, built with -p:BastionStore=true (no in-app updater).
+  Capabilities: runFullTrust only (docs/evidence/V13-MSIX.md explains why nothing else is needed).
+-->
+<Package
+  xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+  xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+  xmlns:uap3="http://schemas.microsoft.com/appx/manifest/uap/windows10/3"
+  xmlns:desktop="http://schemas.microsoft.com/appx/manifest/desktop/windows10"
+  xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+  IgnorableNamespaces="uap uap3 desktop rescap">
+
+  <Identity Name="@IDENTITY_NAME@" Publisher="@PUBLISHER@" Version="@VERSION@" ProcessorArchitecture="x64" />
+
+  <Properties>
+    <DisplayName>Gantry Terminal</DisplayName>
+    <PublisherDisplayName>@PUBLISHER_DISPLAY_NAME@</PublisherDisplayName>
+    <Logo>Images\StoreLogo.png</Logo>
+  </Properties>
+
+  <!-- Windows 10 1809 and later, as the unpackaged build (BastionShell.csproj TargetPlatformMinVersion). -->
+  <Dependencies>
+    <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.17763.0" MaxVersionTested="10.0.26100.0" />
+  </Dependencies>
+
+  <Resources>
+    <Resource Language="en-us" />
+  </Resources>
+
+  <Applications>
+    <Application Id="Gantry" Executable="Gantry.exe" EntryPoint="Windows.FullTrustApplication">
+      <uap:VisualElements DisplayName="Gantry Terminal" Description="Remote connections: SSH, RDP, VNC, web"
+        BackgroundColor="transparent" Square150x150Logo="Images\Square150x150Logo.png" Square44x44Logo="Images\Square44x44Logo.png">
+        <uap:DefaultTile Wide310x150Logo="Images\Wide310x150Logo.png" />
+      </uap:VisualElements>
+    </Application>
+    <!-- The companion CLI (cli\bastion.exe). The setup puts cli\ on PATH; a package cannot change PATH, so the CLI is
+         reached through an app execution alias instead: "bastion" in any terminal. No Start menu entry. -->
+    <Application Id="Cli" Executable="cli\bastion.exe" EntryPoint="Windows.FullTrustApplication">
+      <uap:VisualElements DisplayName="Gantry command line" Description="Gantry command line tool" AppListEntry="none"
+        BackgroundColor="transparent" Square150x150Logo="Images\Square150x150Logo.png" Square44x44Logo="Images\Square44x44Logo.png" />
+      <Extensions>
+        <uap3:Extension Category="windows.appExecutionAlias" Executable="cli\bastion.exe" EntryPoint="Windows.FullTrustApplication">
+          <uap3:AppExecutionAlias>
+            <desktop:ExecutionAlias Alias="bastion.exe" />
+          </uap3:AppExecutionAlias>
+        </uap3:Extension>
+      </Extensions>
+    </Application>
+  </Applications>
+
+  <Capabilities>
+    <rescap:Capability Name="runFullTrust" />
+  </Capabilities>
+</Package>

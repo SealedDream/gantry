@@ -177,6 +177,12 @@ pub enum PluginError {
     OlderVersion { offered: String, installed: String },
     #[error("plugin {0} is not installed")]
     NotInstalled(Excerpt),
+    #[error("plugin {0} is not in the catalogue; refresh it first")]
+    NotInCatalogue(Excerpt),
+    #[error("plugin {0} asks for permissions the user has not agreed to")]
+    ConsentNeeded(Excerpt),
+    #[error("plugin: {0}")]
+    PolicyForbids(&'static str),
     #[error("plugin: the installed copy of {0} does not match what was installed")]
     InstalledCopyChanged(Excerpt),
     #[error("plugin: version {version} is already installed from a different package; the offered package is not the one installed")]

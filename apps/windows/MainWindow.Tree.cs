@@ -65,7 +65,7 @@ public sealed partial class MainWindow
         if (_iconColors is null)
         {
             _iconBrushes.Clear();
-            try { _iconColors = LibraryClient.ThemeColors(RootGrid.ActualTheme == ElementTheme.Dark); }
+            try { _iconColors = LibraryClient.ThemeColors(RootTheme == ElementTheme.Dark); }
             catch (BastionException) { _iconColors = new(); }
         }
         if (_iconBrushes.TryGetValue(token, out var cached)) return cached;

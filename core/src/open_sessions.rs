@@ -21,7 +21,9 @@ use uuid::Uuid;
 
 use crate::connection_history::ConnectionHistory;
 use crate::error::{CoreError, Result};
-use crate::model::{Document, Protocol};
+use crate::model::Document;
+use crate::pluginentry;
+use crate::plugintypes::Registry;
 use crate::session::ReconnectPolicy;
 use crate::store::write_atomic;
 use crate::tabgroups::TabGroup;
@@ -302,23 +304,37 @@ pub struct Recent {
     pub port: Option<u16>,
     /// Who it last logged in as, else the configured user.
     pub user: Option<String>,
-    pub protocol: Protocol,
+    /// The connection type as stored: a built-in wire name (`ssh`), or for a plugin entry its
+    /// library type name (`dev.gantry.proxmox/pve`).
+    pub protocol: String,
     /// Unix seconds of the last successful connect, else the last attempt.
     pub last_connected_at: u64,
     /// `None` when the last attempt succeeded.
     pub last_error: Option<String>,
+    /// A plugin entry's library type name (V13-PLUGIN-RECENTS); `None` for built-in types.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugin_type: Option<String>,
+    /// The plugin type's display name when its plugin is installed (from the registry given to
+    /// [`recents_with_plugins`]); the apps fall back to their own type list, then to the type id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugin_name: Option<String>,
 }
 
 /// Recent sessions from connection history, most recent first, at most `limit` (capped at
 /// [`MAX_RECENTS`]). Connections no longer in `doc` are left out. "Remove from recents" is
-/// [`ConnectionHistory::forget`].
+/// [`ConnectionHistory::forget`]. Plugin entries are included, without type names.
 pub fn recents(history: &ConnectionHistory, doc: &Document, limit: usize) -> Vec<Recent> {
-    let all = history.all();
+    recents_with_plugins(history, doc, None, limit)
+}
+
+/// [`recents`], with plugin rows named from `registry` when their plugin is installed.
+pub fn recents_with_plugins(history: &ConnectionHistory, doc: &Document, registry: Option<&Registry>, limit: usize) -> Vec<Recent> {
+    let mut all = history.all();
     let mut rows: Vec<Recent> = doc
         .connections()
         .into_iter()
         .filter_map(|r| {
-            let h = all.get(&r.connection.id)?;
+            let h = all.remove(&r.connection.id)?;
             let at = h.last_connected_at.or(h.last_attempt_at)?;
             Some(Recent {
                 connection: r.connection.id,
@@ -326,12 +342,34 @@ pub fn recents(history: &ConnectionHistory, doc: &Document, limit: usize) -> Vec
                 host: r.connection.host.clone(),
                 port: r.effective.port,
                 user: h.last_user.clone().or(r.effective.username.clone()),
-                protocol: r.connection.protocol,
+                protocol: r.connection.protocol_name().to_string(),
                 last_connected_at: at,
-                last_error: h.last_error.clone(),
+                last_error: h.last_error,
+                plugin_type: None,
+                plugin_name: None,
             })
         })
         .collect();
+    // Plugin entries are never resolved (PLUG-03a), so `connections()` skips them; the rest of
+    // the history is looked up as plugin entries instead.
+    rows.extend(all.into_iter().filter_map(|(id, h)| {
+        let (c, effective) = pluginentry::plugin_entry_settings(doc, id)?;
+        let at = h.last_connected_at.or(h.last_attempt_at)?;
+        let ty = c.protocol_name().to_string();
+        let plugin_name = registry.and_then(|reg| reg.get(&ty)).map(|t| t.name.clone());
+        Some(Recent {
+            connection: id,
+            name: c.name.clone(),
+            host: c.host.clone(),
+            port: effective.port,
+            user: h.last_user.or(effective.username),
+            protocol: ty.clone(),
+            last_connected_at: at,
+            last_error: h.last_error,
+            plugin_type: Some(ty),
+            plugin_name,
+        })
+    }));
     rows.sort_by(|a, b| b.last_connected_at.cmp(&a.last_connected_at).then(a.name.cmp(&b.name)));
     rows.truncate(limit.min(MAX_RECENTS));
     rows

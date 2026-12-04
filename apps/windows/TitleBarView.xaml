@@ -30,7 +30,7 @@
     <Grid x:Name="CompactLibraryHost" x:FieldModifier="internal" HorizontalAlignment="Left" VerticalAlignment="Stretch"
           Padding="{StaticResource TitleBarSidebarPadding}" Margin="{StaticResource TitleBarSwitcherGap}">
         <DropDownButton x:Name="CompactLibraryButton" x:FieldModifier="internal" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" VerticalAlignment="Center"
-                        Style="{StaticResource FilledPopupButtonStyle}"
+                        Style="{StaticResource FilledPopupButtonStyle}" MinHeight="{StaticResource TitleBarControlHeight}"
                         Margin="{StaticResource CompactLibraryMargin}" AutomationProperties.AutomationId="CompactLibraryButton">
             <!-- WIN-MAIN-POLISH: a pop-up button as on the Mac: library icon, name, chevron at the right edge. -->
             <Grid ColumnSpacing="{StaticResource Space8}">

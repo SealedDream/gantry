@@ -20,14 +20,15 @@ public sealed partial class MainWindow
     /// <summary>Open the editor on the row for <paramref name="id"/> once the tree has laid it out.</summary>
     /// The first folder in an empty library swaps the empty state for the tree, so its row can take a few layout passes:
     /// retry until it is there (batch 10 runner: save-on-close, persist-close and bulk-edit found no editor).
-    private void BeginInlineRename(string id, int attempt = 0)
+    private void BeginInlineRename(string id, long deadline = 0)
     {
+        if (deadline == 0) deadline = Environment.TickCount64 + InlineRenameGiveUpMs;
         DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
         {
             if (TreeItem.Find(ShownLibrary, id) is not { } item) return;
             if (Tree.ContainerFromItem(item) is not { } row || FindText(row, item.Name) is not { } label)
             {
-                if (attempt < InlineRenameMaxAttempts) _ = RetryInlineRenameAsync(id, attempt + 1);
+                if (Environment.TickCount64 < deadline) _ = RetryInlineRenameAsync(id, deadline);
                 return;
             }
             var at = label.TransformToVisual(RootGrid).TransformPoint(default);
@@ -104,10 +105,25 @@ public sealed partial class MainWindow
         });
     }
 
-    private async Task RetryInlineRenameAsync(string id, int attempt)
+    /// <summary>
+    /// Try again once the tree has laid out again (the new row is usually there after its next pass), or after
+    /// <see cref="InlineRenameRetryMs"/> when no layout comes, whichever is first. Waiting the fixed delay alone added up
+    /// to 50 ms to every New Folder whose row was not yet realized (V13-SPEED-FIX-WIN, click to field).
+    /// </summary>
+    private async Task RetryInlineRenameAsync(string id, long deadline)
     {
-        await Task.Delay(InlineRenameRetryMs);
-        BeginInlineRename(id, attempt);
+        using var stop = new CancellationTokenSource();
+        var next = new TaskCompletionSource();
+        void OnLayout(object? sender, object e) => next.TrySetResult();
+        Tree.LayoutUpdated += OnLayout;
+        try
+        {
+            var delay = Task.Delay(InlineRenameRetryMs, stop.Token);
+            await Task.WhenAny(next.Task, delay);
+            stop.Cancel(); // the layout came first: drop the fallback timer
+        }
+        finally { Tree.LayoutUpdated -= OnLayout; }
+        BeginInlineRename(id, deadline);
     }
 
     /// <summary>The core allows twin names; the old New Folder dialog refused them, so the inline editor does too.</summary>
@@ -119,7 +135,8 @@ public sealed partial class MainWindow
         return $"A folder named “{name}” already exists {(parent is null ? "at the top level" : "in " + parent.Name)}.";
     }
 
-    private const int InlineRenameMaxAttempts = 20;
+    /// <summary>How long the editor waits for its row (wall time; layout passes can come much faster than 50 ms).</summary>
+    private const int InlineRenameGiveUpMs = 1000;
     private const int InlineRenameRetryMs = 50;
     private const double InlineRenameMinWidth = 120;
     private const double InlineRenameHeight = 32;

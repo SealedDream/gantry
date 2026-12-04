@@ -160,7 +160,7 @@ public sealed partial class MainWindow
     private ToggleSwitch AllowTelnetSwitch(string current)
     {
         var reason = TelnetSerial.PolicyLock;
-        var toggle = new ToggleSwitch { IsOn = reason is null && current == "true", OnContent = "On", OffContent = "Off", MinHeight = Ui.Double("ControlHeight"), IsEnabled = reason is null };
+        var toggle = new ToggleSwitch { IsOn = reason is null && current == "true", OnContent = null, OffContent = null, MinHeight = Ui.Double("ControlHeight"), IsEnabled = reason is null };
         ToolTipService.SetToolTip(toggle, reason ?? TelnetSerial.Warning);
         var reverting = false;
         toggle.Toggled += async (_, _) =>

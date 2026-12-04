@@ -105,6 +105,11 @@ pub struct InstalledVersion {
     /// SHA-256 of the package file, lower-case hex.
     pub sha256: String,
     pub size: u64,
+    /// The manifest's name, kept for the Installed list (V13-PLUGINS-PAGE). Display only: like the
+    /// rest of this file it is not signed; it is checked as plain text. Absent in files written
+    /// before 1.3; [`installed_name`] fills it in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
 }
 
 impl InstalledVersion {
@@ -176,7 +181,8 @@ fn check_installed(dir: &Path, installed: &Installed) -> Result<(), PluginError>
     for version in std::iter::once(&installed.current).chain(installed.previous.as_ref()) {
         let canonical = Version::parse(&version.version).map(|v| v.to_string());
         let hex_ok = version.sha256.len() == 64 && version.sha256.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
-        if canonical.as_deref() != Some(version.version.as_str()) || !matches!(version.tier.as_str(), "official" | "external" | "unverified") || !hex_ok {
+        let name_ok = version.name.as_deref().is_none_or(|n| super::manifest::check_text(n, super::manifest::MAX_NAME_CHARS).is_ok());
+        if canonical.as_deref() != Some(version.version.as_str()) || !matches!(version.tier.as_str(), "official" | "external" | "unverified") || !hex_ok || !name_ok {
             return Err(damaged());
         }
     }
@@ -292,7 +298,7 @@ pub fn install(folders: &PluginFolders, request: InstallRequest<'_>) -> Result<I
     }
     let dir = folders.plugin_dir(&id)?;
     let existing = read_installed(&dir)?;
-    let entry = InstalledVersion { version: version_text.clone(), tier: tier_name(tier).to_string(), sha256: sha256.clone(), size: package.size };
+    let entry = InstalledVersion { version: version_text.clone(), tier: tier_name(tier).to_string(), sha256: sha256.clone(), size: package.size, name: Some(package.manifest.name.clone()) };
 
     let (kind, installed) = match existing {
         None => (InstallKind::Installed, Installed { schema: SCHEMA, id: id.clone(), current: entry, previous: None }),
@@ -354,6 +360,26 @@ pub fn install(folders: &PluginFolders, request: InstallRequest<'_>) -> Result<I
         InstallKind::AlreadyInstalled => unreachable!("returned above"),
     };
     Ok(InstallResult { id, version, tier, kind, audit: Some(audit_record) })
+}
+
+/// The name the Installed list shows for `installed`. Pre-1.3 entries carry none: the package is
+/// read once (with every load check), and the name is written back under the folder lock so later
+/// lists read only `installed.json` (V13-PLUGINS-PAGE review L2). `None` when the copy does not load.
+pub fn installed_name(folders: &PluginFolders, installed: &Installed) -> Option<String> {
+    if let Some(name) = &installed.current.name {
+        return Some(name.clone());
+    }
+    let (package, _) = load_installed(folders, &installed.id).ok()?;
+    let name = package.manifest.name;
+    if let (Ok(_lock), Ok(dir)) = (FolderLock::acquire(folders), folders.plugin_dir(&installed.id)) {
+        if let Ok(Some(mut now)) = read_installed(&dir) {
+            if now.current.version == installed.current.version && now.current.sha256 == installed.current.sha256 && now.current.name.is_none() {
+                now.current.name = Some(name.clone());
+                let _ = write_installed(&dir, &now);
+            }
+        }
+    }
+    Some(name)
 }
 
 /// Remove a plugin: its packages and records always, its data only when asked (section 10).

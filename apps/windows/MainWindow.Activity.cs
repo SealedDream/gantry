@@ -20,7 +20,8 @@ public sealed partial class MainWindow
         public ActivitySessionDto Session { get; } = s;
         public string Started { get; } = FormatWhen(DateTimeOffset.FromUnixTimeMilliseconds(s.StartedAt).ToLocalTime(), DateTimeOffset.Now);
         public string Connection { get; } = s.ConnectionName;
-        public string Protocol { get; } = ActivityFormat.Protocol(s.Protocol);
+        public string Protocol { get; } = ActivityFormat.Protocol(s.Protocol, s.PluginType);
+        public string ProtocolTip { get; } = ActivityFormat.ProtocolTip(s);
         public string Target { get; } = ActivityFormat.Target(s);
         public string User { get; } = s.Username ?? "";
         public string Duration { get; } = ActivityFormat.Duration(s.DurationMs);
@@ -29,7 +30,7 @@ public sealed partial class MainWindow
     }
 
     private static readonly (string Label, string? Value)[] ActivityProtocols =
-        [("All protocols", null), ("SSH", "ssh"), ("SFTP", "sftp"), ("SCP", "scp"), ("FTPS", "ftps"), ("RDP", "rdp"), ("VNC", "vnc"), ("Telnet", "telnet"), ("Web", "web")];
+        [("All protocols", null), ("SSH", "ssh"), ("SFTP", "sftp"), ("SCP", "scp"), ("FTPS", "ftps"), ("RDP", "rdp"), ("VNC", "vnc"), ("Telnet", "telnet"), ("Web", "web"), ("Plugin", "plugin")];
     private static readonly (string Label, string? Value)[] ActivityResults = [("Any result", null), ("OK", "ok"), ("Failed", "failed"), ("Open", "open")];
     private static readonly (string Label, string Value)[] ActivityRanges = [("Last 24 hours", "day"), ("Last 7 days", "week"), ("Last 30 days", "month"), ("All time", "all")];
 
@@ -44,6 +45,7 @@ public sealed partial class MainWindow
     private string _activityUser = "";
     private TextBlock? _activityStatus;
     private Button? _activityMoreButton;
+    private FrameworkElement? _activityEmpty;
     /// <summary>"Show all…" from a connection's or folder's History: only that one ("connection" or "folder").</summary>
     private (string Kind, string Id, string Name)? _activityScope;
 
@@ -75,8 +77,10 @@ public sealed partial class MainWindow
     private void ShowActivityPage()
     {
         if (_pageKind != "activity") return;
-        // A fixed height: the sheet body scrolls, and the list must get a bounded row to virtualise its rows.
-        var content = new Grid { RowSpacing = Ui.Double("Space8"), Height = Ui.Double("ActivitySheetBodyHeight") };
+        // V13 layout audit (b): a full page like the Audit log (one surface for the table pages), not a 900 px sheet with a
+        // fixed 420 px body. The page fills the window (fill), so the list's star row is bounded and still virtualises.
+        // Rows: filters, header, list (or empty state), footer (count and Show more).
+        var content = new Grid { RowSpacing = Ui.Double("Space8") };
         foreach (var h in new[] { GridLength.Auto, GridLength.Auto, new GridLength(1, GridUnitType.Star), GridLength.Auto })
             content.RowDefinitions.Add(new RowDefinition { Height = h });
 
@@ -84,12 +88,11 @@ public sealed partial class MainWindow
         filters.Children.Add(ActivityChoice("Range", ActivityRanges.Select(r => r.Label), _activityRange, i => { _activityRange = i; _ = ReloadActivityAsync(); }));
         filters.Children.Add(ActivityChoice("Protocol", ActivityProtocols.Select(r => r.Label), _activityProtocol, i => { _activityProtocol = i; _ = ReloadActivityAsync(); }));
         filters.Children.Add(ActivityChoice("Result", ActivityResults.Select(r => r.Label), _activityResult, i => { _activityResult = i; _ = ReloadActivityAsync(); }));
-        var user = new TextBox { PlaceholderText = "User", Text = _activityUser, Width = 110 };
+        var user = Ui.QuietField(new TextBox { PlaceholderText = "User", Text = _activityUser, Width = 110, Height = Ui.Double("ControlHeight") });
         AutomationProperties.SetName(user, "User");
         ToolTipService.SetToolTip(user, "Exact user name");
         user.TextChanged += (_, _) => { _activityUser = user.Text.Trim(); ShowActivityRows(); };
-        filters.Children.Add(user);
-        var search = new TextBox { PlaceholderText = "Search", Text = _activityText, MinWidth = 160, HorizontalAlignment = HorizontalAlignment.Stretch };
+        var search = Ui.QuietField(new TextBox { PlaceholderText = "Search", Text = _activityText, MinWidth = 160, Height = Ui.Double("ControlHeight"), HorizontalAlignment = HorizontalAlignment.Stretch });
         AutomationProperties.SetName(search, "Filter by connection, host or user");
         ToolTipService.SetToolTip(search, "Connection, host, user or result");
         search.TextChanged += (_, _) => { _activityText = search.Text.Trim(); ShowActivityRows(); };
@@ -103,38 +106,77 @@ public sealed partial class MainWindow
             filters.Children.Insert(0, clear);
             filters.Children.Insert(0, only);
         }
-        // Design audit U32: the choices keep their width and Search takes the rest of the row.
-        var filterRow = new Grid { ColumnSpacing = Ui.Double("Space8") };
+        // Design audit U32: the choices keep their width and Search takes the rest of the row. V13-ACTIVITY-ADAPTIVE: when
+        // the choices, User and Search's minimum do not fit the sheet (800 px at 125 %), User and Search go to a second
+        // line, as the Mac's ViewThatFits; measured, no size-specific values.
+        var userSearch = new Grid { ColumnSpacing = Ui.Double("Space8") };
+        userSearch.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        userSearch.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        Grid.SetColumn(search, 1);
+        userSearch.Children.Add(user);
+        userSearch.Children.Add(search);
+        var filterRow = new Grid { ColumnSpacing = Ui.Double("Space8"), RowSpacing = Ui.Double("Space8") };
         filterRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         filterRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        Grid.SetColumn(search, 1);
+        filterRow.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        filterRow.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         filterRow.Children.Add(filters);
-        filterRow.Children.Add(search);
-        content.Children.Add(new ScrollViewer { Content = filterRow, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled });
+        filterRow.Children.Add(userSearch);
+        // Review M5: a scroll viewer still holds the row, for a scope name too long even for two lines (800/125). Its
+        // content gets the viewer's width, so Search stretches; only when the choices alone are wider does the row scroll.
+        var filterScroll = new ScrollViewer { Content = filterRow, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled };
+        filterScroll.SizeChanged += (_, e) =>
+        {
+            if (e.NewSize.Width == e.PreviousSize.Width) return;
+            filters.Measure(new Windows.Foundation.Size(double.PositiveInfinity, double.PositiveInfinity));
+            var choices = filters.DesiredSize.Width;
+            var needed = choices + filterRow.ColumnSpacing + user.Width + userSearch.ColumnSpacing + search.MinWidth;
+            var oneLine = needed <= e.NewSize.Width;
+            Grid.SetRow(userSearch, oneLine ? 0 : 1);
+            Grid.SetColumn(userSearch, oneLine ? 1 : 0);
+            Grid.SetColumnSpan(userSearch, oneLine ? 1 : 2);
+            filterRow.Width = Math.Max(e.NewSize.Width, oneLine ? needed : Math.Max(choices, user.Width + userSearch.ColumnSpacing + search.MinWidth));
+        };
+        content.Children.Add(filterScroll);
 
         var header = ActivityColumns();
         // Design audit U32: the header sits exactly over the rows' content (the row container's padding, below), so the
         // shared star columns get the same widths and every heading is over its values.
         header.Margin = ActivityRowPadding;
-        foreach (var (col, key) in new[] { (0, "Started"), (1, "Connection"), (2, "Protocol"), (3, "Host"), (4, "User"), (5, "Duration"), (6, "Result") })
+        foreach (var (key, col) in ActivityKeys.Select((k, i) => (k, i)))
         {
-            var b = new Button { Content = key + (key == _activitySort ? (_activityDescending ? " ↓" : " ↑") : ""), Style = Ui.Style("SubtleButtonStyle"), Padding = ActivityHeaderPadding };
-            AutomationProperties.SetName(b, "Sort by " + key);
+            var b = new Button { Content = Ui.SortHeader(key, key == _activitySort, _activityDescending, out _), HorizontalContentAlignment = HorizontalAlignment.Left, Style = Ui.Style("SubtleButtonStyle"), Padding = ActivityHeaderPadding };
+            AutomationProperties.SetName(b, Ui.SortName(key, key == _activitySort, _activityDescending));
             b.Click += (_, _) => { _activityDescending = _activitySort == key ? !_activityDescending : key == "Started"; _activitySort = key; ShowActivityPage(); ShowActivityRows(); };
             Grid.SetColumn(b, col);
             header.Children.Add(b);
         }
-        Grid.SetRow(header, 1);
-        content.Children.Add(header);
+        // The header's pixel columns would make it as wide as their sum, so the sheet could never narrow it and a live
+        // resize never re-laid the table out (.100 9251cda8c). A Canvas asks for no width: it takes the row's width,
+        // and the header is sized from it (MainWindow.ActivityColumns.cs).
+        var headerHost = new Canvas { HorizontalAlignment = HorizontalAlignment.Stretch };
+        headerHost.Children.Add(header);
+        Grid.SetRow(headerHost, 1);
+        content.Children.Add(headerHost);
 
         var rowStyle = new Style(typeof(ListViewItem)) { BasedOn = (Style)Application.Current.Resources["DefaultListViewItemStyle"] };
         rowStyle.Setters.Add(new Setter(Control.PaddingProperty, ActivityRowPadding));
+        rowStyle.Setters.Add(new Setter(FrameworkElement.MinHeightProperty, Ui.Double("TableRowHeight")));
         rowStyle.Setters.Add(new Setter(Control.HorizontalContentAlignmentProperty, HorizontalAlignment.Stretch));
         var list = new ListView { ItemsSource = _activityShown, SelectionMode = ListViewSelectionMode.Single, ItemTemplate = ActivityTemplate.Value, ItemContainerStyle = rowStyle };
         AutomationProperties.SetName(list, "Sessions");
         WireTranscriptOpen(list);
+        WireActivityColumns(headerHost, header, list);
         Grid.SetRow(list, 2);
         content.Children.Add(list);
+        // An empty table says so in its body, centred (as the Audit log), not a header over a blank area.
+        var empty = SheetEmptyState("GlyphHistory", "No sessions", "Connects, disconnects and task runs appear here.");
+        empty.VerticalAlignment = VerticalAlignment.Center;
+        empty.Visibility = Visibility.Collapsed;
+        AutomationProperties.SetAutomationId(empty, "ActivityEmpty");
+        Grid.SetRow(empty, 2);
+        content.Children.Add(empty);
+        _activityEmpty = empty;
 
         _activityStatus = Ui.Text("", "CaptionSecondaryTextStyle");
         _activityStatus.VerticalAlignment = VerticalAlignment.Center;
@@ -156,8 +198,13 @@ public sealed partial class MainWindow
         var export = new DropDownButton { Content = "Export…", Flyout = new MenuFlyout { Items = { csv, json } } };
         AutomationProperties.SetName(export, "Export the sessions shown");
         ToolTipService.SetToolTip(export, "Save the rows shown");
+        // Footer as the Audit log's: the count and Show more under the table; the actions sit in the page header.
+        var footer = new StackPanel { Orientation = Orientation.Horizontal, Spacing = Ui.Double("Space8"), Children = { _activityStatus, _activityMoreButton } };
+        Grid.SetRow(footer, 3);
+        content.Children.Add(footer);
         AddPageNote(content, "What happened in your sessions: connects, disconnects, task runs.", "Audit Log", OpenAuditLog);
-        ShowSheet("Activity", content, leading: [_activityStatus, _activityMoreButton, open], trailing: [export], wide: true);
+        var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = Ui.Double("Space4"), Children = { open, export } };
+        ShowPage(null, "Activity", content, actions, fill: true);
         UpdateActivityStatus();
     }
 
@@ -197,29 +244,28 @@ public sealed partial class MainWindow
     /// <summary>The sort buttons' padding; the row cells take the same left inset, so text starts at one x (U32).</summary>
     private static readonly Thickness ActivityHeaderPadding = new(4, 2, 4, 2);
 
-    /// <summary>Fixed column widths shared by the header and the rows (the template repeats them), so they line up.</summary>
+    /// <summary>One column per key; widths are set from the measured text (MainWindow.ActivityColumns.cs), header and
+    /// rows alike, so every heading is over its values.</summary>
     private static Grid ActivityColumns()
     {
-        var g = new Grid { ColumnSpacing = 8 };
-        foreach (var w in new[] { new GridLength(130), new GridLength(1, GridUnitType.Star), new GridLength(60), new GridLength(1, GridUnitType.Star), new GridLength(90), new GridLength(80), new GridLength(120) })
-            g.ColumnDefinitions.Add(new ColumnDefinition { Width = w });
+        var g = new Grid();
+        foreach (var _ in ActivityKeys) g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         return g;
     }
 
+    private static string ActivityColumnsXaml() => string.Concat(ActivityKeys.Select(_ => "<ColumnDefinition Width=\"*\"/>"));
+
     private static readonly Lazy<DataTemplate> ActivityTemplate = new(() => (DataTemplate)XamlReader.Load(
-        """
+        $$"""
         <DataTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation">
-          <Grid ColumnSpacing="8" MinHeight="28" AutomationProperties.Name="{Binding Name}">
-            <Grid.ColumnDefinitions>
-              <ColumnDefinition Width="130"/><ColumnDefinition Width="*"/><ColumnDefinition Width="60"/>
-              <ColumnDefinition Width="*"/><ColumnDefinition Width="90"/><ColumnDefinition Width="80"/><ColumnDefinition Width="120"/>
-            </Grid.ColumnDefinitions>
+          <Grid MinHeight="28" AutomationProperties.Name="{Binding Name}">
+            <Grid.ColumnDefinitions>{{ActivityColumnsXaml()}}</Grid.ColumnDefinitions>
             <TextBlock Grid.Column="0" Text="{Binding Started}" VerticalAlignment="Center" Margin="4,0,4,0" TextTrimming="CharacterEllipsis"/>
             <TextBlock Grid.Column="1" Text="{Binding Connection}" VerticalAlignment="Center" Margin="4,0,4,0" TextTrimming="CharacterEllipsis"/>
-            <TextBlock Grid.Column="2" Text="{Binding Protocol}" VerticalAlignment="Center" Margin="4,0,4,0"/>
+            <TextBlock Grid.Column="2" Text="{Binding Protocol}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Margin="4,0,4,0"/>
             <TextBlock Grid.Column="3" Text="{Binding Target}" VerticalAlignment="Center" Margin="4,0,4,0" TextTrimming="CharacterEllipsis"/>
             <TextBlock Grid.Column="4" Text="{Binding User}" VerticalAlignment="Center" Margin="4,0,4,0" TextTrimming="CharacterEllipsis"/>
-            <TextBlock Grid.Column="5" Text="{Binding Duration}" VerticalAlignment="Center" Margin="4,0,4,0"/>
+            <TextBlock Grid.Column="5" Text="{Binding Duration}" VerticalAlignment="Center" Margin="4,0,4,0" TextTrimming="CharacterEllipsis"/>
             <TextBlock Grid.Column="6" Text="{Binding Result}" VerticalAlignment="Center" Margin="4,0,4,0" TextTrimming="CharacterEllipsis"/>
           </Grid>
         </DataTemplate>
@@ -227,7 +273,9 @@ public sealed partial class MainWindow
 
     private static ComboBox ActivityChoice(string name, IEnumerable<string> items, int selected, Action<int> changed)
     {
-        var box = new ComboBox { ItemsSource = items.ToList(), SelectedIndex = selected, MinWidth = 130 };
+        // One height for every control in the filter row (Tokens.xaml ControlHeight, V13-OFFCENTRE): these came out 38 px
+        // beside 34-px quiet fields, 2 px OFF-CENTRE (.26 bbec312bb).
+        var box = new ComboBox { ItemsSource = items.ToList(), SelectedIndex = selected, MinWidth = 130, Height = Ui.Double("ControlHeight") };
         AutomationProperties.SetName(box, name);
         box.SelectionChanged += (_, _) => { if (box.SelectedIndex >= 0) changed(box.SelectedIndex); };
         return box;
@@ -255,6 +303,7 @@ public sealed partial class MainWindow
         var offset = _activityLoaded.Count;
         var choice = (_activityProtocol, _activityResult, _activityRange, _activityScope);
         if (_activityStatus is { } st) st.Text = "Loading…";
+        if (offset == 0 && _activityEmpty is { } e) e.Visibility = Visibility.Collapsed;
         try
         {
             var page = await Task.Run(() => ActivityClient.Query(dir, filter, offset));
@@ -291,6 +340,7 @@ public sealed partial class MainWindow
     {
         _activityShown.Clear();
         foreach (var s in SortedActivity()) _activityShown.Add(new ActivityRow(s));
+        MeasureActivityColumns(); // widths follow the rows shown
         UpdateActivityStatus();
     }
 
@@ -299,6 +349,7 @@ public sealed partial class MainWindow
         if (_activityStatus is { } st)
             st.Text = Plural(_activityShown.Count, "session");
         if (_activityMoreButton is { } more) more.Visibility = _activityMore ? Visibility.Visible : Visibility.Collapsed;
+        if (_activityEmpty is { } e) e.Visibility = _activityShown.Count == 0 && _activityStatus?.Text is not ("Loading…" or null) && !_activityStatus.Text.StartsWith("Could not", StringComparison.Ordinal) ? Visibility.Visible : Visibility.Collapsed;
     }
 
     /// <summary>Export… writes exactly the rows shown, as CSV or JSON.</summary>

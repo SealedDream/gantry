@@ -103,7 +103,7 @@ if [ -n "$WINSETUP" ]; then cp "$WINSETUP" "$OUT/"; fi
 if [ -f scripts/install.ps1 ]; then cp scripts/install.ps1 "$OUT/install.ps1"; fi
 # "<hash>  <name>" lines (sha256sum format), which install.ps1 checks against.
 ( cd "$OUT" && shasum -a 256 $(ls *.zip *.dmg *.exe install.ps1 2>/dev/null) > SHA256SUMS )
-UPDATES=$(cd "$OUT" && ls Gantry-macos-*.zip Gantry-windows-x64.zip Gantry-Native-*-setup.exe 2>/dev/null | sed "s|^|$OUT/|")
+UPDATES=$(cd "$OUT" && ls Gantry-macos-*.zip Gantry-windows-x64.zip Gantry-*-windows-x64-setup.exe 2>/dev/null | sed "s|^|$OUT/|")
 # shellcheck disable=SC2086  # names are checked URL-safe by the signer
 sh scripts/sign-update-manifest.sh keychain "$VERSION" --release "$TAG" $UPDATES > "$OUT/update-manifest.json"
 echo "built in $OUT (not uploaded):"; cat "$OUT/SHA256SUMS"; echo "update-manifest.json signs: $(echo $UPDATES | xargs -n1 basename | paste -sd' ' -)"

@@ -35,8 +35,7 @@ public sealed partial class MainWindow
         {
             tunnels = _library.Tunnels().ToList();
             if (tunnels.Count == 0)
-                content.Children.Add(SheetEmptyState("GlyphConnect", "No tunnels", "Save a port forward or SOCKS proxy over one of your SSH connections.",
-                    "Add Tunnel…", () => _ = EditTunnelAsync(null)));
+                content.Children.Add(SheetEmptyState("GlyphTunnel", "No tunnels", "Save a port forward or SOCKS proxy over one of your SSH connections."));
             else
             {
                 list = new ListView { SelectionMode = ListViewSelectionMode.Single };
@@ -68,8 +67,8 @@ public sealed partial class MainWindow
         }
         if (list is not null) list.SelectionChanged += (_, _) => UpdateFooter();
         UpdateFooter();
-        // U41: with no tunnels the empty state's Add Tunnel… is the one add action; + − ✎ show with a list.
-        ShowSheet("Tunnels", content, meta: filter, leading: list is not null ? [add, remove, edit] : []);
+        // V13 layout audit (c): + − ✎ sit in the title row (the one Add, also when empty); − ✎ only with a list.
+        ShowSheet("Tunnels", content, meta: list is not null ? SheetHeaderActions(filter, add, remove, edit) : SheetHeaderActions(filter, add), empty: list is null);
     }
 
     private static TunnelDefDto? SelectedTunnel(ListView? list) => (list?.SelectedItem as ListViewItem)?.Tag as TunnelDefDto;

@@ -10,6 +10,7 @@ extension Driver {
         switch cmd {
         case "activity-seed": activitySeed(Int(arg) ?? 20)
         case "activity-rows": await activityRows()
+        case "activity-columns": await activityColumns(arg)
         case "activity-seed-conn": activitySeedConnection(arg)
         case "activity-button": await activityButton(arg)
         case "activity-last": await activityLast(arg)
@@ -137,7 +138,8 @@ extension Driver {
             if let r = rows.filter({ $0["connectionName"] as? String == name }).max(by: { ($0["startedAt"] as? Int ?? 0) < ($1["startedAt"] as? Int ?? 0) }),
                r["open"] as? Bool == false {
                 let path = (r["folderPath"] as? [[String: Any]] ?? []).compactMap { $0["name"] as? String }.joined(separator: "/")
-                return write("ACTIVITY-LAST \(name) protocol=\(r["protocol"] ?? "") host=\(r["host"] ?? "") login=\(r["loginSource"] ?? "") app=\(r["app"] ?? "") folders=\(path) connected=\(r["connectedAt"] != nil) reason=\(r["endReason"] ?? "")")
+                return write("ACTIVITY-LAST \(name) protocol=\(r["protocol"] ?? "") host=\(r["host"] ?? "") login=\(r["loginSource"] ?? "") app=\(r["app"] ?? "") folders=\(path) connected=\(r["connectedAt"] != nil) reason=\(r["endReason"] ?? "")"
+                    + (r["pluginType"].map { " plugin=\($0) duration=\(r["durationMs"] != nil)" } ?? ""))
             }
             await settle(0.2)
         }
@@ -149,6 +151,55 @@ extension Driver {
         await settle(0.5)
         guard let table = attachedDialog?.views(of: NSTableView.self).first else { return write("FAIL activity-rows: no table") }
         write("ACTIVITY-ROWS \(table.numberOfRows)")
+    }
+
+    /// `activity-columns` (V13-ACTIVITY-ADAPTIVE): every shown column is at least its measured minimum (so its cells
+    /// fit), its header title fits, and the columns fit the table without scrolling sideways. Writes the shown titles
+    /// and whether User and Duration are hidden (compact).
+    /// Accessibility help of an element and its descendants (SwiftUI `.help` is the element's AX help).
+    private static func axHelps(_ element: Any, depth: Int = 0) -> [String] {
+        guard depth < 12 else { return [] }
+        var out: [String] = []
+        if let e = element as? NSAccessibilityProtocol, let h = e.accessibilityHelp(), !h.isEmpty { out.append(h) }
+        if let v = element as? NSView, let t = v.toolTip, !t.isEmpty { out.append(t) }
+        let kids = (element as? NSAccessibilityElementProtocol & NSAccessibilityProtocol)?.accessibilityChildren() ?? (element as? NSView)?.accessibilityChildren() ?? []
+        for k in kids { out += axHelps(k, depth: depth + 1) }
+        if let v = element as? NSView { for sub in v.subviews { out += axHelps(sub, depth: depth + 1) } }
+        return out
+    }
+
+    /// `activity-columns compact` / `activity-columns full`: also require that layout (review L5); compact additionally
+    /// requires the hidden duration to be reachable: some cell of row 0 has accessibility help (its tooltip) naming it.
+    private func activityColumns(_ expect: String = "") async {
+        await settle(0.5)
+        guard let table = attachedDialog?.views(of: NSTableView.self).first else { return write("FAIL activity-columns: no table") }
+        let shown = table.tableColumns.filter { !$0.isHidden }
+        var cut: [String] = []
+        for c in shown {
+            let title = c.headerCell.stringValue
+            let need = c.headerCell.cellSize(forBounds: NSRect(x: 0, y: 0, width: 10_000, height: 100)).width
+            if need > c.width + 1 { cut.append("header \(title) needs \(Int(need)) has \(Int(c.width))") }
+            if c.width + 1 < c.minWidth { cut.append("column \(title) \(Int(c.width)) below its measured \(Int(c.minWidth))") }
+        }
+        let used = shown.reduce(0) { $0 + $1.width + table.intercellSpacing.width }
+        let visible = table.enclosingScrollView?.contentView.bounds.width ?? table.visibleRect.width
+        if used > visible + 2 { cut.append("columns \(Int(used)) px wider than the table's \(Int(visible)) px") }
+        let compact = !shown.contains { $0.headerCell.stringValue == "User" }
+        let titles = shown.map { "\($0.headerCell.stringValue)" }.joined(separator: "|")
+        let geometry = shown.map { "\(Int($0.width))/\(Int($0.minWidth))" }.joined(separator: ",")
+        write("ACTIVITY-COLUMN-WIDTHS \(geometry) spacing=\(Int(table.intercellSpacing.width)) table=\(Int(table.frame.width)) clip=\(Int(visible)) style=\(table.columnAutoresizingStyle.rawValue)")
+        if expect == "compact" && !compact { cut.append("expected compact (User and Duration hidden)") }
+        if expect == "full" && compact { cut.append("expected all seven columns") }
+        if compact && expect == "compact" {
+            // SwiftUI keeps a cell's .help out of AX and toolTip, so check every shown cell carries one (its HelpView);
+            // the text (with the hidden user and duration) is tested in tests/activity (cellHelp).
+            let bare = (0..<table.numberOfColumns).filter { !table.tableColumns[$0].isHidden }.filter { c in
+                guard let v = table.view(atColumn: c, row: 0, makeIfNecessary: true) else { return true }
+                return !"\(type(of: v))".contains("HelpView")
+            }
+            if !bare.isEmpty { cut.append("cells without a tooltip in columns \(bare)") }
+        }
+        write("\(cut.isEmpty ? "PASS" : "FAIL") activity-columns compact=\(compact) shown=\(titles)\(cut.isEmpty ? "" : " " + cut.joined(separator: "; "))")
     }
 }
 /// Actions of SwiftUI buttons the driver cannot reach as NSButtons, by title (test builds only).

@@ -14,7 +14,7 @@ namespace Bastion.Shell.Interop;
 public sealed record ActivitySessionDto(
     string SessionId, string ConnectionId, string ConnectionName, string Protocol, string Host, int? Port,
     string? Username, long StartedAt, bool Open, long? ConnectedAt, long? EndedAt, long? DurationMs, string? EndReason,
-    int? Reconnects, string? TranscriptPath);
+    int? Reconnects, string? TranscriptPath, string? PluginType = null);
 
 /// <summary>The query the core filters on: every field that is set must match. Null fields are left out of the JSON.</summary>
 public sealed record ActivityFilter(string? Protocol = null, string? Result = null, long? From = null, long? To = null,
@@ -71,7 +71,7 @@ public static class ActivityClient
     /// <summary>What the app knows when an app-driven session (RDP, VNC, web) starts. No secrets: there is no field for one.</summary>
     public sealed record SessionStart(string ConnectionId, string ConnectionName, IReadOnlyList<FolderRef> FolderPath, string Protocol,
         string Host, int? Port, string? Username, IReadOnlyList<string> Route, string LoginSource, long StartedAt, string App,
-        string AppVersion, string DeviceName);
+        string AppVersion, string DeviceName, string? PluginType = null);
 
     public sealed record SessionEnd(long? ConnectedAt, long EndedAt, string EndReason);
 
@@ -142,6 +142,17 @@ public static class ActivityFormat
 
     public static string Protocol(string p) => p.ToUpperInvariant();
 
+    /// <summary>V13-PLUGIN-ACTIVITY: a plugin view (protocol "plugin") shows the part of its type id after the plugin id,
+    /// "Plugin: vm"; the whole id is in <see cref="ProtocolTip"/>. Built-in protocols as <see cref="Protocol(string)"/>.</summary>
+    public static string Protocol(string p, string? pluginType)
+    {
+        if (p != "plugin") return Protocol(p);
+        var type = pluginType?.Split('/').LastOrDefault();
+        return string.IsNullOrEmpty(type) ? "Plugin" : "Plugin: " + type;
+    }
+
+    public static string ProtocolTip(ActivitySessionDto s) => s.PluginType is { } t ? "Plugin view: " + t : Protocol(s.Protocol, null);
+
     /// <summary>A History row in the details pane: "Today 14:05 · ops · 12 min · Closed"; a folder's rows start with the
     /// connection's name. <paramref name="when"/> is the start, already formatted by the app.</summary>
     public static string HistoryLine(ActivitySessionDto s, bool withConnection, string when)
@@ -179,7 +190,7 @@ public static class ActivityFormat
     private static string[] Cells(ActivitySessionDto s) =>
     [
         DateTimeOffset.FromUnixTimeMilliseconds(s.StartedAt).ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture),
-        s.ConnectionName, Protocol(s.Protocol), Target(s), s.Username ?? "", Duration(s.DurationMs), Result(s),
+        s.ConnectionName, s.PluginType is { } pt ? "plugin:" + pt : Protocol(s.Protocol), Target(s), s.Username ?? "", Duration(s.DurationMs), Result(s),
     ];
 
     /// <summary>CSV of exactly the rows and columns shown. A cell a spreadsheet would run as a formula gets a leading

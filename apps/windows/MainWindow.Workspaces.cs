@@ -193,19 +193,15 @@ public sealed partial class MainWindow
         var canSave = CurrentLayout().Count > 0;
         if (all.Count == 0)
         {
-            var empty = SheetEmptyState("GlyphWorkspace", "No saved workspaces", "Save the open sessions to reopen them together.",
-                "Save Current Layout…", () => _ = SaveFromManagerAsync());
-            if (empty.Children[^1] is Button b) b.IsEnabled = canSave;
-            content.Children.Add(empty);
+            content.Children.Add(SheetEmptyState("GlyphWorkspace", "No saved workspaces", "Save the open sessions to reopen them together."));
         }
         if (all.Count > 0)
             content.Children.Add(GroupedRows.Group(all.OrderByDescending(w => w.LastUsed ?? 0).ThenBy(w => w.Name, StringComparer.CurrentCultureIgnoreCase)
                 .Select(ws => (UIElement)WorkspaceRow(ws))));
-        var save = new Button { Content = "Save Current Layout…", IsEnabled = canSave };
-        AutomationProperties.SetName(save, "Save current layout");
-        save.Click += (_, _) => _ = SaveFromManagerAsync();
-        // U41: with no workspaces the empty state's button is the one save action; the footer repeats it only with a list.
-        ShowSheet("Workspaces", content, leading: all.Count > 0 ? [save] : []);
+        // V13 layout audit (c): one Save in the title row, list or not; disabled (with the reason) while nothing is open.
+        var save = HeaderAdd("Save current layout", canSave ? "Save Current Layout…" : "Open a session to save a layout", () => _ = SaveFromManagerAsync());
+        save.IsEnabled = canSave;
+        ShowSheet("Workspaces", content, meta: SheetHeaderActions(null, save), empty: all.Count == 0);
     }
 
     private Grid WorkspaceRow(WorkspaceDto ws)
@@ -492,7 +488,7 @@ public sealed partial class MainWindow
                 entries.Add(new PaletteEntry(new PaletteEntryDto("action", $"Add {c.Name} to {ws.Name}", "Add to Workspace"), FluentIcons.Object("workspace"), () => AddToWorkspaceAsync(c, ws)));
         try
         {
-            foreach (var cat in SettingsClient.Categories().Where(x => x.Id != "about"))
+            foreach (var cat in SettingsClient.Categories().Where(x => x.Id != "about" && !(StoreBuild.IsStore && x.Id == "updates")))
                 entries.Add(new PaletteEntry(new PaletteEntryDto("setting", "Settings: " + cat.Label, ""), FluentIcons.Object(cat.Icon), () => { OpenSettings(cat.Id); return Task.CompletedTask; }));
         }
         catch (BastionException) { /* the palette works without the settings pages */ }
@@ -553,7 +549,7 @@ public sealed partial class MainWindow
                 row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
                 row.Children.Add(e.ArtId is { } art
                     ? new ConnectionIcon { IconId = art, Width = Ui.Double("IconSize"), Height = Ui.Double("IconSize"), VerticalAlignment = VerticalAlignment.Center }
-                    : new FontIcon { Glyph = e.Glyph, FontFamily = (Microsoft.UI.Xaml.Media.FontFamily)Application.Current.Resources["SymbolFontFamily"], FontSize = Ui.Double("IconSize") });
+                    : new FontIcon { Glyph = e.Glyph, FontFamily = FluentIcons.FamilyFor(e.Glyph), FontSize = Ui.Double("IconSize") });
                 var title = new TextBlock { Text = e.Entry.Title, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center };
                 Grid.SetColumn(title, 1);
                 row.Children.Add(title);

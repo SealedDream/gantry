@@ -89,6 +89,7 @@ pub fn from_connection(c: &Connection) -> Option<ResolvedHost> {
     let algs = c.settings.ssh_algorithms.clone().unwrap_or_default();
     Some(ResolvedHost {
         alias: c.name.clone(),
+        aliases: md("Aliases").map(|v| v.split_whitespace().map(String::from).collect()).unwrap_or_default(),
         hostname: c.host.clone(),
         user: c.settings.username.clone(),
         port: c.settings.port,
@@ -120,7 +121,12 @@ pub fn from_connection(c: &Connection) -> Option<ResolvedHost> {
 /// One `Host` block. Every directive the parser understands is written when set.
 pub fn host_block(h: &ResolvedHost) -> Result<String> {
     check_alias(&h.alias)?;
-    let mut b = Block(format!("Host {}\n", h.alias));
+    for a in &h.aliases {
+        check_alias(a)?;
+    }
+    // B8: the other names of the original `Host` line go back on it, after the primary name.
+    let names = std::iter::once(&h.alias).chain(&h.aliases).map(String::as_str).collect::<Vec<_>>().join(" ");
+    let mut b = Block(format!("Host {names}\n"));
     // `%` in a resolved host name is literal; OpenSSH would read it as a token.
     b.word("HostName", Some(&h.hostname.replace('%', "%%")))?;
     b.word("User", h.user.as_deref())?;

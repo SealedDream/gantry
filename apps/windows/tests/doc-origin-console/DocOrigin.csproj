@@ -15,7 +15,7 @@
   <ItemGroup>
     <Compile Include="Program.cs;..\activity-console\LeakProbeStub.cs;..\a1-logins-console\Stubs.cs" />
     <!-- The app's own interop sources, compiled as they are: the test exercises the code the app ships. -->
-    <Compile Include="..\..\Interop\*.cs" Exclude="..\..\Interop\HelloInterop.cs" LinkBase="Interop" />
+    <Compile Include="..\..\Interop\*.cs" Exclude="..\..\Interop\HelloInterop.cs;..\..\Interop\HelloKey.cs" LinkBase="Interop" />
     <Compile Include="..\..\AppRename.cs" Link="AppRename.cs" />
     <Compile Include="..\..\ExternalProviders.cs" Link="ExternalProviders.cs" />
     <!-- Two small app files the interop sources name (test hooks are off in this build). -->

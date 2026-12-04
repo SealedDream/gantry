@@ -60,3 +60,16 @@ pub unsafe extern "C" fn bastion_recent_sessions_json(lib: *const BastionLibrary
         Ok(to_c(out))
     })
 }
+
+/// `bastion_recent_sessions_json` with plugin entries named (ABI 157): plugin rows add `"pluginType"`
+/// and, when the plugin is installed under `plugin_data_dir`, `"pluginName"`. Free with `bastion_string_free`.
+///
+/// # Safety
+/// `lib` from `bastion_library_open`; strings valid NUL-terminated; `err` NULL or writable.
+#[no_mangle]
+pub unsafe extern "C" fn bastion_recent_sessions_with_plugins_json(lib: *const BastionLibrary, data_dir: *const c_char, plugin_data_dir: *const c_char, limit: u32, err: *mut *mut c_char) -> *mut c_char {
+    guarded(err, null_mut(), || {
+        let out = library(lib)?.recent_sessions_with_plugins_json(required(data_dir, "data_dir")?, required(plugin_data_dir, "plugin_data_dir")?, limit).map_err(|e| e.to_string())?;
+        Ok(to_c(out))
+    })
+}

@@ -15,7 +15,7 @@ public sealed partial class MainWindow
     {
         var grid = new Grid { ColumnSpacing = Ui.Double("Space12"), RowSpacing = InspectorRowSpacing };
         InspectorBody.Children.Add(SectionToggle(title, grid));
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = Ui.Length("InspectorLabelColumnWidth") });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = Ui.Length("LabelColumnWidth") });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         for (var i = 0; i < rows.Length; i++)
         {
@@ -118,7 +118,7 @@ public sealed partial class MainWindow
         var b = new Button
         {
             Style = Ui.Style("SubtleButtonStyle"), Width = IconCell - 4, Height = IconCell - 4, Padding = default,
-            Content = new FontIcon { Glyph = glyph, FontFamily = FluentIcons.FamilyFor(glyph), FontSize = Ui.Double("IconSize") },
+            Content = new FontIcon { Glyph = glyph, FontFamily = FluentIcons.FamilyFor(glyph), FontSize = FluentIcons.SizeFor(glyph, Ui.Double("IconSize")) },
             BorderThickness = new Thickness(selected ? 1.5 : 0),
             BorderBrush = selected ? Ui.Brush(RootGrid, "AccentBrush") : null,
         };

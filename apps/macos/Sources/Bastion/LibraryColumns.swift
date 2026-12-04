@@ -6,7 +6,7 @@ import SwiftUI
 /// overlays and re-rendered the inspector, shown or not (MAC-STALLS profile).
 struct LibraryColumns: View {
     let sel: LibrarySelection
-    @Binding var search: String
+    let search: LibrarySearch
     let searchFocused: FocusState<Bool>.Binding
     @Binding var showingImport: Bool
     @Binding var showingQuickConnect: Bool
@@ -58,7 +58,7 @@ struct LibraryColumns: View {
             })) {
             // While the document gate is up nothing of the library or its sessions is built: not in
             // the view tree, the accessibility tree or layout-fit (owner 2026-11-05).
-            Group { if gateOpen { LibrarySidebar(sel: sel, search: $search, commands: commands, searchFocus: searchFocused) } else { Color.clear } }
+            Group { if gateOpen { LibrarySidebar(sel: sel, search: search, commands: commands, searchFocus: searchFocused) } else { Color.clear } }
                 .modifier(SearchFocus(focused: searchFocused))
                 // The start window shows no library chrome: on the sidebar column (as Settings does), the
                 // split view's own toggle goes while the gate is up.

@@ -47,9 +47,9 @@ pub use manifest::{SIDEBAR_VIEW,
 };
 pub use package::{read_package, read_package_counted, Package, ReadCount, MAX_ENTRIES, MAX_ICON_BYTES, MAX_PACKAGE_FILE_BYTES, MAX_RATIO, MAX_UNCOMPRESSED_BYTES};
 pub use record::{check_package_against_record, verify_release_record, Tier, VerifiedRecord, MAX_RECORD_BYTES};
-pub use catalogue::{fetch_package, load_cached, package_file_name, pinned_keys, plan_updates, refresh, CatalogueSource, FolderCatalogue, HttpCatalogue, PlannedUpdate, RefreshOutcome, APP_API, INDEX_FILE};
+pub use catalogue::{catalogue_consent, catalogue_offers, CatalogueConsent, fetch_package, install_from_catalogue, load_cached, package_file_name, pinned_keys, plan_updates, refresh, CatalogueSource, FolderCatalogue, HttpCatalogue, PlannedUpdate, RefreshOutcome, APP_API, INDEX_FILE};
 pub use file_install::install_file;
 pub use imports::{check_imports, component_imports};
-pub use install::{accept_and_store, install, list_installed, load_installed, load_installed_with, refused_audit, remove, revoked_audit, InstallKind, InstallRequest, InstallResult, Installed, InstalledVersion, PluginFolders};
+pub use install::{accept_and_store, install, installed_name, list_installed, load_installed, load_installed_with, refused_audit, remove, revoked_audit, InstallKind, InstallRequest, InstallResult, Installed, InstalledVersion, PluginFolders};
 pub use trust::{accept_index, Floor, IndexDecision, IndexRefusal, StoredRevocation, TrustState};
 pub use sign::{key_id, signed_message, Purpose, TrustedKeys, MAX_SIGNATURES};

@@ -104,6 +104,7 @@ public sealed partial class MainWindow
         var view = new PluginTabView(type.PluginId) { EntryId = c.Id, Route = route, TrustCertificate = v => _ = TrustFromBannerAsync(c.Id, v),
             UnlockLogins = v => _ = UnlockFromBannerAsync(c.Id, v) };
         WatchPluginOpens(view, c.Id);
+        view.OpenFinished += error => RecordPluginOpen(c.Id, error, view);
         var glyph = IsPostgresType(type.Id) ? "GlyphDatabase" : "GlyphList";
         var tab = AddTab(c.Name, null, plugin: view, glyph: glyph, hostId: c.Id);
         tab.FocusContent(FocusState.Programmatic);

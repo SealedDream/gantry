@@ -76,7 +76,7 @@ internal sealed partial class PropertyEditorForm
         };
         var byKey = values.ToDictionary(v => v.Key);
 
-        _search = new TextBox { PlaceholderText = "Find a setting (Ctrl+F)" };
+        _search = Ui.QuietField(new TextBox { PlaceholderText = "Find a setting (Ctrl+F)" });
         AutomationProperties.SetName(_search, "Search settings");
         _search.TextChanged += (_, _) => Filter();
 
@@ -367,7 +367,7 @@ internal sealed partial class PropertyEditorForm
         string? Chosen() => combo.SelectedIndex is >= 0 and var i && i < shown.Count ? ids[shown[i]] : null;
         AutomationProperties.SetName(combo, def.Label); // the label sits beside the picker now; UIA and screen readers still read "Credential"
         combo.SelectionChanged += (_, _) => error.Hide();
-        var filter = new TextBox { PlaceholderText = "Filter credentials", MinWidth = 160 };
+        var filter = Ui.QuietField(new TextBox { PlaceholderText = "Filter credentials", MinWidth = 160 });
         AutomationProperties.SetName(filter, "Filter credentials");
         ToolTipService.SetToolTip(filter, "Type part of a credential or username; Enter chooses the first match");
         filter.TextChanged += (_, _) =>

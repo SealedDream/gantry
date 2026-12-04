@@ -39,6 +39,8 @@ pub const MAX_EVENTS_PER_SESSION: u32 = 5000;
 pub const MAX_PAGE: usize = 500;
 
 pub(super) const MAX_PROTOCOL_CHARS: usize = 32;
+/// A plugin view's type id (`<plugin id>/<type id>`): bytes kept, or the id is not stored.
+pub const MAX_PLUGIN_TYPE_CHARS: usize = 128;
 pub(super) const READ_BLOCK: usize = 64 * 1024;
 /// The gate file: held exclusively while a run creates its lock and while a sweep tests the
 /// locks of other runs. Never deleted. Neither a run lock (`run-<id>.lock`) nor a monthly file.

@@ -20,10 +20,16 @@ internal static class TestHooks
     public static string? PluginMirror => Env("BASTION_PLUGIN_MIRROR");
     /// <summary>BASTION_UITEST_PLUGIN_PATH: Install from File uses this file without the open dialog (PLUG-06b).</summary>
     public static string? PluginInstallPath => Env("BASTION_UITEST_PLUGIN_PATH");
+    /// <summary>BASTION_UITEST_PLUGIN_CATALOGUE: a JSON array of catalogue rows the Plugins page lists in place of the core's
+    /// (V13-PLUGINS-PAGE layout tests: no test key can sign an index the app accepts). Install still goes through the core.</summary>
+    public static string? PluginCatalogueRows => Env("BASTION_UITEST_PLUGIN_CATALOGUE");
     /// <summary>BASTION_UITEST_TRIGGERS_PATH: trigger import and export use this file without the file dialogs.</summary>
     public static string? TriggersPath => Env("BASTION_UITEST_TRIGGERS_PATH");
     /// <summary>BASTION_HOOK_TRACE=<file>: one line per task hook run, refusal and snippet send (B5; never a secret).</summary>
     public static string? HookTrace => Env("BASTION_HOOK_TRACE");
+    /// <summary>BASTION_SHEET_TRACE=&lt;file&gt;: the Properties sheet's room, top margin, asked size and drawn size, one
+    /// line per layout (V13-SHEET-INSET follow-up: the card measured 2 px over its room at 125%).</summary>
+    public static string? SheetTrace => Env("BASTION_SHEET_TRACE");
     /// <summary>PLUG-PG-REDO-WIN: log every key event at the plugin tab root and the SQL editor (test runs only).</summary>
     public static bool KeyTrace => Env("BASTION_KEY_TRACE") == "1";
     /// <summary>BASTION_DYN_TRACE=<file>: one line per dynamic-folder bind, trust, refresh and result (B15; never output).</summary>
@@ -105,6 +111,8 @@ internal static class TestHooks
     /// <summary>BASTION_RDP_OPTIONS_LOG: file that gets one JSON line per RDP connect with the options handed to rdp-ffi
     /// (host, port, redirection, colour depth; never a login or password).</summary>
     public static string? RdpOptionsLog => Env("BASTION_RDP_OPTIONS_LOG");
+    /// <summary>BASTION_CONNECT_TRACE=<file>: connect and sheet events with time and thread (V13-RDP-OFFERED-DIRECT). Never a value.</summary>
+    public static string? ConnectTrace => Env("BASTION_CONNECT_TRACE");
     /// <summary>BASTION_DESKTOP_FIT_LOG: file that gets one line per desktop size asked of a server (RDP connect, live
     /// resize; RDP-VNC-FIT). Sizes only.</summary>
     public static string? DesktopFitLog => Env("BASTION_DESKTOP_FIT_LOG");
@@ -114,12 +122,16 @@ internal static class TestHooks
 
     /// <summary>WIN-SINGLE-UNLOCK: one line "hello-prompt" per Windows Hello prompt, so a test can count them. No secrets.</summary>
     public static string? HelloTrace => Env("BASTION_HELLO_TRACE");
+
+    /// <summary>V13-HELLO-KEY: a live Hello run uses its own credential name, so it never replaces a real Gantry key.</summary>
+    public static string? HelloKeyName => Env("BASTION_HELLO_KEY_NAME");
 #else
     public static string? ExportPath => null;
     public static string? ImportPath => null;
     public static string? SshPath => null;
     public static string? PluginMirror => null;
     public static string? PluginInstallPath => null;
+    public static string? PluginCatalogueRows => null;
     public static string? TriggersPath => null;
     public static string? HookTrace => null;
     public static bool KeyTrace => false;
@@ -147,6 +159,7 @@ internal static class TestHooks
     public static string? TreeInputLog => null;
     public static bool FilterRebind => false;
     public static string? RdpOptionsLog => null;
+    public static string? ConnectTrace => null;
     public static string? DesktopFitLog => null;
     public static string? WebFixtureDir => null; // owner builds never map a host
     public static bool WebFillSeed => false;
@@ -157,6 +170,8 @@ internal static class TestHooks
     public static string? WebFillTrace => null;
     public static string? HelloMock => null; // owner builds always ask the real Windows Hello
     public static string? HelloTrace => null;
+    public static string? SheetTrace => null;
+    public static string? HelloKeyName => null;
 #endif
 
     /// <summary>Test builds: count a Windows Hello prompt in <see cref="HelloTrace"/>.</summary>

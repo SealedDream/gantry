@@ -6,8 +6,23 @@ using System.Threading;
 
 namespace Bastion.Shell.Interop;
 
-/// <summary>One installed plugin (core-cabi plugins.rs). <see cref="Tier"/>: official, external or unverified.</summary>
-public sealed record InstalledPluginDto(string Id, string Version, string Tier, string? PreviousVersion);
+/// <summary>One installed plugin (core-cabi plugins.rs). <see cref="Tier"/>: official, external or unverified.
+/// <see cref="Name"/>: the manifest's name (ABI 158), null when the installed copy does not load.</summary>
+public sealed record InstalledPluginDto(string Id, string Version, string Tier, string? PreviousVersion, string? Name = null)
+{
+    /// <summary>What the page shows: the name, or the id when there is none.</summary>
+    public string Title => string.IsNullOrWhiteSpace(Name) ? Id : Name;
+}
+
+/// <summary>One plugin the cached catalogue offers (ABI 158). Name and description come only from the signed record;
+/// null on records made before them.
+/// <see cref="NeedsConsent"/>: a first install, or an update that adds permissions, asks first and lists
+/// <see cref="ConsentPermissions"/> (all of them, or the added ones).</summary>
+public sealed record CatalogueEntryDto(string Id, string? Name, string? Description, string Version, string Tier, string? InstalledVersion,
+    bool NeedsConsent = true, List<string>? ConsentPermissions = null, string? ConsentToken = null)
+{
+    public string Title => string.IsNullOrWhiteSpace(Name) ? Id : Name;
+}
 
 /// <summary>One update the cached catalogue offers. <see cref="NeedsConsent"/>: the new version asks for more permissions.</summary>
 public sealed record PluginUpdateDto(string Id, string From, string To, string Tier, bool NeedsConsent);
@@ -37,6 +52,13 @@ internal static class PluginNative
 
     [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
     internal static extern IntPtr bastion_plugins_refresh([MarshalAs(UnmanagedType.LPUTF8Str)] string dataDir, [MarshalAs(UnmanagedType.LPUTF8Str)] string? mirror, out IntPtr err);
+
+    [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern IntPtr bastion_plugins_catalogue_json([MarshalAs(UnmanagedType.LPUTF8Str)] string dataDir, out IntPtr err);
+
+    [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern IntPtr bastion_plugin_install_catalogue([MarshalAs(UnmanagedType.LPUTF8Str)] string dataDir, [MarshalAs(UnmanagedType.LPUTF8Str)] string id,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string? mirror, [MarshalAs(UnmanagedType.LPUTF8Str)] string? consentToken, out IntPtr err);
 
     [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
     internal static extern IntPtr bastion_plugins_updates_json([MarshalAs(UnmanagedType.LPUTF8Str)] string dataDir, out IntPtr err);
@@ -104,6 +126,18 @@ public static class PluginClient
             throw new BastionException(LibraryClient.TakeError(err, "could not remove the plugin"));
     }
 
+    /// <summary>What the cached catalogue offers (ABI 158); empty until a refresh is accepted.</summary>
+    public static List<CatalogueEntryDto> Catalogue(string dataDir) =>
+        ParseCatalogue(LibraryClient.TakeString(PluginNative.bastion_plugins_catalogue_json(dataDir, out var err), err));
+
+    public static List<CatalogueEntryDto> ParseCatalogue(string json) => JsonSerializer.Deserialize(json, Json.Info<List<CatalogueEntryDto>>()) ?? [];
+
+    /// <summary>Install the catalogue's version of <paramref name="id"/>: installed, updated, restored or unchanged.
+    /// <paramref name="consentToken"/>: the entry's ConsentToken after the user said yes to its question, else null (the
+    /// core refuses an install that needs consent without it, or when the offer changed since).</summary>
+    public static string InstallCatalogue(string dataDir, string id, string? mirror, string? consentToken) =>
+        LibraryClient.TakeString(PluginNative.bastion_plugin_install_catalogue(dataDir, id, mirror, consentToken, out var err), err);
+
     /// <summary>accepted, expired, clock-wrong, refused: … or unreachable: …; nothing changes unless accepted.</summary>
     public static string Refresh(string dataDir, string? mirror) =>
         LibraryClient.TakeString(PluginNative.bastion_plugins_refresh(dataDir, mirror, out var err), err);
@@ -163,6 +197,24 @@ public static class PluginsText
         "restored" => "Restored the previous version",
         "unchanged" => "Already installed",
         _ => $"{kind}: {file}",
+    };
+
+    /// <summary>The Install button's words for one catalogue row: Install, Update or Installed (disabled).</summary>
+    public static string CatalogueAction(CatalogueEntryDto e) => e.InstalledVersion is null ? "Install" : e.InstalledVersion == e.Version ? "Installed" : "Update";
+
+    /// <summary>The consent question's title and lead line (review H1); the permissions follow as a list.</summary>
+    public static (string Title, string Lead) Consent(CatalogueEntryDto e) => e.InstalledVersion is null
+        ? ($"Install {e.Title}?", (e.ConsentPermissions?.Count ?? 0) == 0 ? "It asks for no permissions." : "It can:")
+        : ($"Update {e.Title}?", $"Version {e.Version} can also:");
+
+    /// <summary>The message after a catalogue install, by the plugin's name.</summary>
+    public static string InstallFromCatalogue(string kind, string title) => kind switch
+    {
+        "installed" => $"Installed {title}",
+        "updated" => $"Updated {title}",
+        "restored" => $"Restored {title}",
+        "unchanged" => $"{title} is already installed",
+        _ => $"{kind}: {title}",
     };
 
     /// <summary>A file install carries no signed record, so it is Unverified: policy may refuse it outright.</summary>

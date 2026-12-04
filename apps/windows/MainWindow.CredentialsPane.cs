@@ -25,7 +25,6 @@ public sealed partial class MainWindow
         pane.MenuFor = target => CredentialMenuEntries(target is { Id: not LockedRowId } ? target : CredentialsHeading());
         pane.ExpandedChanged = (id, open) => { if (open) _credentialsExpanded.Add(id); else _credentialsExpanded.Remove(id); };
         pane.DragStart = StartCredentialDrag;
-        pane.NewCredential = OpenCredentialManager;
         pane.DragEnded = () => { _dragId = null; _dragCredential = null; };
         pane.DragOverRow = (target, e) =>
         {

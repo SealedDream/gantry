@@ -167,6 +167,17 @@ var startSample = new ActivityClient.SessionStart(sampleConnectionId, "Web", [ne
 var startJson = ActivityClient.StartJson(startSample);
 Step("start JSON uses the core's names", startJson.Contains($"\"connectionId\":\"{sampleConnectionId}\"") && startJson.Contains($"\"folderPath\":[{{\"id\":\"{sampleFolderId}\",\"name\":\"Ops\"}}]")
     && startJson.Contains("\"loginSource\":\"typed\"") && !startJson.Contains("\"username\""), startJson);
+// ---- V13-PLUGIN-ACTIVITY: plugin views ----
+var pluginRow = S("closed_by_user", ms: 125_000) with { Protocol = "plugin", PluginType = "com.example.proxmox/pve" };
+Step("plugin row: label, tip and full type in the export", ActivityFormat.Protocol(pluginRow.Protocol, pluginRow.PluginType) == "Plugin: pve"
+    && ActivityFormat.ProtocolTip(pluginRow) == "Plugin view: com.example.proxmox/pve" && ActivityFormat.Csv([pluginRow]).Contains(",plugin:com.example.proxmox/pve,")
+    && ActivityFormat.Protocol("plugin", null) == "Plugin" && ActivityFormat.Protocol("rdp", null) == "RDP", ActivityFormat.Csv([pluginRow]));
+Step("plugin row: duration and result, no transcript", ActivityFormat.Duration(pluginRow.DurationMs) == "2 min" && ActivityFormat.Result(pluginRow) == "Closed" && pluginRow.TranscriptPath is null);
+var pluginStart = startSample with { Protocol = "plugin", PluginType = "com.example.proxmox/pve", Host = "pve1", Port = 8006 };
+var pluginJson = ActivityClient.StartJson(pluginStart);
+Step("plugin start JSON: protocol plugin, pluginType apart, no other new field", pluginJson.Contains("\"protocol\":\"plugin\"") && pluginJson.Contains("\"pluginType\":\"com.example.proxmox/pve\"")
+    && !startJson.Contains("pluginType"), pluginJson);
+Step("parse a plugin row", ActivityClient.Parse("""[{"sessionId":"x","connectionId":"c","connectionName":"n","folderPath":[],"protocol":"plugin","pluginType":"docker/container","host":"h","port":null,"username":null,"route":[],"loginSource":"typed","startedAt":1,"app":"native-windows","appVersion":"1","deviceName":"d","open":false,"durationMs":5,"endReason":"failed"}]""") is [{ Protocol: "plugin", PluginType: "docker/container" }]);
 Step("end JSON leaves connectedAt out for a failed connect", ActivityClient.EndJson(new(null, 9, "auth_failed")) == "{\"endedAt\":9,\"endReason\":\"auth_failed\"}",
     ActivityClient.EndJson(new(null, 9, "auth_failed")));
 Step("the login source is never unknown (the core refuses it)", ActivityClient.LoginSourceFor("rdp", true) == "own" && ActivityClient.LoginSourceFor("rdp", false) == "typed" && ActivityClient.LoginSourceFor("vnc", true) == "typed" && ActivityClient.LoginSourceFor("web", false) == "typed");
@@ -183,7 +194,12 @@ if (!args.Contains("--no-core"))
             var id = ActivityClient.Begin(dir5, startSample with { ConnectionName = proto + "-1", Protocol = proto, StartedAt = appNow });
             ActivityClient.End(dir5, id, new(connected ? appNow + 500 : null, appNow + 30_000, reason));
         }
-        var rows = ActivityClient.Query(dir5, new ActivityFilter(), 0);
+        var pid = ActivityClient.Begin(dir5, pluginStart with { ConnectionName = "pve-1", StartedAt = appNow, PluginType = "com.example.virtualisation-plugin/proxmox-virtual-machine" });
+        ActivityClient.End(dir5, pid, new(appNow, appNow + 90_000, "closed_by_user"));
+        var plugins = ActivityClient.Query(dir5, new ActivityFilter(Protocol: "plugin"), 0);
+        Step("core: a plugin view is stored as plugin with its full type (over 32 characters)", plugins is [{ Protocol: "plugin", PluginType: "com.example.virtualisation-plugin/proxmox-virtual-machine", DurationMs: 90_000, EndReason: "closed_by_user" }],
+            string.Join(",", plugins.Select(r => r.Protocol + "/" + r.PluginType)));
+        var rows = ActivityClient.Query(dir5, new ActivityFilter(), 0).Where(r => r.Protocol != "plugin").ToList();
         Step("core: RDP, VNC and web sessions recorded by the app", rows.Count == 3 && rows.Select(r => r.Protocol).OrderBy(x => x).SequenceEqual(["rdp", "vnc", "web"]),
             string.Join(",", rows.Select(r => r.Protocol + "/" + r.EndReason)));
         Step("core: the failed VNC connect has no connected time", rows.FirstOrDefault(r => r.Protocol == "vnc") is { ConnectedAt: null, EndReason: "auth_failed", Open: false });

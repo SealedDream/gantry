@@ -58,8 +58,8 @@ internal static class PluginDashboardParts
         return new Border
         {
             Child = panel,
-            Padding = new Thickness(10, 8, 10, 8),
-            CornerRadius = new CornerRadius(6),
+            Padding = new Thickness(Ui.Double("Space12"), Ui.Double("Space8"), Ui.Double("Space12"), Ui.Double("Space8")),
+            CornerRadius = Ui.Radius("RadiusLarge"), // as GroupedRows and the task cards
             Background = Ui.Brush(scope, "CardBackgroundFillColorDefaultBrush"),
             BorderBrush = Ui.Brush(scope, "CardStrokeColorDefaultBrush"),
             BorderThickness = new Thickness(1),

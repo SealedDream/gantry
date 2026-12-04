@@ -45,7 +45,7 @@ internal sealed class ItemExtrasPage
         }
         SelectIcon(ownIcon);
 
-        var header = Ui.Text("Custom properties", "BodyStrongTextStyle");
+        var header = Ui.Text("Custom properties", "SectionHeaderTextStyle");
         var add = new Button { Content = Ui.IconLabel(Ui.Icon("GlyphAdd"), "Add property") };
         AutomationProperties.SetName(add, "Add property");
         add.Click += (_, _) => AddRow(new CustomPropertyRow("", ""), focus: true);
@@ -60,7 +60,7 @@ internal sealed class ItemExtrasPage
         Spacing = 8,
         Children =
         {
-            new FontIcon { Glyph = FluentIcons.Object(name), FontFamily = (FontFamily)Application.Current.Resources["SymbolFontFamily"], FontSize = Ui.Double("IconSize") },
+            new FontIcon { Glyph = FluentIcons.Object(name), FontFamily = FluentIcons.FamilyFor(FluentIcons.Object(name)), FontSize = Ui.Double("IconSize") },
             new TextBlock { Text = ItemExtrasEdits.IconLabel(name), VerticalAlignment = VerticalAlignment.Center },
         },
     };

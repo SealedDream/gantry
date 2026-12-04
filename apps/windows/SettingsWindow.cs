@@ -28,7 +28,6 @@ internal sealed partial class SettingsWindow : Window, IModalWindow
 
     private readonly ContentControl _sidebar;
     private readonly TextBlock _title;
-    private const double PageTitleOpacity = 0.62;
     private readonly ContentControl _content;
 
     public Grid Root { get; }
@@ -64,9 +63,9 @@ internal sealed partial class SettingsWindow : Window, IModalWindow
             Padding = (Thickness)Application.Current.Resources["InspectorHeaderPadding"],
             BorderThickness = (Thickness)Application.Current.Resources["BottomDividerThickness"],
         };
-        // Audit row 31: the page name is a small, quiet heading over the divider, as the Mac's toolbar title, not a large
-        // bold title in the content. Opacity gives the secondary look in both themes without a per-theme brush.
-        _title = new TextBlock { Style = (Style)Application.Current.Resources["BodyStrongTextStyle"], Opacity = PageTitleOpacity, VerticalAlignment = VerticalAlignment.Center };
+        // Audit row 31: the page name is a heading over the divider, not a large title in the content. V13 type audit:
+        // the same Title style as every other page title (16 SemiBold), at full ink so it outranks the rows below it.
+        _title = new TextBlock { Style = (Style)Application.Current.Resources["TitleTextStyle"], VerticalAlignment = VerticalAlignment.Center };
         AutomationProperties.SetHeadingLevel(_title, Microsoft.UI.Xaml.Automation.Peers.AutomationHeadingLevel.Level1);
         AutomationProperties.SetAutomationId(_title, "SettingsTitle");
         header.Child = _title;
@@ -77,7 +76,7 @@ internal sealed partial class SettingsWindow : Window, IModalWindow
         columns.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         _content = new ContentControl
         {
-            Padding = (Thickness)Application.Current.Resources["InspectorBodyPadding"],
+            Padding = (Thickness)Application.Current.Resources["PagePadding"],
             HorizontalContentAlignment = HorizontalAlignment.Stretch,
             IsTabStop = false,
         };
@@ -130,6 +129,8 @@ internal sealed partial class SettingsWindow : Window, IModalWindow
     {
         _zoom = zoom;
         MainWindow.ScaleToZoom(Root, Bounds, zoom);
+        // V13-OFFCENTRE: the caption buttons do not zoom, so the title row stays 48 px on screen.
+        _titleBar.Height = MainWindow.CaptionBand(zoom);
     }
 
     public void Show(UIElement sidebar, string title, UIElement content)
@@ -138,6 +139,13 @@ internal sealed partial class SettingsWindow : Window, IModalWindow
         _title.Text = title;
         _content.Content = content;
     }
+
+    /// <summary>The page heading alone (a search changes it without swapping the sidebar).</summary>
+    public void SetTitle(string title) => _title.Text = title;
+
+    /// <summary>The page heading shown now, and the sidebar, kept when a subpage replaces the page (Edit themes).</summary>
+    public string PageTitle => _title.Text;
+    public UIElement? Sidebar => _sidebar.Content as UIElement;
 
     public ContentControl PageContent => _content;
 

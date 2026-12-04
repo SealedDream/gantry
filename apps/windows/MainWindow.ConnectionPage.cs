@@ -135,8 +135,8 @@ public sealed partial class MainWindow
         var c = item.Connection!;
         var page = new StackPanel
         {
-            Spacing = Ui.Double("Space16"),
-            Padding = Ui.Thickness("InspectorBodyPadding"),
+            Spacing = Ui.Double("SectionGap"),
+            Padding = Ui.Thickness("PagePadding"),
         };
         page.Children.Add(ConnectionPageHeader(c));
         page.Children.Add(ConnectionPageLoginLine(c));
@@ -146,7 +146,7 @@ public sealed partial class MainWindow
         var rows = new StackPanel { Spacing = Ui.Double("Space4") };
         AutomationProperties.SetName(rows, "History");
         rows.Children.Add(Ui.Text("Loading…", "CaptionSecondaryTextStyle"));
-        var heading = Ui.Text("History", "BodyStrongTextStyle");
+        var heading = Ui.Text("History", "SectionHeaderTextStyle");
         AutomationProperties.SetHeadingLevel(heading, Microsoft.UI.Xaml.Automation.Peers.AutomationHeadingLevel.Level2);
         AutomationProperties.SetAutomationId(heading, "ConnectionPageHistory");
         // "Show All…" at the heading's right, as the Mac's SessionHistoryList: Activity limited to this connection.
@@ -198,7 +198,7 @@ public sealed partial class MainWindow
     {
         var icon = ConnectionPageIcon(c, Ui.Double("EmptyStateIconSize") / 1.6);
         AutomationProperties.SetAccessibilityView(icon, Microsoft.UI.Xaml.Automation.Peers.AccessibilityView.Raw);
-        var name = Ui.Text(c.Name, "SubtitleTextStyle");
+        var name = Ui.Text(c.Name, "TitleTextStyle");
         name.TextWrapping = TextWrapping.Wrap;
         name.IsTextSelectionEnabled = true;
         AutomationProperties.SetHeadingLevel(name, Microsoft.UI.Xaml.Automation.Peers.AutomationHeadingLevel.Level1);

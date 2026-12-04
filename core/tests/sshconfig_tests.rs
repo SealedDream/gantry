@@ -27,7 +27,7 @@ fn nested_include_and_config_d_customers() {
     assert!(cfg.warnings.is_empty(), "{:?}", cfg.warnings);
     let hosts = cfg.hosts();
     let names: Vec<_> = hosts.iter().map(|h| h.alias.as_str()).collect();
-    assert_eq!(names, ["acme-web", "acme-db", "acme-jump", "globex-legacy", "personal"]);
+    assert_eq!(names, ["acme-web", "acme-db", "acme-jump", "globex-legacy", "personal"], "HostName %h gives acme-db its own target");
     let web = &hosts[0];
     assert_eq!(web.group, "acme");
     assert_eq!(web.source_file, "config.d/acme");
@@ -164,4 +164,38 @@ fn to_connection_carries_provenance_and_inert_proxycommand() {
     assert_eq!(c.metadata["Group"], "globex");
     assert!(c.metadata.contains_key("ProxyCommand"));
     assert!(c.metadata.contains_key("SshConfigIdentity"));
+}
+
+/// B8 (owner 2026-12-03): one `Host` line with several names is one host, named after the first
+/// name; the other names are kept as aliases. Wildcard-only lines stay skipped.
+#[test]
+fn a_host_line_with_several_names_imports_one_host() {
+    let text = "Host web1 web1.lan 10.0.0.5\n  User ops\n\nHost app1 app1.lan\n  HostName 192.0.2.7\n\nHost a-c b-c\n  HostName %h.lab.example\n\nHost *.example !bad\n  Port 2222\n\nHost * ?x\n  User nobody\n\nHost db1 db*\n  HostName db.example\n\nHost web1.lan\n  User later\n";
+    let hosts = SshConfig::parse_str(text, "config").hosts();
+    let names: Vec<_> = hosts.iter().map(|h| h.alias.as_str()).collect();
+    assert_eq!(names, ["web1", "app1", "a-c", "b-c", "db1"], "names with the same resolved settings fold; HostName %h keeps names separate; wildcard-only lines and names already used are skipped");
+    assert_eq!(hosts[1].aliases, ["app1.lan"], "same HostName and settings: one session");
+    assert!(hosts[2].aliases.is_empty() && hosts[3].hostname == "b-c.lab.example");
+    assert_eq!(hosts[0].aliases, ["web1.lan", "10.0.0.5"]);
+    assert_eq!(hosts[0].user.as_deref(), Some("ops"));
+    assert!(hosts[4].aliases.is_empty(), "wildcards are never aliases");
+    let conns = bastion_core::import::openssh_config(text);
+    assert_eq!(conns.len(), 5);
+    assert_eq!(conns[0].name, "web1");
+    assert_eq!(conns[0].metadata.get("Aliases").map(String::as_str), Some("web1.lan 10.0.0.5"));
+    assert!(!conns[2].metadata.contains_key("Aliases"));
+}
+
+/// B8 review: names on one line that a wildcard or negated block resolves differently are not
+/// one machine, so each stays its own session.
+#[test]
+fn names_resolved_differently_by_wildcard_or_negated_blocks_stay_separate() {
+    let text = "Host web1 web1.lan\n  User ops\n\nHost *.lan\n  Port 2222\n\nHost a b c\n  User x\n\nHost * !b\n  ForwardAgent yes\n";
+    let hosts = SshConfig::parse_str(text, "config").hosts();
+    let names: Vec<_> = hosts.iter().map(|h| h.alias.as_str()).collect();
+    assert_eq!(names, ["web1", "web1.lan", "a", "b"], "*.lan sets a Port only web1.lan gets; !b leaves b without ForwardAgent; c matches a");
+    assert!(hosts[0].aliases.is_empty());
+    assert_eq!(hosts[1].port, Some(2222));
+    assert_eq!(hosts[2].aliases, ["c"]);
+    assert_eq!(hosts[3].forward_agent, None);
 }

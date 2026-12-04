@@ -1,5 +1,6 @@
 //! Shared core for the Bastion remote connection manager.
 pub mod algorithms;
+pub mod app_dirs;
 pub mod errcodes;
 pub mod offline;
 pub mod open_sessions;
@@ -30,6 +31,7 @@ pub mod ftp;
 pub mod ftps;
 pub mod localfile;
 pub mod gateway;
+pub mod hellokey;
 pub mod hostcert;
 pub mod knownhosts;
 pub mod hostcolors;

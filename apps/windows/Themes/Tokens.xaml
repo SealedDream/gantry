@@ -21,6 +21,22 @@
     <x:Double x:Key="CaptionFontSize">12</x:Double>
     <x:Double x:Key="BodyFontSize">14</x:Double>
     <x:Double x:Key="SubtitleFontSize">20</x:Double>
+    <!-- Page, pane-page and dialog titles (Mac DS.Font.title, 15 pt SF). 20 stays for the start-window heading only. -->
+    <x:Double x:Key="TitleFontSize">16</x:Double>
+    <FontFamily x:Key="MonoFontFamily">Cascadia Mono, Consolas</FontFamily>
+    <!-- Command lines and run output (task cards, output pane, results grid): the terminal's default 13 (Mac body mono 13). -->
+    <x:Double x:Key="MonoFontSize">13</x:Double>
+
+    <!-- Page layout (V13 type and alignment audit): every main-area page, sheet and Settings page starts its title,
+         section headers and rows on one left edge, PagePadding from the pane; sections are SectionGap apart; label|value
+         rows use LabelColumnWidth (Mac DS.Size.labelColumn 88). -->
+    <Thickness x:Key="PagePadding">16,12,16,16</Thickness>
+    <x:Double x:Key="SectionGap">16</x:Double>
+    <!-- V13 visual audit V6: one row height for every table-like list (Activity, Audit log, System views, Files,
+         plugin tables), the library tree's density. The stock ListViewItem MinHeight (40) overrode row templates. -->
+    <x:Double x:Key="TableRowHeight">28</x:Double>
+    <x:Double x:Key="SortGlyphSize">10</x:Double>
+    <GridLength x:Key="LabelColumnWidth">88</GridLength>
 
     <!-- Spacing scale -->
     <x:Double x:Key="Space4">4</x:Double>
@@ -36,7 +52,9 @@
     <!-- Home | tabs | +: the tab area keeps the three groups apart, also with no tab open (layout-fit groups icons by gap). -->
     <Thickness x:Key="TabAreaMargin">8,0,8,0</Thickness>
     <Thickness x:Key="TitleBarPadding">0,0,8,0</Thickness>
-    <Thickness x:Key="TitleBarSidebarPadding">8,4,0,4</Thickness>
+    <!-- Left inset only (V13-OFFCENTRE): the switcher is centred in the band, so 4 px above and below moved nothing at 100% but
+         made the host button + 8 tall, which pushed the zoom-corrected caption band past 48 px on screen at 125%. -->
+    <Thickness x:Key="TitleBarSidebarPadding">8,0,0,0</Thickness>
     <Thickness x:Key="TitleBarLeadMargin">8,0,0,0</Thickness>
     <!-- The toolbar is the title bar (MainWindow.TitleBar.cs): at least the height of the tall system caption buttons. -->
     <x:Double x:Key="TitleBarHeight">48</x:Double>
@@ -76,7 +94,15 @@
     <Thickness x:Key="InspectorButtonMargin">0,8,0,0</Thickness>
     <!-- Notes box: about three lines before it grows. -->
     <x:Double x:Key="NotesMinHeight">72</x:Double>
+    <!-- One inset for every sheet and dialog (#1705 audit S1): dialogs, the Properties sheet and the manager sheets
+         (Host CAs, Tasks, Activity) put their title, content and buttons SheetInset from the card's edge. Pages keep
+         PagePadding (16). The Thickness keys below spell SheetInset out, as XAML cannot compute one from a Double. -->
+    <x:Double x:Key="SheetInset">24</x:Double>
     <Thickness x:Key="DialogPadding">24</Thickness>
+    <!-- Sheet command row: the dialog's command band (DialogCommandBackgroundBrush) at the sheet inset. -->
+    <Thickness x:Key="SheetHeaderPadding">24,12,16,12</Thickness>
+    <Thickness x:Key="SheetBodyPadding">24,12,24,16</Thickness>
+    <Thickness x:Key="SheetFooterPadding">24,12,24,12</Thickness>
     <!-- Space kept between a dialog and the window edge when the dialog is as tall as the window. -->
     <Thickness x:Key="DialogOuterMargin">16</Thickness>
     <Thickness x:Key="DialogCaptionMargin">0,4,0,0</Thickness>
@@ -119,8 +145,18 @@
     <x:Double x:Key="SmallIconSize">12</x:Double>
     <x:Double x:Key="TabCloseGlyphSize">10</x:Double>
     <x:Double x:Key="EmptyStateIconSize">32</x:Double>
-    <x:Double x:Key="ControlHeight">32</x:Double>
+    <!-- One height for every control in a row (V13-OFFCENTRE): buttons of every style, toggles, split and drop-down
+         buttons, text boxes and combo boxes. It equals TextControlThemeMinHeight and ComboBoxMinHeight below (keep the
+         three the same). With 32-px buttons beside 33-px fields a row was 33 px and its centres fell on half pixels,
+         which rounding at 90/125/150% turned into 1-2 px OFF-CENTRE rows. Even, like the 48-px caption band: 33 left 7.5 px
+         above and below a title-bar button at 100% (1.5 px OFF-CENTRE, #1695 tester run at 9ac66d579). -->
+    <x:Double x:Key="ControlHeight">34</x:Double>
     <x:Double x:Key="CompactControlHeight">28</x:Double>
+    <!-- Title-bar controls (toolbar buttons, the library switcher, tab headers) sit in the caption band beside Minimize,
+         Maximize and Close, which Windows draws at 48 px and never zooms; the band is 48 / zoom (MainWindow.Zoom.cs).
+         Their own size, never ControlHeight (V13-OFFCENTRE): even like the band, and no taller than it up to 150%
+         (48 / 1.5 = 32), so they centre on whole pixels at 100% and exactly fill the band at 150%. -->
+    <x:Double x:Key="TitleBarControlHeight">32</x:Double>
     <!-- 2 px over MinHitTarget: centred in the tab on a half pixel it still measures >= 24 (layout-fit, 100% dark). -->
     <x:Double x:Key="TabCloseSize">26</x:Double>
     <x:Double x:Key="TabMinWidth">112</x:Double>
@@ -136,10 +172,10 @@
     <x:Double x:Key="MinHitTarget">24</x:Double>
     <!-- Text boxes (and NumberBox, whose inline spin buttons take the box's inner height) are MinHitTarget plus border
          and padding (9 px) tall, so those buttons are at least 24 px. The stock value is 32 (23 px buttons). -->
-    <x:Double x:Key="TextControlThemeMinHeight">33</x:Double>
+    <x:Double x:Key="TextControlThemeMinHeight">34</x:Double><!-- = ControlHeight -->
     <!-- A ComboBox is the same height as a text box, so a picker beside a field (New connection: Type and Host) lines up
          on its box, not 2-4 px lower. Stock ComboBoxPadding (12,5,0,7) made it taller than TextControlThemeMinHeight. -->
-    <x:Double x:Key="ComboBoxMinHeight">33</x:Double>
+    <x:Double x:Key="ComboBoxMinHeight">34</x:Double><!-- = ControlHeight -->
     <Thickness x:Key="ComboBoxPadding">12,4,0,4</Thickness>
     <x:Double x:Key="SplitterWidth">5</x:Double>
     <Thickness x:Key="StatusButtonPadding">4,2,4,2</Thickness>
@@ -150,20 +186,24 @@
     <!-- The Library tree keeps four of its rows (TreeViewItem's 32 px minimum) when the window is short; Application and
          Credentials give way first and scroll (MainWindow.SidebarFit.cs). -->
     <x:Double x:Key="NavTreeMinHeight">128</x:Double>
+    <!-- V13-SECTION-HEADER: a sidebar section's fixed heading (Application, Credentials); the chevron lines up with the
+         library tree's, as the heading row inside the TreeView did. -->
+    <Thickness x:Key="SectionHeaderPadding">16,0,4,0</Thickness>
+    <x:Double x:Key="SectionHeaderMinHeight">28</x:Double><!-- = a library tree row (V13-SECTION-HEADER, coordinator option c) -->
     <x:Double x:Key="NavPaneMaxWidth">480</x:Double>
     <GridLength x:Key="InspectorWidth">300</GridLength>
     <x:Double x:Key="InspectorWidthValue">300</x:Double>
     <x:Double x:Key="InspectorMinWidth">240</x:Double>
     <x:Double x:Key="InspectorMaxWidth">520</x:Double>
-    <GridLength x:Key="InspectorLabelColumnWidth">88</GridLength>
     <x:Double x:Key="EmptyStateMaxWidth">480</x:Double>
     <x:Double x:Key="DialogWidth">400</x:Double>
+    <!-- V13 layout audit (a): the smallest a list in a fill dialog (SSH Agent, Ansible skipped hosts) shrinks to. -->
+    <x:Double x:Key="ListFillMinHeight">96</x:Double>
     <!-- Room for WinUI's overlay scroll bar at a scrolling form's right edge, so it never covers a field. -->
     <x:Double x:Key="ScrollBarGutter">16</x:Double>
     <!-- Manager sheets (Recently Deleted, Workspaces, Tunnels…), sized like the Mac sheets they mirror. -->
     <x:Double x:Key="SheetWidth">560</x:Double>
     <x:Double x:Key="SheetWideWidth">900</x:Double>
-    <x:Double x:Key="ActivitySheetBodyHeight">420</x:Double>
     <!-- The inline New Connection panel (Mac NewConnectionOverlay): wide enough for the two-column form. -->
     <x:Double x:Key="NewConnectionPanelWidth">360</x:Double>
     <x:Double x:Key="SheetMinHeight">360</x:Double>
@@ -238,6 +278,51 @@
         <Setter Property="LineHeight" Value="28" />
         <Setter Property="FontWeight" Value="SemiBold" />
         <Setter Property="Foreground" Value="{ThemeResource TextPrimaryBrush}" />
+    </Style>
+
+    <!-- V13 visual audit V7: column headers of every table (dashboard, Activity, Audit log, System views, plugin tables). -->
+    <Style x:Key="TableHeaderTextStyle" TargetType="TextBlock" BasedOn="{StaticResource CaptionTextStyle}">
+        <Setter Property="FontWeight" Value="SemiBold" />
+        <Setter Property="Foreground" Value="{ThemeResource TextSecondaryBrush}" />
+        <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+        <Setter Property="VerticalAlignment" Value="Center" />
+    </Style>
+    <!-- The sorted column's heading: primary text so the sort reads without the glyph (review of #1709). -->
+    <Style x:Key="TableHeaderSortedTextStyle" TargetType="TextBlock" BasedOn="{StaticResource TableHeaderTextStyle}">
+        <Setter Property="Foreground" Value="{ThemeResource TextPrimaryBrush}" />
+    </Style>
+    <Style x:Key="TitleTextStyle" TargetType="TextBlock">
+        <Setter Property="FontFamily" Value="{StaticResource BastionFontFamily}" />
+        <Setter Property="FontSize" Value="{StaticResource TitleFontSize}" />
+        <Setter Property="LineHeight" Value="22" />
+        <Setter Property="FontWeight" Value="SemiBold" />
+        <Setter Property="Foreground" Value="{ThemeResource TextPrimaryBrush}" />
+    </Style>
+    <!-- Library sidebar rows: name in Body, badge and counts in Caption secondary, as the Mac outline cell. -->
+    <Style x:Key="SidebarRowTextStyle" TargetType="TextBlock" BasedOn="{StaticResource BodyTextStyle}">
+        <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+        <Setter Property="VerticalAlignment" Value="Center" />
+    </Style>
+    <Style x:Key="SidebarRowMetaTextStyle" TargetType="TextBlock" BasedOn="{StaticResource CaptionSecondaryTextStyle}">
+        <Setter Property="VerticalAlignment" Value="Center" />
+    </Style>
+    <!-- The stock WinUI TextBlock styles, redefined on the ramp so code that names them gets Bastion's family, sizes and
+         brushes. Wrapping and trimming stay as the stock BaseTextBlockStyle had them, so call sites behave as before. -->
+    <Style x:Key="BodyTextBlockStyle" TargetType="TextBlock" BasedOn="{StaticResource BodyTextStyle}">
+        <Setter Property="TextWrapping" Value="Wrap" />
+        <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+    </Style>
+    <Style x:Key="BodyStrongTextBlockStyle" TargetType="TextBlock" BasedOn="{StaticResource BodyStrongTextStyle}">
+        <Setter Property="TextWrapping" Value="Wrap" />
+        <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+    </Style>
+    <Style x:Key="CaptionTextBlockStyle" TargetType="TextBlock" BasedOn="{StaticResource CaptionTextStyle}">
+        <Setter Property="TextWrapping" Value="Wrap" />
+        <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+    </Style>
+    <Style x:Key="SubtitleTextBlockStyle" TargetType="TextBlock" BasedOn="{StaticResource TitleTextStyle}">
+        <Setter Property="TextWrapping" Value="Wrap" />
+        <Setter Property="TextTrimming" Value="CharacterEllipsis" />
     </Style>
 
     <!-- WIN-PROPS-REDESIGN: the Properties sheet's horizontal tab strip panel. -->

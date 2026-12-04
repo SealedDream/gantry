@@ -80,7 +80,22 @@ enum WindowPanel: String, Identifiable, CaseIterable {
     var probe: String { "panel-" + rawValue }
 }
 
+/// Return's default only while nothing covers the page: under a window panel or the New Connection form, a button
+/// behind it took Return instead of their own default button. A modifier with its own body, so a panel opening
+/// re-renders only the button it is on, not the page around it.
+private struct UncoveredDefaultAction: ViewModifier {
+    @Environment(Commands.self) private var commands
+
+    func body(content: Content) -> some View {
+        // shownPanel, not panel: the connect form is a window panel too (`connectRequest`).
+        let covered = commands.shownPanel != nil || commands.addConnection != nil
+        content.keyboardShortcut(covered ? nil : .defaultAction)
+    }
+}
+
 extension View {
+    func defaultActionUnlessCovered() -> some View { modifier(UncoveredDefaultAction()) }
+
     /// A dialog's size: exactly this as a sheet (sheets take the ideal size), at most this in a
     /// window panel, which is never wider or taller than the window. No height: the content's own.
     func panelFrame(width: CGFloat, height: CGFloat? = nil) -> some View {
@@ -288,7 +303,7 @@ final class PanelFocus {
                 try? await Task.sleep(for: .milliseconds(25))
                 guard let root = w.contentView, !panelFrame.isEmpty else { continue }
                 let fields = Self.fields(in: root).filter { f in
-                    f.isEditable && !f.isHiddenOrHasHiddenAncestor && panelFrame.intersects(f.convert(f.bounds, to: root))
+                    f.isEditable && !f.isHiddenOrHasHiddenAncestor && Self.mostlyInside(f.convert(f.bounds, to: root), panelFrame)
                 }
                 guard let first = fields.min(by: { a, b in
                     let ra = a.convert(a.bounds, to: root), rb = b.convert(b.bounds, to: root)
@@ -298,6 +313,13 @@ final class PanelFocus {
                 return
             }
         }
+    }
+
+    /// At least half inside the panel: a field partly scrolled out still counts; one behind the panel's edge (the
+    /// inspector's, host-cas) only overlaps it, and AppKit refuses to focus it.
+    private static func mostlyInside(_ field: CGRect, _ panel: CGRect) -> Bool {
+        let shown = field.intersection(panel)
+        return !shown.isNull && shown.width * shown.height >= 0.5 * field.width * field.height
     }
 
     private static func fields(in view: NSView) -> [NSTextField] {

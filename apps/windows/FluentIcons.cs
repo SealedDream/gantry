@@ -69,6 +69,16 @@ internal static class FluentIcons
             ? new Microsoft.UI.Xaml.Media.FontFamily(NerdFont)
             : (Microsoft.UI.Xaml.Media.FontFamily)Microsoft.UI.Xaml.Application.Current.Resources["SymbolFontFamily"];
 
+    /// <summary>
+    /// V13 visual audit V8: the Nerd Font is a monospaced font, so its glyphs fill about two thirds of the em that a Segoe
+    /// glyph fills; at the same FontSize they look ~10 px beside 16 px Fluent icons. Scale them so both read the same size.
+    /// </summary>
+    private const double NerdGlyphScale = 1.4;
+
+    /// <summary>The FontSize for <paramref name="glyph"/> so it reads as <paramref name="size"/> beside Segoe glyphs.</summary>
+    public static double SizeFor(string glyph, double size) =>
+        glyph.Length > 0 && char.IsHighSurrogate(glyph[0]) ? Math.Round(size * NerdGlyphScale) : size;
+
     /// <summary>Glyph for a core icon id or a connection's protocol wire name.</summary>
     public static string Object(string id) => Objects.TryGetValue(id, out var g) ? g : Pc;
 

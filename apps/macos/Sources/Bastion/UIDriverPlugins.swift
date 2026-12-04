@@ -32,6 +32,33 @@ extension Driver {
             let installed = (try? pluginsInstalled(dataDir: dir).count).map(String.init) ?? "error"
             let updates = (try? pluginsUpdates(dataDir: dir).count).map(String.init) ?? "error"
             write("PLUGINS-STATE installed=\(installed) updates=\(updates) sheet=\(window?.attachedSheet != nil)")
+        case "plugins-offers":
+            // V13-PLUGINS-PAGE: the catalogue rows as the page lists them: title|id|version|action.
+            let offers = (try? PluginsPage.offers(dataDir: LibraryModel.dataDir.path)) ?? []
+            let rows = offers.map { "\(PluginsText.title(name: $0.name, id: $0.id))|\($0.id)|\($0.version)|\(PluginsText.catalogueAction(version: $0.version, installed: $0.installedVersion))" }
+            write("PLUGINS-OFFERS \(offers.count) \(rows.joined(separator: "; "))")
+        case "plugins-install-offer":
+            // Presses the row's Install: a consent question opens (answer it with `plugins-consent`), or it installs.
+            PluginsPage.lastMessage = nil
+            PluginsPage.consentAsked = nil
+            NotificationCenter.default.post(name: PluginsView.installOfferNote, object: arg)
+            for _ in 0..<40 where PluginsPage.lastMessage == nil && PluginsPage.consentAsked == nil { try? await Task.sleep(nanoseconds: 100_000_000) }
+            await settle()
+            write("PLUGINS-INSTALL-OFFER \(arg)")
+        case "plugins-consent-state":
+            write("PLUGINS-CONSENT \(PluginsPage.consentAsked ?? "none")")
+        case "plugins-consent":
+            PluginsPage.lastMessage = nil
+            NotificationCenter.default.post(name: PluginsView.consentNote, object: arg == "yes")
+            for _ in 0..<40 where arg == "yes" && PluginsPage.lastMessage == nil { try? await Task.sleep(nanoseconds: 100_000_000) }
+            await settle()
+            write("PLUGINS-CONSENT-ANSWER \(arg)")
+        case "plugins-reload":
+            NotificationCenter.default.post(name: PluginsView.reloadNote, object: nil)
+            await settle()
+            write("PLUGINS-RELOAD")
+        case "plugins-message":
+            write("PLUGINS-MESSAGE \(PluginsPage.lastMessage ?? "none")")
         case "plugins-refresh":
             let outcome = (try? pluginsRefresh(dataDir: LibraryModel.dataDir.path, mirror: PluginsPage.mirror)) ?? "error"
             write("PLUGINS-REFRESH \(PluginsText.catalogueText(outcome))")

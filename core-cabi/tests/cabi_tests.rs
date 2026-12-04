@@ -33,7 +33,7 @@ unsafe fn tree(lib: *const BastionLibrary) -> Value {
 #[test]
 fn abi_version_is_stable() {
     // Each additive surface bumps it: 3 SSH sessions, 4 credentials, 5 OpenSSH import, 6 properties, 7 vault logins, ..., 12 SFTP, 13 VNC, 14 Vaultwarden, 15 tree registry, 16 settings, shortcuts, palette, layouts, 17 notes and SSH overrides, 18 accents and density metrics, ... 25 OSC 52, 26 generator and variables, 27 documents, 28 bell and clear scrollback, 29 Test Connection, 30 recent usernames, 31 WSL details and local shells, 32 tab groups, 33 SSH algorithms, 34 SSH config export, 35 tab groups, 36 connection history, 37 web tunnels, 38 Credentials section (merged after 53), 39 key manager (merged after 57), 45 file panel (merged after 53), 53 split panes and broadcast, 54 log snippet export, 57 palette connections, 58 session logging, 59 remote editor (merged after 61), 60 SSH agent, 61 workspace create and restore plan, 62 auto-reconnect, 63 credential providers, 64 command snippets, 65 port-forward manager (merged after 66), 66 per-host colours, 67 Mosh and tmux attach, 70 SFTP delete, 68 host status (merged after 71), 69 triggers (merged after 71), 71 Wake-on-LAN, 72 tunnels, 73 multi-host exec, 77 sensitive lookup, 78 database client, ..., 111 plugin broker, 112 SSH import forwards, 118 tab previews, 119 mRemoteNG import, 120 plugins folder and catalogue, 121 custom properties, 122 item icon, 123 audit log, 124 terminal wake, 125 bulk host colours, 126 bulk edit, 127 KeePass import, 128 task hooks, 129 VNC resize, 130 dynamic folders, 133 pty foreground (shell pid), 134 reconnect carry-over, 135 task ask labels, 136 PLUG-06c highlight and completions, 137 plugin view sessions, 138 session log v2, 152 first-launch library, 153 multi-key folders, 154 New Connection password, 155 cancellable SFTP copies; hosts check this against ExpectedAbiVersion.
-    assert_eq!(bastion_abi_version(), 155);
+    assert_eq!(bastion_abi_version(), 158);
 }
 
 #[test]
@@ -320,5 +320,25 @@ fn node_view_json_patches_one_node() {
         assert!(!err.is_null());
         drop(take(err));
         bastion_library_free(lib);
+    }
+}
+
+#[test]
+fn plugin_catalogue_exports_abi_158() {
+    use bastion_cabi::plugins::{bastion_plugin_install_catalogue, bastion_plugins_catalogue_json, bastion_plugins_installed_json};
+    unsafe {
+        let dir = tempfile::tempdir().unwrap();
+        let data = c(dir.path().to_str().unwrap());
+        let mut err = null_mut();
+        // No cached index: nothing offered.
+        assert_eq!(take(bastion_plugins_catalogue_json(data.as_ptr(), &mut err)), "[]");
+        // An id the catalogue does not offer is refused with a message, and nothing is installed.
+        let mirror = c(dir.path().to_str().unwrap());
+        let id = c("com.example.none");
+        let out = bastion_plugin_install_catalogue(data.as_ptr(), id.as_ptr(), mirror.as_ptr(), null(), &mut err);
+        assert!(out.is_null() && !err.is_null());
+        assert!(take(err).contains("not in the catalogue"));
+        let mut err = null_mut();
+        assert_eq!(take(bastion_plugins_installed_json(data.as_ptr(), &mut err)), "[]");
     }
 }
