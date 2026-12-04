@@ -3,6 +3,9 @@
 Thanks for helping. Gantry is a remote-administration workstation (SSH, SFTP, RDP, VNC, web,
 credentials) with one Rust core and two native apps: macOS (SwiftUI) and Windows (WinUI 3).
 
+Everyone taking part follows the [Code of Conduct](CODE_OF_CONDUCT.md). Planned work is in
+[ROADMAP.md](ROADMAP.md).
+
 ## Reporting
 
 - **Security problems:** never in a public issue. Use GitHub's private vulnerability reporting
