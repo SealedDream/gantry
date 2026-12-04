@@ -66,6 +66,8 @@ You need one of:
 | Windows 10 and 11 (x64) | `Gantry-<version>-windows-x64-setup.exe` or `Gantry-windows-x64.zip` from [Releases](https://github.com/SealedDream/gantry/releases/latest) |
 | Windows, Microsoft Store | Coming |
 
+Windows builds will be code-signed through the [SignPath Foundation](https://signpath.org/) ([policy](CODE-SIGNING.md)). Privacy: [PRIVACY.md](PRIVACY.md).
+
 Windows from PowerShell (per user, no admin):
 
 ```powershell
